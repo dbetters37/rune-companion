@@ -45,6 +45,12 @@ internal class OpenAiReplyAssembler(
     private val http: ProviderHttp,
     private val origin: String,
     private val requestedModel: String,
+    /**
+     * What becomes of a tool call the output limit cut short. False (every cloud service): it is dropped and the rest
+     * of the reply stands. True (the on-phone engine, whose models reach their small limit often): it is kept, marked
+     * [ToolCallRequest.CUT_OFF], so the model is told that it did not run and can make it again with less text.
+     */
+    private val keepCutCalls: Boolean = false,
 ) {
     private val text = StringBuilder()
     private val reasoning = StringBuilder()
@@ -227,14 +233,22 @@ internal class OpenAiReplyAssembler(
             val arguments = call.parsedArguments()
             if (call.name.isBlank() || arguments.error != null) {
                 // Output that hit the token limit ends mid-call; the rest of the reply is still good.
-                if (reported == FinishReason.LENGTH && position == calls.lastIndex) continue
+                if (reported == FinishReason.LENGTH && position == calls.lastIndex) {
+                    if (keepCutCalls && call.name.isNotBlank()) {
+                        val id = call.id.ifEmpty { newCallId() }
+                        result += ToolCallRequest(id, call.name, JsonObject(emptyMap()), ToolCallRequest.CUT_OFF) to call.extras
+                    }
+                    continue
+                }
                 if (call.name.isBlank()) throw http.errors.malformed("a tool call had no name")
             }
-            val id = call.id.ifEmpty { "call_" + UUID.randomUUID().toString().replace("-", "").take(24) }
+            val id = call.id.ifEmpty { newCallId() }
             result += ToolCallRequest(id, call.name, arguments.arguments, arguments.error) to call.extras
         }
         return result
     }
+
+    private fun newCallId(): String = "call_" + UUID.randomUUID().toString().replace("-", "").take(24)
 
     companion object {
         private val GROWING_FIELDS = setOf("text", "summary", "data")

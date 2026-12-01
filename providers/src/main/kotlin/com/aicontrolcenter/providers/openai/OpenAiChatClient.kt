@@ -22,18 +22,20 @@ import kotlinx.serialization.json.JsonObject
  * Optional settings are negotiated per model; see [Negotiation].
  *
  * @param memoryScope identifies the provider and its address in [memory]
+ * @param engine what the server takes beyond the protocol for a request ([EngineSettings]); nothing by default
  */
 internal class OpenAiChatClient(
     private val http: ProviderHttp,
     private val memory: ParameterMemory,
     private val memoryScope: String,
+    private val engine: (ChatRequest) -> EngineSettings? = { null },
 ) : LlmClient {
 
     override suspend fun chat(request: ChatRequest): ChatResponse {
         val negotiation = negotiate(request, stream = false)
         val reply = http.postJson(PATH, negotiation.body(), recovery = negotiation) as? JsonObject
             ?: throw http.errors.malformed("the reply was not a JSON object")
-        val assembler = OpenAiReplyAssembler(http, negotiation.origin, request.model)
+        val assembler = OpenAiReplyAssembler(http, negotiation.origin, request.model, keepCutCalls = engine(request)?.keepCutToolCalls == true)
         assembler.accept(reply)
         if (!assembler.sawChoice) throw http.errors.malformed("the reply contained no choices")
         return assembler.complete()
@@ -41,7 +43,7 @@ internal class OpenAiChatClient(
 
     override fun chatStream(request: ChatRequest): Flow<ChatChunk> = flow {
         val negotiation = negotiate(request, stream = true)
-        val assembler = OpenAiReplyAssembler(http, negotiation.origin, request.model)
+        val assembler = OpenAiReplyAssembler(http, negotiation.origin, request.model, keepCutCalls = engine(request)?.keepCutToolCalls == true)
         var sawDone = false
         http.postLines(PATH, negotiation.body(), recovery = negotiation)
             .sseEvents()
@@ -84,7 +86,7 @@ internal class OpenAiChatClient(
         private var sent: Set<String> = emptySet()
 
         fun body(): JsonObject {
-            val built = OpenAiRequests.build(request, stream, omitted, origin)
+            val built = OpenAiRequests.build(request, stream, omitted, origin, engine(request))
             sent = built.optional
             return built.body
         }
