@@ -7,9 +7,22 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
-/** True once the engine module holds prebuilt native libraries (brain/src/<source set>/jniLibs/<abi>/<name>.so). */
+/**
+ * Whether the engine module holds prebuilt native libraries (brain/src/<source set>/jniLibs/<abi>/<name>.so). Asked as
+ * a value source, which Gradle asks again at every build: a stored configuration is not reused across the moment the
+ * first library appears.
+ */
+abstract class BrainNativeLibraries : ValueSource<Boolean, BrainNativeLibraries.Parameters> {
+    interface Parameters : ValueSourceParameters {
+        val sources: DirectoryProperty
+    }
+
+    override fun obtain(): Boolean = parameters.sources.get().asFile.walkTopDown()
+        .any { it.isFile && it.extension == "so" && it.parentFile?.parentFile?.name == "jniLibs" }
+}
+
 val brainShipsNativeLibraries: Boolean =
-    rootProject.file("brain/src").walkTopDown().any { it.isFile && it.extension == "so" && it.parentFile?.parentFile?.name == "jniLibs" }
+    providers.of(BrainNativeLibraries::class) { parameters.sources.set(rootProject.layout.projectDirectory.dir("brain/src")) }.get()
 
 android {
     namespace = "com.aicontrolcenter.app"
