@@ -2,8 +2,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-        The engine of "On this phone" (BrainLayer). Its services, one process per model slot and none of them exported,
-        are declared here when the engine is built; it needs no permission of its own.
+        The engine of "On this phone" (BrainLayer). One service per model slot, each in a process of its own, so
+        that a fault in the model server's native code or the phone taking its memory back ends that process and
+        never the app. Neither is exported: only the app itself binds them. They are normal processes (not
+        isolated): an engine reads the model file by its path and listens on a socket file, both inside the app's
+        private storage. The module needs no permission of its own.
     -->
+    <application>
+        <service
+            android:name=".engine.BrainEngineService0"
+            android:exported="false"
+            android:process=":brain0" />
+        <service
+            android:name=".engine.BrainEngineService1"
+            android:exported="false"
+            android:process=":brain1" />
+    </application>
 
 </manifest>

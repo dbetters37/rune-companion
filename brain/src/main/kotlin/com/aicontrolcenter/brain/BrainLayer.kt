@@ -2,6 +2,8 @@ package com.aicontrolcenter.brain
 
 import android.app.Application
 import android.content.Context
+import com.aicontrolcenter.brain.host.AndroidBrainSockets
+import com.aicontrolcenter.brain.host.AndroidLocalBrainHost
 import com.aicontrolcenter.core.localbrain.BrainSockets
 import com.aicontrolcenter.core.localbrain.LocalBrainHost
 
@@ -10,9 +12,10 @@ import com.aicontrolcenter.core.localbrain.LocalBrainHost
  * composition root creates a single instance per process and hands its members to the app as the
  * core ports they implement.
  *
- * The engine is not built yet: [host] says that on-phone models are not available in this build,
- * and [sockets] reaches loopback only. When it is built, this class is where it is put together;
- * its constructor and these two members are what the app's wiring calls.
+ * A model file is loaded by a model server that runs in a process of its own, one per model slot
+ * (the services of this module's manifest, ":brain0" and ":brain1"), and answers over a socket file
+ * inside the app's private storage. [host] starts, lends and stops those engines; [sockets] opens
+ * the channel to one for the provider's HTTP client.
  *
  * Construction touches no system service and starts no process: an engine starts when a model is
  * first asked for.
@@ -20,14 +23,13 @@ import com.aicontrolcenter.core.localbrain.LocalBrainHost
  * @param context any context; only the application context is kept.
  */
 class BrainLayer(context: Context) {
-    @Suppress("unused")
     private val appContext: Context = context.applicationContext ?: context
 
-    /** Starts, lends and stops the engines; one per process. */
-    val host: LocalBrainHost = LocalBrainHost.Unavailable
-
     /** Opens the channel to an engine for the provider's HTTP client. */
-    val sockets: BrainSockets = BrainSockets.LoopbackOnly
+    val sockets: BrainSockets = AndroidBrainSockets()
+
+    /** Starts, lends and stops the engines; one per process. */
+    val host: LocalBrainHost = AndroidLocalBrainHost.create(appContext, sockets)
 
     companion object {
         /**
