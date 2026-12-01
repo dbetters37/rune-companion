@@ -54,6 +54,16 @@ data class AgentRunRequest(
      * before its next call. Null: the run counts only its own calls.
      */
     val callBudget: TaskCallBudget? = null,
+    /**
+     * The model runs on this phone (`OnPhoneModels.isOnPhone`; the caller knows the model's provider). Such a model is
+     * slow, not stuck, and its window is small and known: the run's time limit is the owner's on-phone task limit instead
+     * of the general one, and what would not fit [contextWindow] is cut to fit instead of failing the call ([WindowFit]).
+     */
+    val onPhone: Boolean = false,
+    /** How much the model can keep in mind at once, in tokens, as the registry states it; null when it states none. */
+    val contextWindow: Int? = null,
+    /** The most tokens the model writes in one answer, as the registry states it; null when it states none. */
+    val answerCap: Int? = null,
 )
 
 /**

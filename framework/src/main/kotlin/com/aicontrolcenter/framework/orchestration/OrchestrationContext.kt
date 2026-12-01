@@ -61,6 +61,19 @@ internal class OrchestrationContext(
     /** Providers that asked the app to slow down: their work waits together, and a used-up quota is not waited for (INT-1). */
     val slowDowns = ProviderSlowDowns()
 
+    /** One task at a time for the agents whose model runs on this phone, across every objective ([PhoneTurn]). */
+    val phoneTurn = PhoneTurn()
+
+    /** Which agents work on a model on this phone now, and the owner's limits for such work ([OnPhoneSide]). */
+    suspend fun onPhoneSide(settings: FrameworkSettings): OnPhoneSide = OnPhoneSide.of(directory.snapshot(), settings)
+
+    /**
+     * The time limit of one step run by [ready]: the owner's on-phone task limit when its model runs on this phone
+     * (such a model is slow, not stuck), else the general one in [limits].
+     */
+    fun taskTimeoutMs(ready: Readiness.Ready, limits: ObjectiveLimits, settings: FrameworkSettings): Long =
+        if (ready.onPhone) settings.onPhoneLimits.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS else limits.taskTimeoutMs
+
     /**
      * Whether step [key] of [rt], whose model call to [provider] failed with [error] in a way that passes, may wait and
      * be tried again (INT-1). Not when it already waited [ProviderWaits.MAX_WAITS_AFTER_FAILURE] times in a row after
@@ -202,16 +215,31 @@ internal class OrchestrationContext(
         rt.lock.withLockNonCancellable { tasks.update(id, transform) }
     }
 
-    /** The limits of [objective] now: the framework's, lowered by the owner's options. */
-    fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits = ObjectiveLimits(
-        maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
-        maxMessages = settings.maxMessagesPerObjective.coerceAtLeast(1),
-        maxDelegationDepth = settings.maxDelegationDepth.coerceAtLeast(0),
-        maxRevisionRounds = settings.maxRevisionRounds.coerceAtLeast(0),
-        maxTaskAttempts = settings.maxTaskAttempts.coerceAtLeast(1),
-        taskTimeoutMs = settings.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
-        objectiveTimeoutMs = settings.objectiveTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
-    )
+    /**
+     * The limits of [objective] now: the framework's, lowered by the owner's options. An objective whose team has an
+     * agent on a model on this phone ([OnPhoneSide.any]) gets the owner's on-phone objective time limit: its work is
+     * slow, not stuck. The task time limit and the revision rounds here are the general ones; a step asks
+     * [taskTimeoutMs] and a review [revisionRounds] for the model in use.
+     */
+    suspend fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits {
+        val objectiveMinutes = if (onPhoneSide(settings).any) settings.onPhoneLimits.objectiveTimeoutMinutes else settings.objectiveTimeoutMinutes
+        return ObjectiveLimits(
+            maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
+            maxMessages = settings.maxMessagesPerObjective.coerceAtLeast(1),
+            maxDelegationDepth = settings.maxDelegationDepth.coerceAtLeast(0),
+            maxRevisionRounds = settings.maxRevisionRounds.coerceAtLeast(0),
+            maxTaskAttempts = settings.maxTaskAttempts.coerceAtLeast(1),
+            taskTimeoutMs = settings.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
+            objectiveTimeoutMs = objectiveMinutes.coerceAtLeast(1) * MINUTE_MS,
+        )
+    }
+
+    /**
+     * How many times a reviewer may send one result back: the owner's on-phone number when the author or the reviewer
+     * works on a model on this phone (every round there is slow), else the general one in [limits].
+     */
+    fun revisionRounds(onPhone: Boolean, limits: ObjectiveLimits, settings: FrameworkSettings): Int =
+        if (onPhone) settings.onPhoneLimits.maxRevisionRounds.coerceAtLeast(0) else limits.maxRevisionRounds
 
     /**
      * Task places used or kept under an objective: every WORK and REVIEW task, plus the place a

@@ -257,7 +257,20 @@ internal class ObjectiveDriver(
         }
         val slots = settings.maxConcurrentTasks.coerceAtLeast(1) - active
         if (slots > 0) {
-            starting = runnable.take(slots).map { it.copy(status = TaskStatus.RUNNING, statusDetail = "Starting.", updatedAt = now) }
+            // Tasks of agents on a model on this phone start one at a time: the phone answers one request at a time, and
+            // two such tasks would only make each other wait and the engine read everything again at every turn.
+            val phone = ctx.onPhoneSide(settings)
+            var phoneBusy = phone.oneAtATime && scheduled.any { it.status in WORKING && phone.has(it.assignee) }
+            val picked = ArrayList<TaskRecord>()
+            for (task in runnable) {
+                if (picked.size >= slots) break
+                if (phone.oneAtATime && phone.has(task.assignee)) {
+                    if (phoneBusy) continue
+                    phoneBusy = true
+                }
+                picked += task
+            }
+            starting = picked.map { it.copy(status = TaskStatus.RUNNING, statusDetail = "Starting.", updatedAt = now) }
             starting.forEach(::put)
         }
         if (changed.isNotEmpty()) ctx.tasks.upsertAll(changed)
@@ -292,10 +305,13 @@ internal class ObjectiveDriver(
 
     private suspend fun execute(rt: ObjectiveRuntime, task: TaskRecord) {
         try {
-            when (task.kind) {
-                TaskKind.WORK -> work.run(rt, task.id)
-                TaskKind.REVIEW -> reviews.run(rt, task.id)
-                else -> Unit
+            // A task of an agent on a model on this phone waits for the phone's turn first (another objective may hold it).
+            ctx.phoneTurn.take(onPhoneTurn(task)) {
+                when (task.kind) {
+                    TaskKind.WORK -> work.run(rt, task.id)
+                    TaskKind.REVIEW -> reviews.run(rt, task.id)
+                    else -> Unit
+                }
             }
         } catch (e: Exception) {
             rethrowIfCancelled(e)
@@ -304,6 +320,14 @@ internal class ObjectiveDriver(
             }
             failed?.let { ctx.journal.taskChanged(it, "Task failed", Severity.ERROR) }
         }
+    }
+
+    /** Whether [task] takes the phone's turn: its agent works on a model on this phone and such tasks run one at a time. */
+    private suspend fun onPhoneTurn(task: TaskRecord): Boolean = try {
+        ctx.onPhoneSide(ctx.settings.get()).let { it.oneAtATime && it.has(task.assignee) }
+    } catch (e: Exception) {
+        rethrowIfCancelled(e)
+        false
     }
 
     /**
@@ -322,7 +346,7 @@ internal class ObjectiveDriver(
                 continue
             }
             coroutineScope {
-                val job = launch(start = CoroutineStart.LAZY) { synthesis.run(rt, task.id) }
+                val job = launch(start = CoroutineStart.LAZY) { ctx.phoneTurn.take(onPhoneTurn(task)) { synthesis.run(rt, task.id) } }
                 rt.taskJobs[task.id] = job
                 job.invokeOnCompletion { rt.taskJobs.remove(task.id, job) }
                 job.start()

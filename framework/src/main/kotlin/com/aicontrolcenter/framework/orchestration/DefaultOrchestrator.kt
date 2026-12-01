@@ -182,8 +182,8 @@ class DefaultOrchestrator(
             id = id, rootId = id, kind = TaskKind.OBJECTIVE, title = titleOf(objectiveText), instructions = objectiveText,
             assignee = directorId, requestedBy = TaskRequester.Owner, status = TaskStatus.RUNNING, statusDetail = "Waiting for the Director to plan.",
             options = options, createdAt = now, updatedAt = now, startedAt = now,
-            deadlineAt = now + current.objectiveTimeoutMinutes.coerceAtLeast(1) * OrchestrationContext.MINUTE_MS,
-        )
+            deadlineAt = now, // set below from the limits, which need the objective
+        ).let { it.copy(deadlineAt = now + ctx.limits(it, current).objectiveTimeoutMs) }
         ctx.tasks.upsert(objective)
         journal.taskChanged(objective, OBJECTIVE_STARTED)
         journal.send(id, objective, Participant.Owner, Participant.Agent(directorId), MessageType.ASSIGNMENT, objectiveText)

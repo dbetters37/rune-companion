@@ -70,7 +70,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         val conversationId = queued.conversationId ?: ctx.transcripts.open(agent.id, "Task · ${queued.title}")
         if (queued.conversationId != null) ctx.transcripts.note(conversationId, restartNote(queued))
         val now = ctx.clock.now()
-        val timeoutMs = minOf(limits.taskTimeoutMs, ((notAfter ?: Long.MAX_VALUE) - now).coerceAtLeast(1))
+        val timeoutMs = minOf(ctx.taskTimeoutMs(ready, limits, settings), ((notAfter ?: Long.MAX_VALUE) - now).coerceAtLeast(1))
         val task = ctx.change(rt, taskId, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING)) {
             it.copy(
                 status = TaskStatus.RUNNING, assignee = agent.id, conversationId = conversationId,
@@ -89,7 +89,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
             WorkBrief(
                 objective = objective, task = task, assignedBy = assignerName(task), delegated = delegated,
                 dependencies = task.dependsOn.mapNotNull { ctx.tasks.get(it) }.filter { it.status == TaskStatus.COMPLETED }
-                    .map { SourceResult(it, authorName(it.assignee)) },
+                    .map { SourceResult(it, authorName(it.assignee), ReviewSteps.noteOn(it)) },
                 previousFailure = task.error, feedback = feedback(task),
                 canAsk = TeamTools.ASK_ID in tools, canDelegate = TeamTools.DELEGATE_ID in tools,
                 notes = notesFor(task), canAskOwner = TeamTools.ASK_OWNER_ID in tools,

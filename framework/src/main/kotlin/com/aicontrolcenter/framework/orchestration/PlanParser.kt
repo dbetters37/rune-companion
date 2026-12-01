@@ -58,13 +58,23 @@ internal object PlanParser {
      * marked for review that does not fit is not reviewed (it is listed in
      * [ObjectivePlan.unreviewed]), which is not an error.
      */
-    fun read(text: String, maxTasks: Int, reviewsOn: Boolean = false): PlanReading {
+    fun read(
+        text: String,
+        maxTasks: Int,
+        reviewsOn: Boolean = false,
+        /**
+         * The most tasks the plan itself may have, when that is fewer than the task places [maxTasks]: the cap for a plan
+         * made by a model on this phone. Reviews do not count against it; they take task places as before.
+         */
+        maxPlanned: Int = maxTasks,
+    ): PlanReading {
         val root = JsonReply.firstObject(text) ?: return PlanReading.Invalid(listOf("The answer contained no JSON object."))
         val body = (root.field("plan") as? JsonObject)?.takeIf { root.field("tasks") == null } ?: root
         val rawTasks = body.field("tasks") as? JsonArray
             ?: return PlanReading.Invalid(listOf("The JSON object has no \"tasks\" list."))
         // Too many tasks: the count is the problem; examining each would only make the answer longer.
-        if (rawTasks.size > maxTasks) return PlanReading.Invalid(listOf("The plan has ${rawTasks.size} tasks; at most $maxTasks are allowed. Combine or drop tasks."))
+        val most = minOf(maxTasks, maxPlanned).coerceAtLeast(1)
+        if (rawTasks.size > most) return PlanReading.Invalid(listOf("The plan has ${rawTasks.size} tasks; at most $most are allowed. Combine or drop tasks."))
         val problems = ArrayList<String>()
         if (rawTasks.isEmpty()) problems += "The plan has no tasks; it needs at least one."
 

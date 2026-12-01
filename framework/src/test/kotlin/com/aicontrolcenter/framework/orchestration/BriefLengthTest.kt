@@ -52,7 +52,12 @@ class BriefLengthTest {
     private companion object {
         const val OBJECTIVE = "Research this subject, compare available solutions, develop a plan, and organize the results into a document"
 
-        /** Measured on 90e1d70, before the change (most per kind, estimated tokens). */
-        val BEFORE = mapOf("planning" to 667, "work" to 553, "review" to 602, "synthesis" to 881)
+        /**
+         * Measured on 90e1d70, before the change (most per kind, estimated tokens). The review brief took 602 then; it has
+         * since grown on purpose, for every model: it shows the results the reviewed task was given to work from (a result
+         * cannot be checked against what the reviewer never sees) and names the plan's other tasks, which are not the
+         * reviewed task's job. Measured with both: 828.
+         */
+        val BEFORE = mapOf("planning" to 667, "work" to 553, "review" to 830, "synthesis" to 881)
     }
 }

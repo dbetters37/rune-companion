@@ -61,30 +61,42 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         val same = if (kind == ReviewKind.REVIEW && sameModel(reviewed, ready)) WorkSteps.SAME_MODEL else ""
         val conversationId = review.conversationId ?: ctx.transcripts.open(ready.agent.id, "${kind.prefix.trim()} ${reviewed.title}")
         val now = ctx.clock.now()
+        // A reviewer (or a deciding Director) on a model on this phone: no tools, the short brief, the on-phone time limit.
+        val tools = StepRunner.offersTools(ready)
+        val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)
         val started = ctx.change(rt, reviewId, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING)) {
             it.copy(
                 status = TaskStatus.RUNNING, assignee = ready.agent.id, conversationId = conversationId, startedAt = it.startedAt ?: now,
-                deadlineAt = now + limits.taskTimeoutMs, retryAt = null, statusDetail = "${ready.agent.name} is reviewing$same, ${ready.destination}.",
+                deadlineAt = now + timeoutMs, retryAt = null, statusDetail = "${ready.agent.name} is reviewing$same, ${ready.destination}.",
             )
         } ?: return
         ctx.journal.taskChanged(started, if (kind == ReviewKind.REVIEW) "Review started" else "Arbitration started")
         val author = authorName(reviewed.assignee)
         val earlier = reviewed.reviews.map { it to authorName(it.reviewer) }
-        val budget = ctx.steps.briefBudget(ready)
+        val budget = ctx.steps.briefBudget(ready, tools = tools)
         val notes = work.notesFor(started, also = reviewed)
+        val plan = ctx.tasks.getTree(reviewed.rootId).filter { it.kind == TaskKind.WORK && it.delegationChain.isEmpty() }.sortedBy { it.order }
         val brief = when (kind) {
             ReviewKind.REVIEW -> {
-                val plan = ctx.tasks.getTree(reviewed.rootId).filter { it.kind == TaskKind.WORK && it.delegationChain.isEmpty() }.sortedBy { it.order }
-                ctx.briefs.review(ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes), budget)
+                // What the author was given to work from, and the plan's other tasks, which are not this task's job.
+                val inputs = reviewed.dependsOn.mapNotNull { id -> plan.firstOrNull { it.id == id } }.filter { it.status == TaskStatus.COMPLETED && !it.result.isNullOrBlank() }
+                    .map { SourceResult(it, authorName(it.assignee)) }
+                val others = plan.filter { it.id != reviewed.id }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
+                val content = ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes, inputs, others)
+                if (ready.onPhone) ctx.briefs.reviewOnPhone(content, budget) else ctx.briefs.review(content, budget)
             }
             // Only the framework's own reason goes into the brief's text; what agents wrote is framed there.
-            ReviewKind.ARBITRATION -> ctx.briefs.arbitration(ArbitrationBrief(objective, reviewed, author, earlier, arbitrationWhy(review), notes), budget)
+            ReviewKind.ARBITRATION -> {
+                val usedBy = plan.filter { reviewed.id in it.dependsOn }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
+                val content = ArbitrationBrief(objective, reviewed, author, earlier, arbitrationWhy(review), notes, usedBy)
+                if (ready.onPhone) ctx.briefs.arbitrationOnPhone(content, budget) else ctx.briefs.arbitration(content, budget)
+            }
         }
         ctx.runtimes.started(ready.agent.id, started.id)
         val result = try {
             ctx.steps.run(
-                ready, started, conversationId, brief, json = true, limits = RunLimits(timeoutMs = limits.taskTimeoutMs),
-                purpose = "a result of another agent for review", screens = objective.options?.screenActionsAllowed ?: true,
+                ready, started, conversationId, brief, json = true, limits = RunLimits(timeoutMs = timeoutMs),
+                purpose = "a result of another agent for review", screens = objective.options?.screenActionsAllowed ?: true, tools = tools,
             )
         } finally {
             ctx.runtimes.ended(ready.agent.id, started.id)
@@ -101,8 +113,12 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         rt.waitsSoFar.remove(started.id)
         if (!result.ok) return runFailed(rt, started, reviewed, kind, result, limits.maxTaskAttempts)
         when (kind) {
-            ReviewKind.REVIEW -> applyVerdict(rt, started, ready.agent, VerdictParser.review(result.text), limits.maxRevisionRounds, limits.maxTaskAttempts, limits.maxTasks, same)
-            ReviewKind.ARBITRATION -> applyArbitration(rt, started, ready.agent, VerdictParser.arbitration(result.text))
+            ReviewKind.REVIEW -> {
+                // Every round is slow when the reviewer or the author works on a model on this phone: the owner's on-phone number holds.
+                val phoneWork = ready.onPhone || ctx.onPhoneSide(settings).has(reviewed.assignee)
+                applyVerdict(rt, started, ready.agent, VerdictParser.review(result.text), ctx.revisionRounds(phoneWork, limits, settings), limits.maxTaskAttempts, limits.maxTasks, same)
+            }
+            ReviewKind.ARBITRATION -> applyArbitration(rt, started, ready.agent, VerdictParser.arbitration(result.text), withNote = ready.onPhone)
         }
     }
 
@@ -205,7 +221,12 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         }
     }
 
-    private suspend fun applyArbitration(rt: ObjectiveRuntime, arbitration: TaskRecord, director: AgentProfile, reading: ArbitrationReading) {
+    /**
+     * [withNote]: the Director decided on a model on this phone, where a result goes on unless what uses it cannot work
+     * with it: an accepted result then says that it goes on with the reviewer's open points ([WITH_NOTE]), and the
+     * briefs of the tasks that build on it, and of the final document, show them.
+     */
+    private suspend fun applyArbitration(rt: ObjectiveRuntime, arbitration: TaskRecord, director: AgentProfile, reading: ArbitrationReading, withNote: Boolean = false) {
         val now = ctx.clock.now()
         val (decision, reason) = when (reading) {
             is ArbitrationReading.Read -> reading.decision to reading.reason
@@ -217,7 +238,11 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
             val text = "Decision: ${if (decision == Arbitration.ACCEPT) "accept" else "fail"}. $reason"
             val done = current.copy(status = TaskStatus.COMPLETED, result = text, finishedAt = now, updatedAt = now, statusDetail = text.take(200))
             val decided = if (decision == Arbitration.ACCEPT) {
-                reviewed.copy(status = TaskStatus.COMPLETED, finishedAt = now, updatedAt = now, statusDetail = "Accepted by the Director: $reason")
+                val open = withNote && reviewed.reviews.lastOrNull()?.let { it.decision != ReviewDecision.APPROVED } == true
+                reviewed.copy(
+                    status = TaskStatus.COMPLETED, finishedAt = now, updatedAt = now,
+                    statusDetail = if (open) "$WITH_NOTE: accepted by the Director. $reason" else "Accepted by the Director: $reason",
+                )
             } else {
                 reviewed.copy(status = TaskStatus.FAILED, finishedAt = now, updatedAt = now, error = "The Director decided not to use it: $reason", statusDetail = "Failed by the Director's decision.")
             }
@@ -282,8 +307,18 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         if (verdict.issues.isNotEmpty()) append('\n').append(verdict.issues.joinToString("\n") { "- $it" })
     }
 
-    private companion object {
+    companion object {
         /** Opens the instructions of an arbitration; the framework's reason follows. */
-        const val ARBITRATION_PREFIX = "Settle the review that did not converge: "
+        private const val ARBITRATION_PREFIX = "Settle the review that did not converge: "
+
+        /**
+         * Opens the status line of a result an on-phone Director let through with its reviewer's open points: the tasks
+         * that build on it and the final document are shown those points with it ([noteOn]).
+         */
+        const val WITH_NOTE = "Used with the checker's note"
+
+        /** The reviewer's open points that go along with [task]'s result, or null when it carries none. */
+        fun noteOn(task: TaskRecord): ReviewVerdict? =
+            task.reviews.lastOrNull()?.takeIf { it.decision != ReviewDecision.APPROVED && task.statusDetail.orEmpty().startsWith(WITH_NOTE) }
     }
 }
