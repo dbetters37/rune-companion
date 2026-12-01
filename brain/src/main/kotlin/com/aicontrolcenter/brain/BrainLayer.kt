@@ -1,5 +1,6 @@
 package com.aicontrolcenter.brain
 
+import android.app.Application
 import android.content.Context
 import com.aicontrolcenter.core.localbrain.BrainSockets
 import com.aicontrolcenter.core.localbrain.LocalBrainHost
@@ -27,4 +28,26 @@ class BrainLayer(context: Context) {
 
     /** Opens the channel to an engine for the provider's HTTP client. */
     val sockets: BrainSockets = BrainSockets.LoopbackOnly
+
+    companion object {
+        /**
+         * What every engine process is named after the app's own process name: ":brain0", ":brain1" (the services of
+         * this module's manifest declare `android:process` with this in front).
+         */
+        const val PROCESS_SUFFIX: String = ":brain"
+
+        /**
+         * True in an engine process. An engine process is an ordinary process of the app, so Android creates the app's
+         * application object in it too; the application class asks here first and does nothing there (no notification
+         * is touched, no crash note installed, no database or graph ever built).
+         */
+        fun isEngineProcess(): Boolean = isEngineProcessName(Application.getProcessName())
+
+        /** [isEngineProcess] for a process name: the part after the package name starts with [PROCESS_SUFFIX]. */
+        fun isEngineProcessName(processName: String?): Boolean {
+            val name = processName ?: return false
+            val colon = name.indexOf(':')
+            return colon >= 0 && name.startsWith(PROCESS_SUFFIX, startIndex = colon)
+        }
+    }
 }

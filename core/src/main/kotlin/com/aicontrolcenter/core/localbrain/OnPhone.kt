@@ -168,11 +168,11 @@ data class OnPhoneAgentBefore(
 )
 
 /**
- * The on-phone team as it is stored (in [FrameworkSettings.onPhoneTeam]; like every on-phone
- * setting it is not in the backup file): the owner's choice of worker and checker, and what
- * "Use my on-phone team" changed.
+ * The on-phone team as it is stored: the owner's choice of worker and checker, and what "Use my
+ * on-phone team" changed. It is kept in the settings ([FrameworkSettings.onPhoneTeam] reads it,
+ * [FrameworkSettings.withOnPhoneTeam] writes it; like every on-phone setting it is not in the
+ * backup file).
  */
-@Serializable
 data class OnPhoneTeamState(
     /** The model every agent but the Reviewer uses. Null: none chosen yet. */
     val worker: LocalModelId? = null,
@@ -322,7 +322,8 @@ object OnPhoneTeamRules {
  *  - [goBack] returns to each stored agent what it had, where that still makes sense: an agent the
  *    owner gave another model by hand since keeps it; an earlier model that no longer exists is
  *    not given back (the agent is left without a model). Both are counted in the answer.
- *  - Every change is logged as the owner's action.
+ *  - The team is stored in the settings ([FrameworkSettings.withOnPhoneTeam]), so it is there again
+ *    after a restart; every change is logged as the owner's action.
  */
 interface OnPhoneTeam {
     /** The stored team, emitted at once and after every change. */

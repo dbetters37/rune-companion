@@ -266,11 +266,15 @@ class LocalBrainContractsTest {
             worker = worker.id, checker = checker.id, inUse = true,
             before = listOf(OnPhoneAgentBefore(AgentId("agt_1"), ModelId("mdl_1"), listOf(ModelId("mdl_2"))), OnPhoneAgentBefore(AgentId("agt_2"))),
         )
-        val settings = FrameworkSettings(onPhoneMaxPlanTasks = 3, onPhoneTeam = team)
+        val settings = FrameworkSettings(onPhoneMaxPlanTasks = 3).withOnPhoneTeam(team)
+        assertEquals(team, settings.onPhoneTeam)
+        assertEquals(worker.id, settings.onPhoneWorker)
+        assertEquals(3, settings.onPhoneMaxPlanTasks, "writing the team touches nothing else")
         val text = json.encodeToString(FrameworkSettings.serializer(), settings)
         assertEquals(settings, json.decodeFromString(FrameworkSettings.serializer(), text))
         // Settings stored before these fields existed read as the defaults.
         assertEquals(OnPhoneTeamState(), json.decodeFromString(FrameworkSettings.serializer(), "{}").onPhoneTeam)
+        assertEquals(FrameworkSettings(), settings.withOnPhoneTeam(OnPhoneTeamState()).copy(onPhoneMaxPlanTasks = 5))
         // The backup's settings are an allow-list: none of the on-phone fields is among them.
         val inBackup = json.encodeToJsonElement(BackupSettings.serializer(), BackupSettings.of(settings)).jsonObject.keys
         assertEquals(BackupSettings.KEYS.toSet(), inBackup)

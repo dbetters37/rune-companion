@@ -1,6 +1,8 @@
 package com.aicontrolcenter.core.settings
 
 import com.aicontrolcenter.core.AgentId
+import com.aicontrolcenter.core.localbrain.LocalModelId
+import com.aicontrolcenter.core.localbrain.OnPhoneAgentBefore
 import com.aicontrolcenter.core.localbrain.OnPhoneLimits
 import com.aicontrolcenter.core.localbrain.OnPhoneTeamState
 import com.aicontrolcenter.core.usage.DailyLimits
@@ -89,11 +91,15 @@ data class FrameworkSettings(
     val onPhoneMaxRevisionRounds: Int = OnPhoneLimits.DEFAULT_MAX_REVISION_ROUNDS,
     /** A team on this phone runs one task at a time. */
     val onPhoneOneTaskAtATime: Boolean = true,
-    /**
-     * Which on-phone model is the worker and which the checker, and what "Use my on-phone team" changed
-     * (`core.localbrain.OnPhoneTeam` writes it; everyone else only reads it).
-     */
-    val onPhoneTeam: OnPhoneTeamState = OnPhoneTeamState(),
+    // The on-phone team's record ([onPhoneTeam]): `core.localbrain.OnPhoneTeam` writes these four, everyone else only reads them.
+    /** The on-phone model every agent but the Reviewer uses; null: none chosen. */
+    val onPhoneWorker: LocalModelId? = null,
+    /** The on-phone model the Reviewer uses; null: none chosen. */
+    val onPhoneChecker: LocalModelId? = null,
+    /** True from "Use my on-phone team" until "Go back to my other models". */
+    val onPhoneTeamInUse: Boolean = false,
+    /** While the team is in use: what each agent used before, for going back. */
+    val onPhoneTeamBefore: List<OnPhoneAgentBefore> = emptyList(),
 ) {
     /** Today's limits as the daily limiter applies them (rule 6). */
     val dailyLimits: DailyLimits get() = DailyLimits(maxModelCallsPerDay, maxTokensPerDay, maxSpendPerDayMicros)
@@ -107,6 +113,13 @@ data class FrameworkSettings(
             maxRevisionRounds = onPhoneMaxRevisionRounds,
             oneTaskAtATime = onPhoneOneTaskAtATime,
         ).coerced()
+
+    /** The on-phone team as it is stored: the owner's worker and checker, and what "Use my on-phone team" changed. */
+    val onPhoneTeam: OnPhoneTeamState get() = OnPhoneTeamState(onPhoneWorker, onPhoneChecker, onPhoneTeamInUse, onPhoneTeamBefore)
+
+    /** These settings with [team] as the stored on-phone team. */
+    fun withOnPhoneTeam(team: OnPhoneTeamState): FrameworkSettings =
+        copy(onPhoneWorker = team.worker, onPhoneChecker = team.checker, onPhoneTeamInUse = team.inUse, onPhoneTeamBefore = team.before)
 }
 
 /** What the owner's settings screens accept for the Phase 6 settings. */

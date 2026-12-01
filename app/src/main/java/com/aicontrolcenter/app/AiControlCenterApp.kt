@@ -19,6 +19,7 @@ import com.aicontrolcenter.app.work.ScreenSessionNotifications
 import com.aicontrolcenter.app.work.UpkeepGraph
 import com.aicontrolcenter.app.work.UpkeepHost
 import com.aicontrolcenter.app.work.UpkeepPorts
+import com.aicontrolcenter.brain.BrainLayer
 import com.aicontrolcenter.core.RandomIdGenerator
 import com.aicontrolcenter.core.WallClock
 import com.aicontrolcenter.core.activity.ActivityRecorder
@@ -73,6 +74,10 @@ class AiControlCenterApp : Application(), UpkeepHost {
         // The isolated script process gets this application object too, with no access to system services, files
         // or the database: nothing below may run there (a notification call already throws in it).
         if (Process.isIsolated()) return
+        // The engine processes of "On this phone" (module :brain) are ordinary processes of this app and get this
+        // application object as well. Nothing below may run there either: the notification of a screen session that
+        // the main process is showing would be cancelled from the side.
+        if (BrainLayer.isEngineProcess()) return
         // Debug builds only (D45): every disk read or write on the main thread, and every leak StrictMode sees, is
         // written to the log (never a crash, never a dialog), so main-thread work at a start is found.
         DebugStrictMode.install()

@@ -53,7 +53,6 @@ import com.aicontrolcenter.core.registry.ProviderKind
 import com.aicontrolcenter.core.routines.RoutineRunOutcome
 import com.aicontrolcenter.core.routines.RoutineSchedule
 import com.aicontrolcenter.core.localbrain.OnPhoneAgentBefore
-import com.aicontrolcenter.core.localbrain.OnPhoneTeamState
 import com.aicontrolcenter.core.settings.FrameworkSettings
 import com.aicontrolcenter.core.tasks.AgentMessage
 import com.aicontrolcenter.core.tasks.MessageType
@@ -628,16 +627,15 @@ class StoredNamesGoldenTest {
             "folderPickUpEnabled",
             // On this phone: appended last. Not in the backup file (its settings are `BackupSettings`' allow-list).
             "onPhoneTaskTimeoutMinutes", "onPhoneObjectiveTimeoutMinutes", "onPhoneMaxPlanTasks", "onPhoneMaxRevisionRounds",
-            "onPhoneOneTaskAtATime", "onPhoneTeam",
+            "onPhoneOneTaskAtATime", "onPhoneWorker", "onPhoneChecker", "onPhoneTeamInUse", "onPhoneTeamBefore",
         )
-        assertStoredKeys(OnPhoneTeamState.serializer(), "worker", "checker", "inUse", "before")
         assertStoredKeys(OnPhoneAgentBefore.serializer(), "agentId", "modelId", "fallbackModelIds")
         // The defaults are deliberately not pinned as text: changing a default is not a format change.
         val stored = SettingsCodec.encode(FrameworkSettings(localOnlyMode = true, seedVersion = 3, memorySeedVersion = 1, folderPickUpEnabled = true))
         assertEquals(true, stored.startsWith("""{"localOnlyMode":true,"activityRetentionDays":"""), stored)
         assertEquals(true, stored.contains(""","onboardingCompleted":false,"seedVersion":3,"memorySeedVersion":1,"keepAwakeWhileAgentsWork":"""), stored)
         assertEquals(true, stored.contains(""","folderPickUpEnabled":true,"onPhoneTaskTimeoutMinutes":"""), stored)
-        assertEquals(true, stored.endsWith(""","onPhoneTeam":{"worker":null,"checker":null,"inUse":false,"before":[]}}"""), stored)
+        assertEquals(true, stored.endsWith(""","onPhoneWorker":null,"onPhoneChecker":null,"onPhoneTeamInUse":false,"onPhoneTeamBefore":[]}"""), stored)
     }
 
     @Test

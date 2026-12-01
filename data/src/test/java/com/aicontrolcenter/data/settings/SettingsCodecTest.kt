@@ -84,7 +84,7 @@ class SettingsCodecTest {
     fun `any single field may be unreadable without costing the others, least of all local-only mode`() {
         val defaults = FrameworkSettings()
         val fields = SettingsCodec.encode(customised).removeSurrounding("{", "}").split(",")
-        assertEquals(31, fields.size)
+        assertEquals(40, fields.size)
         for (broken in fields) {
             val name = broken.substringBefore(':').trim('"')
             val stored = "{" + fields.joinToString(",") { if (it == broken) "\"$name\":[\"unreadable\"]" else it } + "}"
@@ -116,6 +116,8 @@ class SettingsCodecTest {
                 "memorySeedVersion" -> customised.copy(memorySeedVersion = defaults.memorySeedVersion)
                 // Phase 6 (WP1a): `customised` keeps these at their defaults, so an unreadable one changes nothing.
                 in PHASE6_FIELDS -> customised
+                // On this phone: at their defaults in `customised` too.
+                in ON_PHONE_FIELDS -> customised
                 else -> error("FrameworkSettings has a field this test does not know: $name")
             }
             assertEquals(expected, decoded.settings, "with $name unreadable")
@@ -148,6 +150,10 @@ class SettingsCodecTest {
             "keepAwakeWhileAgentsWork", "notifyWhenWorkEnds", "maxModelCallsPerDay", "maxTokensPerDay", "maxSpendPerDayMicros",
             "agentQuestionsEnabled", "ownerQuestionTimeoutMinutes", "usageRetentionDays", "calmMotion", "routinesEnabled",
             "folderPickUpEnabled",
+        )
+        val ON_PHONE_FIELDS = setOf(
+            "onPhoneTaskTimeoutMinutes", "onPhoneObjectiveTimeoutMinutes", "onPhoneMaxPlanTasks", "onPhoneMaxRevisionRounds",
+            "onPhoneOneTaskAtATime", "onPhoneWorker", "onPhoneChecker", "onPhoneTeamInUse", "onPhoneTeamBefore",
         )
     }
 }
