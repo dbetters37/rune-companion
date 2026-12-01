@@ -11,6 +11,7 @@ import com.aicontrolcenter.app.di.wiring.ModelsWiring
 import com.aicontrolcenter.app.di.wiring.RoutinesWiring
 import com.aicontrolcenter.app.di.wiring.ScriptsWiring
 import com.aicontrolcenter.app.operator.SystemScreens
+import com.aicontrolcenter.brain.BrainLayer
 import com.aicontrolcenter.core.backup.LocalMaintenanceGate
 import com.aicontrolcenter.core.backup.MaintenanceGate
 import com.aicontrolcenter.core.operator.DeviceAccess
@@ -19,6 +20,7 @@ import com.aicontrolcenter.core.operator.FolderTrees
 import com.aicontrolcenter.core.operator.ScreenServiceState
 import com.aicontrolcenter.data.DataLayer
 import com.aicontrolcenter.device.DeviceLayer
+import com.aicontrolcenter.device.brain.LocalModelsLayer
 import com.aicontrolcenter.device.operator.PhoneOperatorLayer
 import com.aicontrolcenter.device.operator.apps.WorkspaceFileProvider
 import com.aicontrolcenter.device.screen.ProtectedPackagesResolver
@@ -69,6 +71,10 @@ fun createProductionPorts(
         // A bound accessibility service lets the app start activities from the background.
         accessibilityServiceBound = { screenOperator.state.value == ScreenServiceState.READY },
     )
+    // On this phone: the engine (`:brain`) and the model files (`:device`), one of each per process. Each says that
+    // on-phone models are not available until its part is built; nothing is started or read here.
+    val brain = BrainLayer(appContext)
+    val localModels = LocalModelsLayer(appContext)
     return Ports(
         agents = data.agents,
         providers = data.providers,
@@ -125,6 +131,10 @@ fun createProductionPorts(
         backup = BackupWiring.production(data.backupStores, maintenanceGate, freeBytes = { appContext.filesDir.usableSpace }),
         routines = RoutinesWiring.production(appContext, data),
         maintenanceGate = maintenanceGate,
+        localBrain = brain.host,
+        // Owner-only: the graph hands it to the owner's screen and the on-phone team; the provider gets a read-only view.
+        localModels = localModels.store,
+        brainSockets = brain.sockets,
     )
 }
 

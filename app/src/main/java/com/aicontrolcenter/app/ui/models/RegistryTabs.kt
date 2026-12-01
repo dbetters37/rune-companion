@@ -67,6 +67,8 @@ internal fun ProvidersTab(
     onAddProvider: () -> Unit,
     onFindServers: () -> Unit,
     onOpenProvider: (ProviderId) -> Unit,
+    /** The way into "On this phone" (ui/brain), shown under the buttons; null shows nothing. */
+    onThisPhone: (@Composable () -> Unit)? = null,
 ) {
     LazyColumn(
         modifier = Modifier.readableWidth().fillMaxSize(),
@@ -98,6 +100,7 @@ internal fun ProvidersTab(
                 }
             }
         }
+        if (onThisPhone != null) item(key = "on-this-phone") { onThisPhone() }
         if (providers.isEmpty()) {
             item {
                 EmptyState(

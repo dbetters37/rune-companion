@@ -5,6 +5,7 @@ import com.aicontrolcenter.app.di.wiring.AgentsAssembly
 import com.aicontrolcenter.app.di.wiring.BackgroundScreens
 import com.aicontrolcenter.app.di.wiring.BackupWiring
 import com.aicontrolcenter.app.di.wiring.ModelsAssembly
+import com.aicontrolcenter.app.di.wiring.OnPhoneAssembly
 import com.aicontrolcenter.app.di.wiring.OperatorAssembly
 import com.aicontrolcenter.app.di.wiring.PickUpImports
 import com.aicontrolcenter.app.di.wiring.RoutinesAssembly
@@ -31,6 +32,10 @@ import com.aicontrolcenter.core.health.ExitHistory
 import com.aicontrolcenter.core.health.OwnerRecovery
 import com.aicontrolcenter.core.health.StorageWatch
 import com.aicontrolcenter.core.llm.ModelGateway
+import com.aicontrolcenter.core.localbrain.LocalBrainHost
+import com.aicontrolcenter.core.localbrain.LocalModelStore
+import com.aicontrolcenter.core.localbrain.OnPhoneTeam
+import com.aicontrolcenter.core.localbrain.ReadOnlyLocalModels
 import com.aicontrolcenter.core.llm.ProviderAdapterFactory
 import com.aicontrolcenter.core.llm.ProviderManager
 import com.aicontrolcenter.core.llm.ProviderRechecks
@@ -79,6 +84,7 @@ import com.aicontrolcenter.memory.HashingEmbedder
 import com.aicontrolcenter.memory.MemoryConfig
 import com.aicontrolcenter.providers.HttpProviderAdapters
 import com.aicontrolcenter.providers.anthropic.AnthropicAdapterFactory
+import com.aicontrolcenter.providers.ondevice.OnDeviceAdapterFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,11 +100,17 @@ import com.aicontrolcenter.core.usage.counted
 
 /**
  * The adapters that connect real providers: the built-in simulator, the HTTP protocols
- * (OpenAI-compatible, Ollama, Gemini) and Anthropic. Built once per process: the HTTP
- * factories share one connection pool and remember per-model quirks for the life of the app.
+ * (OpenAI-compatible, Ollama, Gemini), Anthropic, and the models that run on this phone. Built
+ * once per process: the HTTP factories share one connection pool and remember per-model quirks
+ * for the life of the app.
+ *
+ * The on-phone provider gets three things of [ports] and nothing else of them: the engine host, the
+ * installed model files read only, and the way to open an engine's channel. It is agent-facing (the
+ * model gateway holds it), so it must never hold [ports] itself or the owner's store of model files.
  */
-fun productionAdapterFactories(): List<ProviderAdapterFactory> =
-    listOf(SimulatorProviderFactory()) + HttpProviderAdapters.factories() + AnthropicAdapterFactory()
+fun productionAdapterFactories(ports: Ports): List<ProviderAdapterFactory> =
+    listOf(SimulatorProviderFactory()) + HttpProviderAdapters.factories() + AnthropicAdapterFactory() +
+        OnDeviceAdapterFactory(ports.localBrain, ReadOnlyLocalModels(ports.localModels), ports.brainSockets)
 
 /**
  * The composition root: builds every framework service once from a [Ports] value and exposes
@@ -123,7 +135,7 @@ fun productionAdapterFactories(): List<ProviderAdapterFactory> =
 class AppGraph(
     val ports: Ports,
     private val appScope: CoroutineScope,
-    adapterFactories: List<ProviderAdapterFactory> = productionAdapterFactories(),
+    adapterFactories: List<ProviderAdapterFactory> = productionAdapterFactories(ports),
     val memoryConfig: MemoryConfig = MemoryConfig(appVersion = BuildConfig.VERSION_NAME),
     /**
      * Where heavy work (memory recall and scoring) runs. The background pool in the app; tests
@@ -359,6 +371,23 @@ class AppGraph(
         // task memory. What it shared into spaces stays there, with its provenance.
         deletionListeners = listOf(teamAssembly.chatDeletionListener, AgentMemoryCleanup(this.memoryService)),
     )
+
+    // --- models that run on this phone ---
+
+    /**
+     * The engine host of the on-phone models: its slots, its Stop and "Test this model" for the owner's screen. The
+     * ON_DEVICE provider takes its leases ([productionAdapterFactories]).
+     */
+    val localBrain: LocalBrainHost = ports.localBrain
+
+    /** Owner-only: the model files of "On this phone" (downloads, added files, deleting). */
+    val localModels: LocalModelStore = ports.localModels
+
+    /** The on-phone team and what keeps the registry in step with the model files; built after the agent manager it works through. */
+    internal val onPhoneAssembly = OnPhoneAssembly(ports, agentManager, providerManager, activityRecorder, appScope)
+
+    /** Owner-only: which on-phone model is worker and checker, "Use my on-phone team" and going back. */
+    val onPhoneTeam: OnPhoneTeam get() = onPhoneAssembly.team
 
     /** Creates the starter "Team knowledge" space once, after the starter team exists. */
     private val memorySeeder = MemorySeeder(this.memoryService, agentManager, ports.agents, ports.settings, activityRecorder)

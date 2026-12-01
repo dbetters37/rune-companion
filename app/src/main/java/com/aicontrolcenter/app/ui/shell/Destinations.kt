@@ -146,6 +146,9 @@ import kotlinx.serialization.Serializable
 /** A new pick-up rule, for [folderId] when one is picked already, or [ruleId] to change one (WP10c). */
 @Serializable data class PickUpRuleEditorRoute(val ruleId: String? = null, val folderId: String? = null)
 
+/** "On this phone": the models that run on the phone itself (Models; also opened from Settings). */
+@Serializable data object OnThisPhoneRoute
+
 /** The eight primary sections of the control center, in their fixed order. */
 enum class Section(val title: String, val description: String) {
     DASHBOARD("Dashboard", "Overview of your whole AI ecosystem"),
@@ -201,7 +204,7 @@ fun NavDestination.section(): Section = when {
         hasRoute<AgentDetailRoute>() || hasRoute<ConversationsRoute>() || hasRoute<ChatRoute>() -> Section.AGENTS
     hasRoute<ModelsRoute>() || hasRoute<AiAppDetailRoute>() || hasRoute<RegisterAppRoute>() ||
         hasRoute<ConceptsRoute>() || hasRoute<ProviderPresetsRoute>() || hasRoute<ProviderFormRoute>() ||
-        hasRoute<ProviderDetailRoute>() || hasRoute<ModelEditorRoute>() -> Section.MODELS
+        hasRoute<ProviderDetailRoute>() || hasRoute<ModelEditorRoute>() || hasRoute<OnThisPhoneRoute>() -> Section.MODELS
     hasRoute<TasksRoute>() || hasRoute<NewObjectiveRoute>() || hasRoute<ObjectiveRoute>() || hasRoute<TaskRoute>() ||
         hasRoute<TeamRoute>() -> Section.TASKS
     hasRoute<MemoryRoute>() || hasRoute<MemoryDetailRoute>() || hasRoute<MemoryEditorRoute>() ||

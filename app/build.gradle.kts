@@ -7,6 +7,10 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
+/** True once the engine module holds prebuilt native libraries (brain/src/<source set>/jniLibs/<abi>/<name>.so). */
+val brainShipsNativeLibraries: Boolean =
+    rootProject.file("brain/src").walkTopDown().any { it.isFile && it.extension == "so" && it.parentFile?.parentFile?.name == "jniLibs" }
+
 android {
     namespace = "com.aicontrolcenter.app"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -74,7 +78,13 @@ android {
         }
     }
 
-    packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+    packaging {
+        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        // The on-phone engine (module :brain) finds the libraries for this phone's processor in a folder at run time, so
+        // from the moment :brain ships native libraries they are extracted when the app is installed. Until then the
+        // packaging stays as it is.
+        if (brainShipsNativeLibraries) jniLibs { useLegacyPackaging = true }
+    }
 }
 
 /*
@@ -117,6 +127,7 @@ dependencies {
     implementation(project(":memory"))
     implementation(project(":data"))
     implementation(project(":device"))
+    implementation(project(":brain"))
     implementation(project(":providers"))
     implementation(project(":providers-anthropic"))
 

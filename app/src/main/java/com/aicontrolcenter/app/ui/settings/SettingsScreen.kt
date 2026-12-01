@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aicontrolcenter.app.BuildConfig
 import com.aicontrolcenter.app.di.LocalAppGraph
+import com.aicontrolcenter.app.ui.brain.OnThisPhoneSettingsSection
 import com.aicontrolcenter.app.ui.components.AppCard
 import com.aicontrolcenter.app.ui.components.ConfirmDialog
 import com.aicontrolcenter.app.ui.components.InfoBanner
@@ -79,6 +80,8 @@ class SettingsNavigation(
     val onRestoreBackup: () -> Unit = {},
     val onOpenRoutines: () -> Unit = {},
     val onOpenPickUpRules: () -> Unit = {},
+    /** Opens "On this phone": the models that run on the phone itself. */
+    val onOpenOnThisPhone: () -> Unit = {},
 )
 
 /**
@@ -100,6 +103,8 @@ class SettingsSlots(
     val backup: (@Composable () -> Unit)? = null,
     /** Appearance: Calm (WP10b). */
     val motion: (@Composable () -> Unit)? = null,
+    /** On this phone: the models that run on the phone itself, and the way to their screen (ui/brain). */
+    val onThisPhone: (@Composable () -> Unit)? = null,
     /** Brings the Phone operator section into view when Settings is opened for it ("Open Settings" on its card). */
     val phoneOperatorAnchor: Modifier = Modifier,
     /** Brings the Screen control switch into view when Settings is opened for it (step 2 of Tools › Screen control's setup). */
@@ -113,7 +118,7 @@ class SettingsSlots(
  * control's setup steps, to the Phone operator and Screen control switches.
  */
 @Serializable
-enum class SettingsAnchor { BACKGROUND, ROUTINES, PHONE_OPERATOR, SCREEN_CONTROL }
+enum class SettingsAnchor { BACKGROUND, ROUTINES, PHONE_OPERATOR, SCREEN_CONTROL, ON_THIS_PHONE }
 
 /** [scrollTo] opens the section scrolled to that part, once (not again when the owner comes back to it). */
 @Composable
@@ -151,6 +156,7 @@ fun SettingsRoute(navigation: SettingsNavigation = SettingsNavigation(), scrollT
         routines = routines?.let { { RoutinesSection(it, navigation.onOpenRoutines, navigation.onOpenPickUpRules, anchor.modifier(SettingsAnchor.ROUTINES)) } },
         backup = if (hasBackup) ({ BackupSection(navigation.onSaveBackup, navigation.onRestoreBackup) }) else null,
         motion = { MotionSection(motion) },
+        onThisPhone = { OnThisPhoneSettingsSection(navigation.onOpenOnThisPhone, anchor.modifier(SettingsAnchor.ON_THIS_PHONE)) },
         phoneOperatorAnchor = anchor.modifier(SettingsAnchor.PHONE_OPERATOR),
         screenControlAnchor = anchor.modifier(SettingsAnchor.SCREEN_CONTROL),
     )
@@ -223,6 +229,8 @@ fun SettingsScreen(state: SettingsUiState, actions: SettingsActions, slots: Sett
             slots.background?.invoke()
             slots.routines?.invoke()
             state.memory?.let { MemorySection(it) }
+            // Next to the general limits: the on-phone models have limits of their own.
+            slots.onThisPhone?.invoke()
             OrchestrationSection(state.settings, actions)
             slots.backup?.invoke()
             slots.motion?.invoke()

@@ -16,6 +16,8 @@ import com.aicontrolcenter.app.ui.activity.ActivityNavigation
 import com.aicontrolcenter.app.ui.activity.ActivityRoute as ActivityScreenRoute
 import com.aicontrolcenter.app.ui.activity.ActivityTab
 import com.aicontrolcenter.app.ui.backup.BackupRestoreRoute as BackupRestoreScreenRoute
+import com.aicontrolcenter.app.ui.brain.OnThisPhoneNavigation
+import com.aicontrolcenter.app.ui.brain.OnThisPhoneRoute as OnThisPhoneScreenRoute
 import com.aicontrolcenter.app.ui.backup.BackupSaveRoute as BackupSaveScreenRoute
 import com.aicontrolcenter.app.ui.pickup.PickUpNavigation
 import com.aicontrolcenter.app.ui.pickup.PickUpRuleEditorRoute as PickUpRuleEditorScreenRoute
@@ -145,6 +147,8 @@ fun AppNavHost(navController: NavHostController, modifier: Modifier = Modifier) 
     val newPickUpRule: (FolderId?) -> Unit = { navController.open(PickUpRuleEditorRoute(folderId = it?.value)) }
     val openFolders: () -> Unit = { navController.navigateToSection(ToolsRoute(ToolsTab.FOLDERS), restore = false) }
     val openWorkspace: () -> Unit = { navController.open(WorkspaceRoute()) }
+    val openOnThisPhone: () -> Unit = { navController.open(OnThisPhoneRoute) }
+    val openOnThisPhoneSettings: () -> Unit = { navController.navigateToSection(SettingsRoute(SettingsAnchor.ON_THIS_PHONE), restore = false) }
     // Opened on top of the screen that asked (an agent's editor keeps its draft), not as a section switch.
     val openAgentPermissions: (AgentId) -> Unit = { navController.open(ToolsRoute(ToolsTab.PERMISSIONS, it.value)) }
     // A filter chosen elsewhere must win over the explorer the owner left, so the section is not restored.
@@ -273,6 +277,7 @@ fun AppNavHost(navController: NavHostController, modifier: Modifier = Modifier) 
                     onAddDetected = { server ->
                         navController.open(ProviderFormRoute(presetId = server.presetId, baseUrl = server.baseUrl))
                     },
+                    onOpenOnThisPhone = openOnThisPhone,
                 ),
             )
         }
@@ -506,6 +511,7 @@ fun AppNavHost(navController: NavHostController, modifier: Modifier = Modifier) 
                     onRestoreBackup = { navController.open(BackupRestoreRoute) },
                     onOpenRoutines = openRoutines,
                     onOpenPickUpRules = openPickUpRules,
+                    onOpenOnThisPhone = openOnThisPhone,
                 ),
                 scrollTo = entry.toRoute<SettingsRoute>().anchor,
             )
@@ -578,6 +584,18 @@ fun AppNavHost(navController: NavHostController, modifier: Modifier = Modifier) 
                 onClose = back,
                 onSaved = { navController.popBackStack() },
                 onOpenFolders = openFolders,
+            )
+        }
+
+        // --- On this phone: the models that run on the phone itself (ui/brain). ---
+        composable<OnThisPhoneRoute> {
+            OnThisPhoneScreenRoute(
+                OnThisPhoneNavigation(
+                    onBack = back,
+                    onOpenModel = openModel,
+                    onOpenAgents = { navController.navigateToSection(AgentsRoute()) },
+                    onOpenSettings = openOnThisPhoneSettings,
+                ),
             )
         }
     }

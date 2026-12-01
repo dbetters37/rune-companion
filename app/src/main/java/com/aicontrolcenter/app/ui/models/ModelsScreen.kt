@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aicontrolcenter.app.di.LocalAppGraph
+import com.aicontrolcenter.app.ui.brain.OnThisPhoneModelsEntry
 import com.aicontrolcenter.app.ui.components.ScreenScaffold
 import com.aicontrolcenter.app.ui.icons.AppIcons
 import com.aicontrolcenter.app.ui.icons.Help
@@ -42,6 +43,8 @@ class ModelsNavigation(
     val onOpenModel: (ModelId) -> Unit,
     /** Opens the provider form pre-filled for a server found on this phone. */
     val onAddDetected: (DetectedServer) -> Unit,
+    /** Opens "On this phone": the models that run on the phone itself. */
+    val onOpenOnThisPhone: () -> Unit = {},
 )
 
 @Composable
@@ -130,6 +133,7 @@ fun ModelsScreen(
                         onAddProvider = navigation.onAddProvider,
                         onFindServers = actions.onFindServers,
                         onOpenProvider = navigation.onOpenProvider,
+                        onThisPhone = { OnThisPhoneModelsEntry(onOpen = navigation.onOpenOnThisPhone) },
                     )
                     ModelsTab.MODELS -> ModelsListTab(
                         groups = state.groups,

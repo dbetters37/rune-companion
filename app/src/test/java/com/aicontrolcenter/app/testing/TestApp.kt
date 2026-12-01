@@ -17,6 +17,8 @@ import com.aicontrolcenter.core.usage.UsageLedger
 import com.aicontrolcenter.core.usage.UsageReports
 import com.aicontrolcenter.testkit.FakeBackgroundHealth
 import com.aicontrolcenter.testkit.FakeExitHistory
+import com.aicontrolcenter.testkit.FakeLocalBrainHost
+import com.aicontrolcenter.testkit.FakeLocalModelStore
 import com.aicontrolcenter.testkit.FakeNetworkStatus
 import com.aicontrolcenter.testkit.FakeOwnerRecovery
 import com.aicontrolcenter.testkit.FakeStorageWatch
@@ -197,6 +199,14 @@ class TestApp(scope: CoroutineScope, settings: FrameworkSettings = FrameworkSett
     val pickUpRuleStore = InMemoryPickUpRuleRepository()
     val maintenanceGate = LocalMaintenanceGate()
 
+    // --- On this phone ---
+
+    /** The engine host: every model "starts" until a test scripts a failure; nothing is loaded. Its times do not move the clock. */
+    val localBrain = FakeLocalBrainHost { clock.current }
+
+    /** The model files: the sample catalogue, nothing installed until a test installs or "downloads" a file. */
+    val localModels = FakeLocalModelStore(now = { clock.current })
+
     val ports = Ports(
         agents = agents,
         providers = providers,
@@ -261,6 +271,8 @@ class TestApp(scope: CoroutineScope, settings: FrameworkSettings = FrameworkSett
         routines = RoutinesPorts(routines = routineStore, pickUpRules = pickUpRuleStore, zone = ownerZone),
         maintenanceGate = maintenanceGate,
         zone = ownerZone,
+        localBrain = localBrain,
+        localModels = localModels,
     )
 
     /**

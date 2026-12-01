@@ -80,6 +80,8 @@ class ProductionGraphDependencyTest {
         val database = databaseOf(data)
         for (store in listOf<Any>(data.permissions, data.ownerRequests, data.sharedFolders, data.operatorApps, data.ownerUsage, data.ownerModelPrices,
             data.usageHousekeeping, data.settings, data.secretVault, graph.providerManager, data.agents, data.providers, data.models, data.aiApps,
+            // On this phone: the owner's store of model files and the on-phone team.
+            graph.localModels, graph.onPhoneTeam, graph.onPhoneAssembly,
             database, database.openHelper, database.openHelper.writableDatabase, daoOf(database, "ownerRequestDao"))) {
             assertTrue(walk.walk(object { val held: Any = store }, "holder").violations.isNotEmpty(), store.javaClass.name)
         }

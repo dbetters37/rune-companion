@@ -14,6 +14,9 @@ import com.aicontrolcenter.core.backup.MaintenanceGate
 import com.aicontrolcenter.core.chat.ConversationRepository
 import com.aicontrolcenter.core.device.DeviceInspector
 import com.aicontrolcenter.core.health.NetworkStatus
+import com.aicontrolcenter.core.localbrain.BrainSockets
+import com.aicontrolcenter.core.localbrain.LocalBrainHost
+import com.aicontrolcenter.core.localbrain.LocalModelStore
 import com.aicontrolcenter.core.activity.EgressInfo
 import com.aicontrolcenter.core.activity.EgressOrigin
 import com.aicontrolcenter.core.memory.MemoryRepository
@@ -142,6 +145,20 @@ data class Ports(
      * daily limiter's, the orchestrator's, the usage screens' and the routines'. Tests pin it with the usage store's.
      */
     val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    /**
+     * On this phone: starts, lends and stops the engines of the models that run on the phone itself (module `:brain`).
+     * The provider of kind ON_DEVICE takes its leases; the owner's screen shows its slots and runs "Test this model".
+     * Without the engine: every start says that on-phone models are not available in this build.
+     */
+    val localBrain: LocalBrainHost = LocalBrainHost.Unavailable,
+    /**
+     * Owner-only: the model files of "On this phone" (`:device`): the catalogue, downloads, added files, deleting. It
+     * spends the owner's data plan and storage, so agent-facing code never holds it: the ON_DEVICE provider gets the
+     * installed files read only (`ReadOnlyLocalModels`); both architecture tests list the store.
+     */
+    val localModels: LocalModelStore = LocalModelStore.Unavailable,
+    /** Opens the channel to an engine for the ON_DEVICE provider's HTTP client (`:brain`; loopback only without it). */
+    val brainSockets: BrainSockets = BrainSockets.LoopbackOnly,
 )
 
 /** Stands in for the owner's price port where no store was given: nothing is saved. */

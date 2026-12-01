@@ -204,6 +204,10 @@ internal class AgentFacingWalk(
             com.aicontrolcenter.framework.pickup.PickUpRunner::class.java, com.aicontrolcenter.framework.routines.DefaultOwnerRoutines::class.java,
             com.aicontrolcenter.framework.pickup.DefaultOwnerPickUpRules::class.java, com.aicontrolcenter.app.di.wiring.PickUpImports::class.java,
             com.aicontrolcenter.app.health.SafeStartControl::class.java,
+            // On this phone: the store of model files (it spends the owner's data plan and storage and deletes files) and the
+            // on-phone team (it changes every agent's model). The ON_DEVICE provider holds the installed files read only.
+            com.aicontrolcenter.core.localbrain.LocalModelStore::class.java, com.aicontrolcenter.core.localbrain.OnPhoneTeam::class.java,
+            com.aicontrolcenter.app.di.wiring.OnPhoneAssembly::class.java,
         )
 
         val VIEWS: List<Class<*>> = listOf(
@@ -211,6 +215,8 @@ internal class AgentFacingWalk(
             SharedFolderFilesView::class.java, PickUpFoldersView::class.java,
             // Phase 6 (rule 3): the settings as agents read them; its private source is the owner's writer.
             ReadOnlySettings::class.java,
+            // On this phone: the installed model files as the ON_DEVICE provider reads them; its private source is the owner's store.
+            com.aicontrolcenter.core.localbrain.ReadOnlyLocalModels::class.java,
         ) + com.aicontrolcenter.core.registry.ReadOnlyRegistry.VIEW_CLASSES
 
         /**
