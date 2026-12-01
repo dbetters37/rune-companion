@@ -1,6 +1,8 @@
 package com.aicontrolcenter.core.settings
 
 import com.aicontrolcenter.core.AgentId
+import com.aicontrolcenter.core.localbrain.OnPhoneLimits
+import com.aicontrolcenter.core.localbrain.OnPhoneTeamState
 import com.aicontrolcenter.core.usage.DailyLimits
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
@@ -72,9 +74,39 @@ data class FrameworkSettings(
     val routinesEnabled: Boolean = false,
     /** Master switch for automatic folder pick-up (Q1, Appendix A, Tier B): off after installing. */
     val folderPickUpEnabled: Boolean = false,
+
+    // --- On this phone: models that run on the phone itself ([OnPhoneLimits]). Added last, each with its default.
+    // None of them is in the backup file (its settings are the allow-list `BackupSettings`), so a restore keeps what
+    // is set on this phone. ---
+
+    /** A task done by a model on this phone is stopped after this many minutes ([onPhoneLimits]): such a model is slow, not stuck. */
+    val onPhoneTaskTimeoutMinutes: Int = OnPhoneLimits.DEFAULT_TASK_TIMEOUT_MINUTES,
+    /** An objective whose team is on this phone is stopped after this many minutes. */
+    val onPhoneObjectiveTimeoutMinutes: Int = OnPhoneLimits.DEFAULT_OBJECTIVE_TIMEOUT_MINUTES,
+    /** The most tasks a plan made by a model on this phone may have. */
+    val onPhoneMaxPlanTasks: Int = OnPhoneLimits.DEFAULT_MAX_PLAN_TASKS,
+    /** How many times the checker may send the same work back when the work is done on this phone. */
+    val onPhoneMaxRevisionRounds: Int = OnPhoneLimits.DEFAULT_MAX_REVISION_ROUNDS,
+    /** A team on this phone runs one task at a time. */
+    val onPhoneOneTaskAtATime: Boolean = true,
+    /**
+     * Which on-phone model is the worker and which the checker, and what "Use my on-phone team" changed
+     * (`core.localbrain.OnPhoneTeam` writes it; everyone else only reads it).
+     */
+    val onPhoneTeam: OnPhoneTeamState = OnPhoneTeamState(),
 ) {
     /** Today's limits as the daily limiter applies them (rule 6). */
     val dailyLimits: DailyLimits get() = DailyLimits(maxModelCallsPerDay, maxTokensPerDay, maxSpendPerDayMicros)
+
+    /** The limits for work done by a model on this phone, each inside the range the settings screen accepts. */
+    val onPhoneLimits: OnPhoneLimits
+        get() = OnPhoneLimits(
+            taskTimeoutMinutes = onPhoneTaskTimeoutMinutes,
+            objectiveTimeoutMinutes = onPhoneObjectiveTimeoutMinutes,
+            maxPlanTasks = onPhoneMaxPlanTasks,
+            maxRevisionRounds = onPhoneMaxRevisionRounds,
+            oneTaskAtATime = onPhoneOneTaskAtATime,
+        ).coerced()
 }
 
 /** What the owner's settings screens accept for the Phase 6 settings. */
