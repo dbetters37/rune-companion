@@ -247,6 +247,23 @@ class LocalBrainContractsTest {
         assertFalse(LocalModelId("").isWellFormed)
     }
 
+    @Test
+    fun `a catalogue file is pinned by size and checksum and fetched over https, or over http from the owner's own machines`() {
+        fun entry(url: String, sha256: String = "0f".repeat(32), sizeBytes: Long = 1_000) = LocalModelCatalogEntry(
+            id = LocalModelId("tiny"), title = "Tiny", description = "A test file.", fileName = "tiny.gguf", sizeBytes = sizeBytes,
+            sha256 = sha256, url = url, licenceName = "MIT",
+        )
+        assertEquals(LocalModelSettings(), entry("https://models.example/tiny.gguf").settings)
+        // A test's own server: this machine, or the build machine as an emulator sees it.
+        entry("http://127.0.0.1:8080/tiny.gguf")
+        entry("http://10.0.2.2:8080/tiny.gguf")
+        assertFailsWith<IllegalArgumentException> { entry("http://models.example/tiny.gguf") }
+        assertFailsWith<IllegalArgumentException> { entry("ftp://127.0.0.1/tiny.gguf") }
+        assertFailsWith<IllegalArgumentException> { entry("https://models.example/tiny.gguf", sha256 = "0F".repeat(32)) }
+        assertFailsWith<IllegalArgumentException> { entry("https://models.example/tiny.gguf", sha256 = "abc") }
+        assertFailsWith<IllegalArgumentException> { entry("https://models.example/tiny.gguf", sizeBytes = 0) }
+    }
+
     // --- the on-phone settings ---
 
     @Test

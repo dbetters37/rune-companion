@@ -1,5 +1,7 @@
 package com.aicontrolcenter.core.localbrain
 
+import com.aicontrolcenter.core.registry.Locality
+import com.aicontrolcenter.core.registry.ProviderKind
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,7 +109,10 @@ data class LocalModelCatalogEntry(
     val sizeBytes: Long,
     /** Lower-case hex of the file's SHA-256. A download is offered only after it matched. */
     val sha256: String,
-    /** Where the file is fetched from: an https address pinned to one revision. */
+    /**
+     * Where the file is fetched from: an https address pinned to one revision. Plain http is accepted only for an
+     * address on this phone or the owner's own network (the rule providers follow, [Locality.infer]): a test's server.
+     */
     val url: String,
     /** The name of the licence the file is offered under, shown before the download. */
     val licenceName: String,
@@ -120,7 +125,9 @@ data class LocalModelCatalogEntry(
     init {
         require(sizeBytes > 0) { "A catalogue file has a size." }
         require(sha256.length == 64 && sha256.all { it in "0123456789abcdef" }) { "sha256 is 64 lower-case hex digits." }
-        require(url.startsWith("https://")) { "A catalogue file is fetched over https." }
+        require(url.startsWith("https://") || (url.startsWith("http://") && Locality.infer(ProviderKind.OPENAI_COMPATIBLE, url) != Locality.CLOUD)) {
+            "A catalogue file is fetched over https."
+        }
     }
 }
 
