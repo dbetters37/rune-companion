@@ -14,7 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.updateAndGet
 
 /** A clock that only moves when told to. Every [now] call can optionally auto-advance. */
-class FakeClock(var current: Long = 1_700_000_000_000L, private val autoAdvanceMs: Long = 0) : Clock {
+class FakeClock(
+    var current: Long = 1_700_000_000_000L,
+    /** How far the clock moves with every reading. A test that sets [current] from the real time sets this to 0. */
+    var autoAdvanceMs: Long = 0,
+) : Clock {
     override fun now(): Long {
         val value = current
         current += autoAdvanceMs
