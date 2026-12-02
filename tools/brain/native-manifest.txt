@@ -1,0 +1,39 @@
+# Native libraries of the on-phone model engine. Written by tools/brain/build-native.sh; do not edit.
+# A unit test (brain: NativeLibrariesTest) compares this list with the committed files.
+llama.cpp commit: 1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c
+ndk: 29.0.14206865
+platform: android-28
+flags: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DANDROID_STL=c++_shared -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_LLAMAFILE=OFF -DGGML_OPENMP=ON
+flags arm64-v8a: -DGGML_CPU_KLEIDIAI=ON
+flags x86_64: -DGGML_CPU_KLEIDIAI=OFF (processor variants: x64 sse42 sandybridge haswell)
+strip: llvm-strip --strip-unneeded
+# abi  file  bytes  sha256
+arm64-v8a  libaicc_brain.so  9520  635226e8244201c57988617d0ff4f27c643c4a179320efda8b2dc53d08bf03cc
+arm64-v8a  libc++_shared.so  1374336  c4c2fe5cbcb1fba0003a31fc7ab29a9bb12df6cc187ec45a806462540e83d93b
+arm64-v8a  libggml-base.so  789664  978ee8099cfae7e5f11dba983155ed54d6ee2c957dd5e66676ac6d173763c6c6
+arm64-v8a  libggml-cpu-android_armv8.0_1.so  1054984  3dd0f20c088182db4c714c7b75afde8d15d155c51887786a739a7d7a26cfd71e
+arm64-v8a  libggml-cpu-android_armv8.2_1.so  1074136  ab6bf58e8cf3088e5a169816a38b722254d6de41c4a1fdbd059ab34a8887293f
+arm64-v8a  libggml-cpu-android_armv8.2_2.so  1073928  8a94acdcff635b05fdc43b64f83379ea1aa1f434cca40676314fe71462488629
+arm64-v8a  libggml-cpu-android_armv8.6_1.so  1086504  6e85f3fd1649b86e7fe335501c6df5af7649df79f852b4f62773c08043f4e1a0
+arm64-v8a  libggml-cpu-android_armv9.0_1.so  1089704  0864adc819ff261663a1233b4c46aa9d5662ba3ccfc8e27d3acea97229db33aa
+arm64-v8a  libggml-cpu-android_armv9.2_1.so  1089704  a3019a7d888f251282ebeb76e13a92b46653f16da6803626820676db69ff8f8d
+arm64-v8a  libggml-cpu-android_armv9.2_2.so  1089704  ca768e4c99fb93b23213a2353cc7e506dd293fdbbedcfd12e8e8a192c9a1d71a
+arm64-v8a  libggml.so  55416  36ce3f37dcc5326359e4601063d7307a6734911880450b71cf3570117f77dcda
+arm64-v8a  libllama-common.so  4876888  bf9ab4ccec92fb443464c79e64affac4d309d005ad4e7cb2a786e8ee6319e10f
+arm64-v8a  libllama-server-impl.so  3570264  fe4cb9286438d1f1bcd9caebb7f7ba7b52b78c1fcc6c1c87075d4e0a1fa17fc3
+arm64-v8a  libllama.so  4414608  c558404f69e2845f7be4b8bd5a3c133e3c0aa225196d31202d6668203b8f1609
+arm64-v8a  libmtmd.so  2252656  8e929eb592c77bb5882fbd1e4c7a66c998382ee1b963d3c7684eb6730b3d2d86
+arm64-v8a  libomp.so  973944  cb47b6557429b3c10861cdf2c9819d8ac89a5388e71ed929afca7c533ba312aa
+x86_64  libaicc_brain.so  7584  80ec93aabe846235766a1ecfbd135427b3b3fef170d3d8dd2743d6bf311209c2
+x86_64  libc++_shared.so  1337488  683a1c7cd2f6829fd40bf805739166c5fce35235bf60d2c4e4a95e9f65a342ef
+x86_64  libggml-base.so  829760  f7e8341a95fd474b67e743b1181c7caabffb66fd8fe49e4dc2d86a362f71235b
+x86_64  libggml-cpu-haswell.so  1475616  e42ecd95fdca16ee9b0332717c7c60c46cbd40c8e7dd298451c6f2cd77f0c598
+x86_64  libggml-cpu-sandybridge.so  1406032  e29b618710b4f9771b2289fd2299b7fe86bf2fb3e65bb8163bbffd6c8fb4cf12
+x86_64  libggml-cpu-sse42.so  1111368  49a386f52be4b34c3d3250b4bf4d887508a5476b4a9164ad4d91b216f7981404
+x86_64  libggml-cpu-x64.so  1111352  dd05eb242d163eb146b37897fd72978293bcadb16571dd6e50c2482d37e6c496
+x86_64  libggml.so  54128  27e42ee51b21ba458803ae197f4315b24411c608c314701196cbb3c3d4161f9f
+x86_64  libllama-common.so  5196968  b2f9fa5d0f1a3e4095fb37ce29a3cd39eb9eafbcd0eff0fdc4417f95105511bd
+x86_64  libllama-server-impl.so  3859424  60bae8a93eeb7e2edff29630cd76479e4c80c620b24e6f70542a7f7ce492337c
+x86_64  libllama.so  4778240  9911ebb871ec53b89db569ce16f990bdea2ed8093b643b2a942c1f262d6fd886
+x86_64  libmtmd.so  2514344  af56f0047c3132d36c38c0a41d1590bd21e54a395737090cf43f93e3f0fe5322
+x86_64  libomp.so  962368  1d37739192b7d9494431d5c7b9bf194487d209325f56254a5987f58b2468f042
