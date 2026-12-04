@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        The device tests' own APK. The engine answers plain http on a channel inside the phone (a socket file, or
+        127.0.0.1 with a key), and Android refuses plain http unless the app allows it. The app allows it in its
+        network security configuration (app/src/main/res/xml/network_security_config.xml); this APK must do the same.
+    -->
+    <application android:usesCleartextTraffic="true" />
+
+</manifest>

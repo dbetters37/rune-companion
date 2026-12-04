@@ -17,6 +17,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.UnknownServiceException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -50,24 +52,33 @@ internal class EngineHttpClient(private val sockets: BrainSockets) : EngineClien
         clients.getOrPut(endpoint) { base.newBuilder().socketFactory(sockets.socketFactory(endpoint)).build() }
     }
 
+    /** The last problem of a health check per endpoint (a few at most: one per engine start). */
+    private val problems = java.util.concurrent.ConcurrentHashMap<BrainEndpoint, String>()
+
+    override fun problem(endpoint: BrainEndpoint): String? = problems[endpoint]
+
     override suspend fun health(endpoint: BrainEndpoint): EngineHealth {
         val client = try {
             clientFor(endpoint).newBuilder().readTimeout(HEALTH_SECONDS, TimeUnit.SECONDS).callTimeout(HEALTH_SECONDS, TimeUnit.SECONDS).build()
         } catch (e: IllegalArgumentException) {
+            problems[endpoint] = "the channel cannot be opened from here"
             return EngineHealth.UNREACHABLE
         }
         val request = Request.Builder().url(root(endpoint) + "/health").get().build()
-        return try {
+        val health = try {
             client.newCall(request).await { response ->
                 when (response.code) {
                     OK -> EngineHealth.READY
                     LOADING -> EngineHealth.LOADING
-                    else -> EngineHealth.UNREACHABLE
+                    else -> EngineHealth.UNREACHABLE.also { problems[endpoint] = "the health check answered HTTP ${response.code}" }
                 }
             }
         } catch (e: IOException) {
-            EngineHealth.UNREACHABLE
+            problems[endpoint] = "${e.javaClass.simpleName}: ${e.message?.take(MAX_ERROR)}"
+            healthOf(e)
         }
+        if (health == EngineHealth.READY) problems.remove(endpoint)
+        return health
     }
 
     override suspend fun chat(endpoint: BrainEndpoint, bodyJson: String, timeoutMillis: Long): EngineReply {
@@ -92,6 +103,16 @@ internal class EngineHttpClient(private val sockets: BrainSockets) : EngineClien
         private const val MAX_CLIENTS = 4
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
         private val JSON = Json { ignoreUnknownKeys = true }
+
+        /**
+         * What a failed health check means. A connection that was refused or a socket file that is not there (yet) is
+         * "unreachable"; a time limit is "no reply" (it was reached); this app's own refusal of plain http is final.
+         */
+        fun healthOf(error: IOException): EngineHealth = when (error) {
+            is UnknownServiceException -> EngineHealth.REFUSED_HERE
+            is InterruptedIOException -> EngineHealth.NO_REPLY
+            else -> EngineHealth.UNREACHABLE
+        }
 
         /** The address beside the API root: the engine's health page is not under "/v1". */
         fun root(endpoint: BrainEndpoint): String = endpoint.baseUrl.removeSuffix("/v1")

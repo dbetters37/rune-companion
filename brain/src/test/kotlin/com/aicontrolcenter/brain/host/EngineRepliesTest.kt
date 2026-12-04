@@ -53,6 +53,17 @@ class EngineRepliesTest {
     }
 
     @Test
+    fun aFailedHealthCheckSaysWhetherTheEngineWasReachedOrTheAppRefusedTheRequest() {
+        // OkHttp's words when the app's network rules forbid plain http (measured on the emulator before the device
+        // tests' APK allowed it): final, no other channel helps.
+        assertEquals(EngineHealth.REFUSED_HERE, EngineHttpClient.healthOf(java.net.UnknownServiceException("CLEARTEXT communication to 127.0.0.1 not permitted by network security policy")))
+        assertEquals(EngineHealth.NO_REPLY, EngineHttpClient.healthOf(java.net.SocketTimeoutException("timeout")))
+        assertEquals(EngineHealth.NO_REPLY, EngineHttpClient.healthOf(java.io.InterruptedIOException("timeout")))
+        assertEquals(EngineHealth.UNREACHABLE, EngineHttpClient.healthOf(java.io.IOException("No such file or directory")))
+        assertEquals(EngineHealth.UNREACHABLE, EngineHttpClient.healthOf(java.net.ConnectException("Connection refused")))
+    }
+
+    @Test
     fun theHealthPageIsBesideTheApiRoot() {
         assertEquals("http://127.0.0.1", EngineHttpClient.root(BrainEndpoint.UnixSocket("/x/brain0.sock")))
         assertEquals("http://127.0.0.1:4321", EngineHttpClient.root(BrainEndpoint.Loopback(4321, "k".repeat(43))))

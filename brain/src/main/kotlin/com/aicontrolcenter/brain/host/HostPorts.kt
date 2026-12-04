@@ -110,8 +110,17 @@ internal enum class EngineHealth {
     /** Reached, still loading its model. */
     LOADING,
 
-    /** Not reached: nothing listens there (yet), or the channel cannot be used. */
+    /** Not reached: nothing listens there (yet), or the channel cannot be opened. */
     UNREACHABLE,
+
+    /** Reached, but no answer came in time (a slow phone, an engine busy loading). Not a reason to change channels. */
+    NO_REPLY,
+
+    /**
+     * This app itself refuses to send the request (its network rules forbid plain http to 127.0.0.1). Waiting or
+     * another channel cannot help: the app's network security configuration must allow it.
+     */
+    REFUSED_HERE,
 }
 
 /** One reply of an engine to a chat request of the test. */
@@ -137,6 +146,9 @@ internal data class EngineReply(
 internal interface EngineClient {
     /** Never throws. */
     suspend fun health(endpoint: BrainEndpoint): EngineHealth
+
+    /** What went wrong at the last health check of [endpoint] that did not find it ready, for the report; null when unknown. */
+    fun problem(endpoint: BrainEndpoint): String? = null
 
     /**
      * Sends one chat request of "Test this model" and reads the whole reply.

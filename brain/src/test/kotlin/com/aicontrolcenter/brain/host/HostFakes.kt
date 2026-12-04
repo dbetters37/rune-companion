@@ -142,7 +142,13 @@ internal class FakeEngines : EngineLauncher, EngineClient {
         }
     }
 
+    /** While set, every health check answers this (a slow channel, the app's own refusal of plain http). */
+    @Volatile var healthNow: EngineHealth? = null
+
+    override fun problem(endpoint: BrainEndpoint): String? = healthNow?.let { "fake: $it" }
+
     override suspend fun health(endpoint: BrainEndpoint): EngineHealth {
+        healthNow?.let { return it }
         val process = processAt(endpoint) ?: return EngineHealth.UNREACHABLE
         return when {
             process.phase != EnginePhase.RUNNING -> EngineHealth.UNREACHABLE

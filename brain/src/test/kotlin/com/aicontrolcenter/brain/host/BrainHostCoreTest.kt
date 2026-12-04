@@ -417,6 +417,31 @@ class BrainHostCoreTest {
     }
 
     @Test
+    fun `a socket file that is reached but slow to answer is not given up`() = runTest {
+        val host = host()
+        engines.healthNow = EngineHealth.NO_REPLY
+        val asking = async { host.acquire(phone.model("worker")) }
+        advanceTimeBy(60_000)
+        assertEquals(1, engines.processes.size, "a slow answer is no reason to change channels")
+        engines.healthNow = null
+        assertIs<BrainEndpoint.UnixSocket>(asking.await().endpoint)
+        assertEquals(emptySet(), host.notices.value)
+    }
+
+    @Test
+    fun `an app whose network rules refuse plain http to its engine fails the start at once and says why`() = runTest {
+        val host = host()
+        engines.healthNow = EngineHealth.REFUSED_HERE
+        val refused = assertFailsWith<BrainStartException> { host.acquire(phone.model("worker")) }
+        assertEquals(BrainStartFailure.COULD_NOT_CONNECT, refused.failure)
+        assertTrue("network rules" in refused.stopped?.detail.orEmpty(), "${refused.stopped}")
+        assertEquals(1, engines.processes.size, "another channel would be refused the same way")
+        assertEquals(emptySet(), host.notices.value)
+        assertTrue(engines.live.isEmpty(), "the engine is not left running")
+        assertTrue(testScheduler.currentTime < 5_000, "nothing is waited for: ${testScheduler.currentTime}")
+    }
+
+    @Test
     fun `a socket path too long for the system goes to loopback without trying`() = runTest {
         val host = host()
         phone.socketFolder = "/data/user/0/" + "a".repeat(100)

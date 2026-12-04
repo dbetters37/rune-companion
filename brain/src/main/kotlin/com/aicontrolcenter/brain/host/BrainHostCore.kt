@@ -388,7 +388,7 @@ internal class BrainHostCore(
                 }
                 val endpoint = endpointOf(channel, state)
                 if (endpoint != null) {
-                    when (withTimeoutOrNull(timings.healthMillis) { client.health(endpoint) } ?: EngineHealth.UNREACHABLE) {
+                    when (withTimeoutOrNull(timings.healthMillis) { client.health(endpoint) } ?: EngineHealth.NO_REPLY) {
                         EngineHealth.READY -> {
                             val ready = synchronized(lock) {
                                 if (slot.engine != engine || ended.isCompleted) {
@@ -407,19 +407,31 @@ internal class BrainHostCore(
                                 return Started.Ready
                             }
                         }
-                        EngineHealth.LOADING -> reached = true
+                        EngineHealth.LOADING, EngineHealth.NO_REPLY -> reached = true
                         EngineHealth.UNREACHABLE -> if (channel is EngineChannel.SocketFile && !reached && now() - began > timings.socketGraceMillis) {
                             // The engine runs and says nothing is wrong, but its socket file cannot be reached from here.
-                            endQuietly(slot, engine, process, BrainStopped(BrainStop.COULD_NOT_CONNECT, now(), "the socket file could not be reached"))
+                            val why = client.problem(endpoint)?.let { "the socket file could not be reached ($it)" } ?: "the socket file could not be reached"
+                            endQuietly(slot, engine, process, BrainStopped(BrainStop.COULD_NOT_CONNECT, now(), why))
                             return Started.SocketUnusable
+                        }
+                        EngineHealth.REFUSED_HERE -> {
+                            // No channel helps: the app's own network rules refuse plain http to the engine.
+                            val stopped = BrainStopped(
+                                BrainStop.COULD_NOT_CONNECT, now(),
+                                "this app's network rules do not allow plain http to its own engine" + (client.problem(endpoint)?.let { " ($it)" } ?: ""),
+                            )
+                            endQuietly(slot, engine, process, stopped)
+                            throw BrainStartException(BrainStartFailure.COULD_NOT_CONNECT, stopped)
                         }
                     }
                 }
             }
             if (now() > deadline) {
+                val lastProblem = endpointOf(channel, lastState ?: EngineState())?.let(client::problem)
                 val stopped = BrainStopped(
                     BrainStop.COULD_NOT_CONNECT, now(),
-                    "no answer after ${(now() - began) / 1000} s" + (lastState?.lastLine?.let { "; $it" } ?: ""),
+                    "no answer after ${(now() - began) / 1000} s" + (lastProblem?.let { "; last check: $it" } ?: "") +
+                        (lastState?.lastLine?.let { "; $it" } ?: ""),
                 )
                 endQuietly(slot, engine, process, stopped)
                 throw BrainStartException(BrainStartFailure.COULD_NOT_CONNECT, stopped)
