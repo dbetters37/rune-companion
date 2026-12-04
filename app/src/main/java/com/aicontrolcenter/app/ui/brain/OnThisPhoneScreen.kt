@@ -312,7 +312,7 @@ fun OnThisPhoneScreen(state: OnThisPhoneUiState, navigation: OnThisPhoneNavigati
 
 @Composable
 private fun Intro() {
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
         ON_THIS_PHONE_INTRO.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
@@ -446,7 +446,7 @@ private fun ModelCard(card: ModelCardUi, actions: OnThisPhoneActions) {
                 modifier = Modifier.fillMaxWidth().padding(top = Spacing.md).heightIn(min = Spacing.touchTarget),
             ) {
                 Icon(iconOf(main), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                Text(if (main == ModelAction.DOWNLOAD) card.downloadLabel else main.label, modifier = Modifier.padding(start = Spacing.sm))
+                Text(mainLabel(card, main), modifier = Modifier.padding(start = Spacing.sm))
             }
         }
         val others = card.actions.drop(1)
@@ -464,6 +464,15 @@ private fun ModelCard(card: ModelCardUi, actions: OnThisPhoneActions) {
         }
     }
 }
+
+/** The main button's words: the size on Download, "Test again" once a test has finished. */
+private fun mainLabel(card: ModelCardUi, main: ModelAction): String = when {
+    main == ModelAction.DOWNLOAD -> card.downloadLabel
+    main == ModelAction.TEST && card.test?.running == false -> TEST_AGAIN_LABEL
+    else -> main.label
+}
+
+const val TEST_AGAIN_LABEL: String = "Test again"
 
 private fun act(id: LocalModelId, action: ModelAction, actions: OnThisPhoneActions) = when (action) {
     ModelAction.DOWNLOAD, ModelAction.DOWNLOAD_AGAIN -> actions.onDownload(id)
