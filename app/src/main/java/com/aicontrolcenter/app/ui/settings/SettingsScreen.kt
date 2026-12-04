@@ -71,6 +71,8 @@ class SettingsActions(
     val onMessageShown: () -> Unit,
     val onOperatorEnabledChange: (Boolean) -> Unit = {},
     val onScreenControlEnabledChange: (Boolean) -> Unit = {},
+    /** Opens the open-source notices (the licences the app ships); null shows no button (previews). */
+    val onOpenNotices: (() -> Unit)? = null,
 )
 
 /** Where the Settings section leads (supplied by the navigation shell; wave 3). */
@@ -82,6 +84,8 @@ class SettingsNavigation(
     val onOpenPickUpRules: () -> Unit = {},
     /** Opens "On this phone": the models that run on the phone itself. */
     val onOpenOnThisPhone: () -> Unit = {},
+    /** Opens the open-source notices. */
+    val onOpenNotices: () -> Unit = {},
 )
 
 /**
@@ -172,6 +176,7 @@ fun SettingsRoute(navigation: SettingsNavigation = SettingsNavigation(), scrollT
             onMessageShown = viewModel::messageShown,
             onOperatorEnabledChange = viewModel::setOperatorEnabled,
             onScreenControlEnabledChange = viewModel::setScreenControlEnabled,
+            onOpenNotices = navigation.onOpenNotices,
         ),
         slots = slots,
     )
@@ -235,7 +240,7 @@ fun SettingsScreen(state: SettingsUiState, actions: SettingsActions, slots: Sett
             slots.backup?.invoke()
             slots.motion?.invoke()
             DeviceSection(state.device, actions.onRefreshDevice)
-            AboutSection(state.appVersion)
+            AboutSection(state.appVersion, actions.onOpenNotices)
         }
     }
     if (confirmClear) {
@@ -404,12 +409,17 @@ private fun OrchestrationSection(settings: FrameworkSettings, actions: SettingsA
 }
 
 @Composable
-private fun AboutSection(appVersion: String) {
+private fun AboutSection(appVersion: String, onOpenNotices: (() -> Unit)?) {
     Column {
         SectionHeader("About")
         AppCard {
             KeyValueRow("App", "AI Control Center")
             KeyValueRow("Version", appVersion)
+            if (onOpenNotices != null) {
+                OutlinedButton(onClick = onOpenNotices, modifier = Modifier.fillMaxWidth().padding(top = Spacing.xs).heightIn(min = 48.dp)) {
+                    Text("Open-source notices")
+                }
+            }
             InfoBanner(
                 icon = AppIcons.OnDevice,
                 title = "Everything is stored on this device",

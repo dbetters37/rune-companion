@@ -14,11 +14,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * Starts [ObjectiveWorkService] when an objective runs or an agent is answering in a chat (Phase 6, A2), so the work
- * goes on when the owner leaves the app.
+ * Starts [ObjectiveWorkService] when an objective runs, an agent is answering in a chat (Phase 6, A2) or a model file for
+ * On this phone is being downloaded, so the work goes on when the owner leaves the app.
  *
  * Android 12 and later refuse to start a foreground service from the background, with exemptions; one of them is an app
  * the owner exempted from battery optimisation (F29, D25). So the service is started while the app is on screen, or,
@@ -38,8 +39,8 @@ class ObjectiveWorkController(
     fun start(): Job = scope.launch { run() }
 
     suspend fun run() {
-        combine(graph.orchestrator.running, graph.agentChat.liveTurns, graph.isInForeground, health) { running, turns, foreground, state ->
-            shouldRun(running.isNotEmpty() || turns.isNotEmpty(), foreground, batteryExempt = state.batteryOptimised == false)
+        combine(graph.orchestrator.running, graph.agentChat.liveTurns, downloading(graph), graph.isInForeground, health) { running, turns, downloading, foreground, state ->
+            shouldRun(running.isNotEmpty() || turns.isNotEmpty() || downloading, foreground, batteryExempt = state.batteryOptimised == false)
         }
             .distinctUntilChanged()
             .filter { it }
@@ -64,6 +65,13 @@ class ObjectiveWorkController(
     }
 
     companion object {
+        /**
+         * True while a model file for On this phone is being downloaded (or checked, or waits to go on by itself): a
+         * download of several GB takes long, and without the service Android may stop it once the app leaves the screen.
+         */
+        fun downloading(graph: AppGraph): Flow<Boolean> =
+            graph.localModels.downloads.map { downloads -> downloads.values.any { it.isActive } }.distinctUntilChanged()
+
         /** The service is wanted when something runs, and may only be started from the foreground. */
         fun shouldRun(anythingRunning: Boolean, inForeground: Boolean): Boolean = shouldRun(anythingRunning, inForeground, batteryExempt = false)
 

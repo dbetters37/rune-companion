@@ -194,3 +194,14 @@ fun RegistrySnapshot.localityOf(modelId: ModelId): Locality? =
 /** The registered models whose provider runs on this phone: free, and never counted by the daily limits. */
 fun RegistrySnapshot.onPhoneModels(): Set<ModelId> =
     models.filter { localityOf(it.id) == Locality.ON_DEVICE }.mapTo(HashSet()) { it.id }
+
+/**
+ * True when some switched-on agent works on a model on this phone: the model it would run on now (a fallback counts),
+ * else the one it is given. The same rule the orchestrator uses to give such a team no time limit.
+ */
+fun RegistrySnapshot.teamWorksOnPhone(): Boolean = agents.any { entry ->
+    entry.profile.enabled && run {
+        val modelId = (entry.availability as? AgentAvailability.Ready)?.modelId ?: entry.profile.modelId
+        modelId != null && localityOf(modelId) == Locality.ON_DEVICE
+    }
+}

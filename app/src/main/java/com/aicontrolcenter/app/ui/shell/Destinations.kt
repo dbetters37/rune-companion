@@ -149,6 +149,9 @@ import kotlinx.serialization.Serializable
 /** "On this phone": the models that run on the phone itself (Models; also opened from Settings). */
 @Serializable data object OnThisPhoneRoute
 
+/** Settings › About › Open-source notices: the licences the app ships. */
+@Serializable data object OpenSourceNoticesRoute
+
 /** The eight primary sections of the control center, in their fixed order. */
 enum class Section(val title: String, val description: String) {
     DASHBOARD("Dashboard", "Overview of your whole AI ecosystem"),
@@ -216,6 +219,7 @@ fun NavDestination.section(): Section = when {
         hasRoute<PickUpRulesRoute>() || hasRoute<PickUpRuleEditorRoute>() -> Section.TOOLS
     hasRoute<ActivityRoute>() -> Section.ACTIVITY
     // Settings-like switches and the screens behind them.
-    hasRoute<SettingsRoute>() || hasRoute<DailyLimitsRoute>() || hasRoute<BackupSaveRoute>() || hasRoute<BackupRestoreRoute>() -> Section.SETTINGS
+    hasRoute<SettingsRoute>() || hasRoute<DailyLimitsRoute>() || hasRoute<BackupSaveRoute>() || hasRoute<BackupRestoreRoute>() ||
+        hasRoute<OpenSourceNoticesRoute>() -> Section.SETTINGS
     else -> Section.DASHBOARD
 }

@@ -142,17 +142,24 @@ class ObjectiveWorkService : Service() {
     }
 
     /** What the notification shows. */
-    private data class Shown(val objectives: WorkNotice?, val objectivesRunning: Boolean, val chat: ChatNotice?, val awake: Boolean) {
+    private data class Shown(
+        val objectives: WorkNotice?,
+        val objectivesRunning: Boolean,
+        val chat: ChatNotice?,
+        val awake: Boolean,
+        /** A model file for On this phone is being downloaded. */
+        val downloading: Boolean = false,
+    ) {
         companion object {
             val STARTING = Shown(objectives = null, objectivesRunning = true, chat = null, awake = false)
         }
     }
 
     private fun notification(shown: Shown) =
-        if (!shown.objectivesRunning && shown.chat != null) {
-            WorkNotifications.buildChat(this, shown.chat, shown.awake)
-        } else {
-            WorkNotifications.build(this, shown.objectives, shown.awake)
+        when {
+            !shown.objectivesRunning && shown.chat != null -> WorkNotifications.buildChat(this, shown.chat, shown.awake, shown.downloading)
+            !shown.objectivesRunning && shown.downloading -> WorkNotifications.buildDownload(this)
+            else -> WorkNotifications.build(this, shown.objectives, shown.awake, shown.downloading)
         }
 
     private fun goForeground() {
@@ -163,7 +170,11 @@ class ObjectiveWorkService : Service() {
             // Android refused to make it a foreground service (started from the background through
             // a stale notification). Whatever was asked (a pause) still happens; then it stops.
             val built = (application as AiControlCenterApp).graphIfBuilt()
-            if (built == null || built.orchestrator.running.value.isEmpty() && built.agentChat.liveTurns.value.isEmpty()) stopSelf()
+            if (built == null || built.orchestrator.running.value.isEmpty() && built.agentChat.liveTurns.value.isEmpty() &&
+                built.localModels.downloads.value.values.none { it.isActive }
+            ) {
+                stopSelf()
+            }
         }
     }
 
@@ -184,8 +195,9 @@ class ObjectiveWorkService : Service() {
         val chats: Flow<ChatNotice?> = graph.agentChat.liveTurns.map { it.keys }.distinctUntilChanged().mapLatest { ids ->
             if (ids.isEmpty()) null else ChatNotice(ids.map { agentNameOf(graph, it) })
         }
-        combine(running, notices, chats, asked, awake) { ids, notice, chat, busy, keptAwake ->
-            if (ids.isEmpty() && chat == null && busy == 0) null else Shown(notice, ids.isNotEmpty(), chat, keptAwake)
+        val busy = combine(asked, ObjectiveWorkController.downloading(graph)) { asked, downloading -> asked to downloading }
+        combine(running, notices, chats, busy, awake) { ids, notice, chat, (asked, downloading), keptAwake ->
+            if (ids.isEmpty() && chat == null && asked == 0 && !downloading) null else Shown(notice, ids.isNotEmpty(), chat, keptAwake, downloading)
         }.distinctUntilChanged().collect { shown ->
             if (shown == null) {
                 stop()

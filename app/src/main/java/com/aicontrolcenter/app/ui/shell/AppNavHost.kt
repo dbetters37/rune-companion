@@ -17,6 +17,7 @@ import com.aicontrolcenter.app.ui.activity.ActivityRoute as ActivityScreenRoute
 import com.aicontrolcenter.app.ui.activity.ActivityTab
 import com.aicontrolcenter.app.ui.backup.BackupRestoreRoute as BackupRestoreScreenRoute
 import com.aicontrolcenter.app.ui.brain.OnThisPhoneNavigation
+import com.aicontrolcenter.app.ui.settings.OpenSourceNoticesScreen
 import com.aicontrolcenter.app.ui.brain.OnThisPhoneRoute as OnThisPhoneScreenRoute
 import com.aicontrolcenter.app.ui.backup.BackupSaveRoute as BackupSaveScreenRoute
 import com.aicontrolcenter.app.ui.pickup.PickUpNavigation
@@ -512,6 +513,7 @@ fun AppNavHost(navController: NavHostController, modifier: Modifier = Modifier) 
                     onOpenRoutines = openRoutines,
                     onOpenPickUpRules = openPickUpRules,
                     onOpenOnThisPhone = openOnThisPhone,
+                    onOpenNotices = { navController.open(OpenSourceNoticesRoute) },
                 ),
                 scrollTo = entry.toRoute<SettingsRoute>().anchor,
             )
@@ -542,6 +544,7 @@ fun AppNavHost(navController: NavHostController, modifier: Modifier = Modifier) 
         }
         composable<DailyLimitsRoute> { DailyLimitsScreenRoute(onBack = back) }
         composable<BackupSaveRoute> { BackupSaveScreenRoute(onBack = back) }
+        composable<OpenSourceNoticesRoute> { OpenSourceNoticesScreen(onBack = back) }
         composable<BackupRestoreRoute> { BackupRestoreScreenRoute(onBack = back) }
         composable<RoutinesRoute> {
             RoutinesScreenRoute(

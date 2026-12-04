@@ -12,6 +12,7 @@ import com.aicontrolcenter.app.ui.settings.SettingsViewModel
 import com.aicontrolcenter.app.ui.chat.moneyOf
 import com.aicontrolcenter.app.ui.components.localityOf
 import com.aicontrolcenter.app.ui.components.onPhoneModels
+import com.aicontrolcenter.app.ui.components.teamWorksOnPhone
 import com.aicontrolcenter.app.ui.approvals.RequestUi
 import com.aicontrolcenter.app.ui.approvals.isOpenAt
 import com.aicontrolcenter.app.ui.approvals.requestUi
@@ -155,6 +156,12 @@ data class LimitsUi(
     /** When the objective's time runs out, while it is running. */
     val endsAt: String?,
     val reached: List<String>,
+    /**
+     * The objective has no deadline because its team works on this phone (the owner's decision: such work has no time
+     * limit). The card then says "Time limit: none (on this phone)" and, while it runs, how long it has been working
+     * ([ObjectiveViewModel.workingFor]).
+     */
+    val noTimeLimitOnPhone: Boolean = false,
 )
 
 /**
@@ -410,6 +417,24 @@ class ObjectiveViewModel(
     ) { times, live, _ -> times?.let { elapsedText(it, live, clock.now()) }.orEmpty() }
         .flowOn(computation).conflate().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
+    /**
+     * "Working for 12 min" while the objective runs, counted from when it started; empty otherwise. The limits card shows
+     * it in place of the time limit for a team on this phone, which has none ([LimitsUi.noTimeLimitOnPhone]).
+     */
+    val workingFor: StateFlow<String> = combine(
+        tree.map { it.objective?.let { record -> record.startedAt ?: record.createdAt } }.distinctUntilChanged(),
+        live,
+        ticks,
+    ) { started, live, _ ->
+        val working = if (live && started != null) (clock.now() - started).coerceAtLeast(0) else null
+        when {
+            working == null -> ""
+            working < 60_000 -> "Working for less than 1 min"
+            else -> "Working for ${formatDuration(working)}"
+        }
+    }
+        .flowOn(computation).conflate().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
     init {
         viewModelScope.launch { note.textChanges().collect { local.update { it.copy(noteRefusal = null) } } }
     }
@@ -588,6 +613,7 @@ class ObjectiveViewModel(
             timeLimitMinutes = settings.objectiveTimeoutMinutes,
             endsAt = objective.deadlineAt?.takeIf { stored.live && it > now }?.let { formatTimeOfDay(it, zone) },
             reached = limitsReached(stored.messages),
+            noTimeLimitOnPhone = objective.deadlineAt == null && stored.snapshot.teamWorksOnPhone(),
         )
     }
 

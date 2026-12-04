@@ -18,6 +18,7 @@ import com.aicontrolcenter.core.chat.TurnResult
 import com.aicontrolcenter.core.health.BackgroundState
 import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.core.usage.DailyLimits
+import com.aicontrolcenter.testkit.LocalBrainSamples
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.robolectric.shadows.ShadowPowerManager
@@ -122,6 +123,32 @@ class ObjectiveWorkServiceTest {
         idle()
         assertEquals(ObjectiveWorkService::class.java.name, startedServices().single().component?.className)
         runBlocking { app.graph.agentChat.cancel(conversation.id) }
+    }
+
+    @Test
+    fun `a model download keeps the service, says so, and the service stops when the download pauses`() {
+        val id = LocalBrainSamples.workerEntry.id
+        startedServices()
+        // Exempt from battery optimisation, so the service may be started from the background too (as from the screen).
+        app.backgroundHealth.current.value = BackgroundState(notificationsAllowed = true, batteryOptimised = false, backgroundRestricted = false, standbyBucket = null)
+        ObjectiveWorkController(context, app.graph, scope).start()
+        idle()
+        assertEquals(emptyList(), startedServices(), "nothing runs yet")
+        runBlocking { app.localModels.startDownload(id) }
+        idle()
+        assertEquals(ObjectiveWorkService::class.java.name, startedServices().single().component?.className, "a download starts it")
+
+        val controller = Robolectric.buildService(ObjectiveWorkService::class.java).create().startCommand(0, 1)
+        idle()
+        val service = controller.get()
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        val shown = assertNotNull(shadowOf(manager).getNotification(WorkNotifications.NOTIFICATION_ID))
+        assertEquals("Downloading a model for On this phone", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals(0, shown.actions?.size ?: 0, "no button: the download is paused or cancelled on its screen")
+
+        runBlocking { app.localModels.pauseDownload(id) }
+        idle()
+        assertTrue(shadowOf(service).isStoppedBySelf, "nothing runs any more")
     }
 
     @Test

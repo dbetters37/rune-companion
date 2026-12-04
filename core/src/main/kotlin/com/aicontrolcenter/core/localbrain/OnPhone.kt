@@ -121,13 +121,20 @@ object OnPhoneModels {
  * as `onPhone…`). Such a model is slow, not stuck: a task may take an hour where a cloud model's
  * may take minutes, and the phone answers one request at a time. They hold wherever the model in
  * use is on the phone ([OnPhoneModels.isOnPhone]), whether the owner gave it to one agent or to the
- * whole team; there is no separate switch. Time spent waiting for the engine (its queue, loading the
- * model) is not work and does not count against them.
+ * whole team; there is no separate switch. On-phone work has NO time limit (the owner's decision of
+ * 2026-12-04): the two time fields are stored but not used; the counts of model and tool calls, the
+ * repeat guard and the owner's Stop end work that goes nowhere.
  */
 data class OnPhoneLimits(
-    /** One task of an agent on an on-phone model is stopped after this long. */
+    /**
+     * Not used: on-phone work has no time limit (the owner's decision of 2026-12-04). Kept only because it is stored;
+     * no screen shows it and the framework never reads it.
+     */
     val taskTimeoutMinutes: Int = DEFAULT_TASK_TIMEOUT_MINUTES,
-    /** An objective whose team is on the phone is stopped after this long. */
+    /**
+     * Not used: on-phone work has no time limit (the owner's decision of 2026-12-04). Kept only because it is stored;
+     * no screen shows it and the framework never reads it.
+     */
     val objectiveTimeoutMinutes: Int = DEFAULT_OBJECTIVE_TIMEOUT_MINUTES,
     /** The most tasks a plan made by an on-phone model may have: a small model plans too many when left alone. */
     val maxPlanTasks: Int = DEFAULT_MAX_PLAN_TASKS,

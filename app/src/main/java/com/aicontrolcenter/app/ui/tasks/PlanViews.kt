@@ -113,12 +113,18 @@ private fun StepMarker(row: PlanRowUi) {
 
 /** How much of each limit is used. Limits keep a runaway team from looping or spending without end. */
 @Composable
-internal fun LimitsCard(limits: LimitsUi) {
+internal fun LimitsCard(limits: LimitsUi, workingFor: String = "") {
     AppCard {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             KeyValueRow("Tasks", "${limits.tasksUsed} of ${limits.maxTasks}")
             KeyValueRow("Messages", "${limits.messagesUsed} of ${limits.maxMessages}")
-            KeyValueRow("Time limit", "${limits.timeLimitMinutes} min" + (limits.endsAt?.let { " · ends $it" } ?: ""))
+            if (limits.noTimeLimitOnPhone) {
+                // A team on this phone has no time limit (the owner's decision): say so, and how long it has been working.
+                KeyValueRow("Time limit", "none (on this phone)")
+                if (workingFor.isNotEmpty()) Text(workingFor, style = MaterialTheme.typography.bodyMedium)
+            } else {
+                KeyValueRow("Time limit", "${limits.timeLimitMinutes} min" + (limits.endsAt?.let { " · ends $it" } ?: ""))
+            }
             Text(
                 "The Director stops planning, messaging or working when a limit is reached and writes the result from what exists. Change the limits in Settings.",
                 style = MaterialTheme.typography.bodySmall,

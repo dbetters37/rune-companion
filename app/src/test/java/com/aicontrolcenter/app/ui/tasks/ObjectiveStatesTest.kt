@@ -30,6 +30,12 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import com.aicontrolcenter.core.operator.OwnerResult
+import com.aicontrolcenter.core.tasks.Orchestrator
+import com.aicontrolcenter.testkit.LocalBrainSamples
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.test.assertIs
 import org.junit.Rule
 import org.junit.Test
 import java.time.ZoneOffset
@@ -323,6 +329,49 @@ class ObjectiveStatesTest {
         vm.note.setTextAndPlaceCursorAtEnd("Hello")
         vm.sendNote()
         assertEquals(OwnerConversation.UNAVAILABLE, vm.uiState.value.notes.refusal)
+    }
+
+    @Test
+    fun `a team on this phone has no time limit, and the card says how long it has been working`() = runTest(mainRule.dispatcher) {
+        val app = TestApp(backgroundScope)
+        app.graph.start().join()
+        app.localModels.startDownload(LocalBrainSamples.workerEntry.id)
+        app.localModels.completeDownload(LocalBrainSamples.workerEntry.id)
+        assertIs<OwnerResult.Done<*>>(app.graph.onPhoneTeam.use())
+        app.clock.autoAdvanceMs = 0
+        app.objective(TaskStatus.RUNNING) // no deadline: the orchestrator gives an on-phone team none
+        val ticks = MutableSharedFlow<Unit>(replay = 1).also { it.tryEmit(Unit) }
+        val running = object : Orchestrator by app.graph.orchestrator {
+            override val running: StateFlow<Set<TaskId>> = MutableStateFlow(setOf(root))
+        }
+        val vm = ObjectiveViewModel(
+            root, app.graph.tasks, app.graph.messages, app.graph.registryDirectory, running, app.graph.activityLog,
+            app.graph.settingsView, app.clock, ZoneOffset.UTC, ticker = ticks,
+        ).also {
+            it.uiState.activeIn(backgroundScope)
+            it.workingFor.activeIn(backgroundScope)
+        }
+        assertTrue(assertNotNull(vm.uiState.value.limits).noTimeLimitOnPhone)
+        assertEquals("Working for less than 1 min", vm.workingFor.value)
+        app.clock.advance(12 * 60_000L)
+        ticks.emit(Unit)
+        assertEquals("Working for 12 min", vm.workingFor.value)
+        app.clock.advance(60 * 60_000L)
+        ticks.emit(Unit)
+        assertEquals("Working for 1 h 12 min", vm.workingFor.value)
+
+        // Not running (paused, stopped or finished): nothing moves and nothing is said.
+        val idle = screen(app).also { it.workingFor.activeIn(backgroundScope) }
+        assertEquals("", idle.workingFor.value)
+    }
+
+    @Test
+    fun `a team off the phone keeps its time limit`() = runTest(mainRule.dispatcher) {
+        val app = TestApp(backgroundScope)
+        app.objective(TaskStatus.RUNNING)
+        val limits = assertNotNull(screen(app).uiState.value.limits)
+        assertFalse(limits.noTimeLimitOnPhone)
+        assertEquals(app.settings.get().objectiveTimeoutMinutes, limits.timeLimitMinutes)
     }
 
     @Test

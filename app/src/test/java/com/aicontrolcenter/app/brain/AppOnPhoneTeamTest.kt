@@ -2,8 +2,10 @@ package com.aicontrolcenter.app.brain
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aicontrolcenter.app.testing.TestApp
+import com.aicontrolcenter.app.testing.serveModel
 import com.aicontrolcenter.core.activity.ActivityFilter
 import com.aicontrolcenter.core.agents.AgentKind
+import com.aicontrolcenter.core.agents.toDraft
 import com.aicontrolcenter.core.localbrain.LocalModelFailure
 import com.aicontrolcenter.core.localbrain.LocalModelId
 import com.aicontrolcenter.core.localbrain.OnPhoneModels
@@ -13,6 +15,7 @@ import com.aicontrolcenter.core.localbrain.OnPhoneTeamState
 import com.aicontrolcenter.core.operator.OwnerResult
 import com.aicontrolcenter.core.registry.ModelStatus
 import com.aicontrolcenter.testkit.LocalBrainSamples
+import com.aicontrolcenter.testkit.ScriptedLlmClient
 import com.aicontrolcenter.testkit.LocalBrainSamples.checkerEntry
 import com.aicontrolcenter.testkit.LocalBrainSamples.workerEntry
 import kotlinx.coroutines.CompletableDeferred
@@ -110,6 +113,34 @@ class AppOnPhoneTeamTest {
         assertEquals(before, app.agents.getAll().associate { it.id to (it.modelId to it.fallbackModelIds) })
         assertEquals(false, app.settings.get().onPhoneTeam.inUse)
         assertTrue("Went back to my other models" in app.titles())
+    }
+
+    @Test
+    fun `Use my on-phone team leaves no agent with a model or a fallback off the phone, and going back restores the fallbacks`() = run {
+        val app = started()
+        // Every agent on a cloud model with a cloud fallback, as an owner who used cloud providers would have it.
+        val cloud = app.serveModel(ScriptedLlmClient.replies("ok"), name = "Cloud (test)", baseUrl = "https://cloud.example.com/v1", modelName = "cloud-1")
+        val spare = app.serveModel(ScriptedLlmClient.replies("ok"), name = "Spare (test)", baseUrl = "https://spare.example.com/v1", modelName = "spare-1")
+        for (agent in app.agents.getAll()) {
+            app.graph.agentManager.update(agent.id, agent.toDraft().copy(modelId = cloud.id, fallbackModelIds = listOf(spare.id)))
+        }
+        val before = app.agents.getAll().associate { it.id to (it.modelId to it.fallbackModelIds) }
+        assertTrue(before.values.all { it.second == listOf(spare.id) })
+
+        app.download(workerEntry.id)
+        app.download(checkerEntry.id)
+        assertIs<OwnerResult.Done<*>>(app.graph.onPhoneTeam.use())
+        val snapshot = app.graph.registryDirectory.snapshot()
+        for (agent in app.agents.getAll()) {
+            for (id in listOfNotNull(agent.modelId) + agent.fallbackModelIds) {
+                val model = assertNotNull(snapshot.modelsById[id], "${agent.name}: $id is registered")
+                assertTrue(OnPhoneModels.isOnPhone(snapshot.provider(model)), "${agent.name} would reach $id, which is not on the phone")
+            }
+            assertNotNull(agent.modelId, agent.name)
+        }
+
+        assertIs<OwnerResult.Done<*>>(app.graph.onPhoneTeam.goBack())
+        assertEquals(before, app.agents.getAll().associate { it.id to (it.modelId to it.fallbackModelIds) })
     }
 
     @Test

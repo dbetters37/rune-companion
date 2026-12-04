@@ -38,12 +38,38 @@ internal object WorkNotifications {
     /** Shown under the title while the phone is kept awake (rule 5). */
     const val AWAKE_LINE: String = "Keeping the phone awake while agents work"
 
+    /** The title while only a model file is being downloaded, and the line under the title while other work shows. */
+    const val DOWNLOAD_LINE: String = "Downloading a model for On this phone"
+
+    /** The line under the title: the phone kept awake and a download, either or both. */
+    private fun subText(awake: Boolean, downloading: Boolean): String? =
+        listOfNotNull(AWAKE_LINE.takeIf { awake }, DOWNLOAD_LINE.takeIf { downloading }).joinToString(" · ").ifEmpty { null }
+
+    /**
+     * The notification while a model file for On this phone is being downloaded and nothing else runs. It has no button:
+     * the download is paused or cancelled on the On this phone screen; a tap opens the app.
+     */
+    fun buildDownload(context: Context): Notification =
+        NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_director)
+            .setContentTitle(DOWNLOAD_LINE)
+            .setContentText("It goes on when you leave the app. Pause or cancel it on the On this phone screen.")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setAllowSystemGeneratedContextualActions(false)
+            .setContentIntent(openApp(context, null))
+            .setProgress(0, 0, true)
+            .build()
+
     /**
      * The notification while chat answers are being written and no objective runs (Phase 6, A2): "Researcher is
      * answering", or "2 agents are answering", with Stop (which stops every answer being written; what was written so
      * far is kept). Agent names are the owner's; nothing an agent wrote is in it (rule 4).
      */
-    fun buildChat(context: Context, chat: ChatNotice, awake: Boolean): Notification {
+    fun buildChat(context: Context, chat: ChatNotice, awake: Boolean, downloading: Boolean = false): Notification {
         val title = if (chat.agentNames.size == 1) "${visible(chat.agentNames.single())} is answering" else "${chat.agentNames.size} agents are answering"
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_director)
@@ -58,12 +84,12 @@ internal object WorkNotifications {
             .setContentIntent(openApp(context, null))
             .addAction(R.drawable.ic_stat_stop, "Stop", stopChats(context))
             .setProgress(0, 0, true)
-        if (awake) builder.setSubText(AWAKE_LINE)
+        subText(awake, downloading)?.let(builder::setSubText)
         return builder.build()
     }
 
     /** The notification for [notice]; null shows the moment before anything is known. [awake]: the phone is kept awake. */
-    fun build(context: Context, notice: WorkNotice?, awake: Boolean = false): Notification {
+    fun build(context: Context, notice: WorkNotice?, awake: Boolean = false, downloading: Boolean = false): Notification {
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_director)
             .setContentTitle(notice?.title ?: "Director is working")
@@ -77,7 +103,7 @@ internal object WorkNotifications {
             .setContentIntent(openApp(context, notice))
             .addAction(R.drawable.ic_stat_pause, "Pause", pauseAll(context))
             .setAllowSystemGeneratedContextualActions(false)
-        if (awake) builder.setSubText(AWAKE_LINE)
+        subText(awake, downloading)?.let(builder::setSubText)
         val progress = notice?.progress
         if (progress == null || progress.isPlanning) {
             builder.setProgress(0, 0, true)

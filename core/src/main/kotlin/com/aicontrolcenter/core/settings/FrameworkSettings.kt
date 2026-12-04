@@ -81,9 +81,9 @@ data class FrameworkSettings(
     // None of them is in the backup file (its settings are the allow-list `BackupSettings`), so a restore keeps what
     // is set on this phone. ---
 
-    /** A task done by a model on this phone is stopped after this many minutes ([onPhoneLimits]): such a model is slow, not stuck. */
+    /** Not used: on-phone work has no time limit ([OnPhoneLimits.taskTimeoutMinutes]). Kept because it is stored. */
     val onPhoneTaskTimeoutMinutes: Int = OnPhoneLimits.DEFAULT_TASK_TIMEOUT_MINUTES,
-    /** An objective whose team is on this phone is stopped after this many minutes. */
+    /** Not used: on-phone work has no time limit ([OnPhoneLimits.objectiveTimeoutMinutes]). Kept because it is stored. */
     val onPhoneObjectiveTimeoutMinutes: Int = OnPhoneLimits.DEFAULT_OBJECTIVE_TIMEOUT_MINUTES,
     /** The most tasks a plan made by a model on this phone may have. */
     val onPhoneMaxPlanTasks: Int = OnPhoneLimits.DEFAULT_MAX_PLAN_TASKS,

@@ -110,6 +110,7 @@ fun ObjectiveRoute(
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val elapsed by viewModel.elapsed.collectAsStateWithLifecycle()
+    val workingFor by viewModel.workingFor.collectAsStateWithLifecycle()
     LaunchedEffect(state.deleted) { if (state.deleted) onBack() }
     ObjectiveScreen(
         state,
@@ -133,6 +134,7 @@ fun ObjectiveRoute(
         ),
         elapsed = elapsed,
         note = viewModel.note,
+        workingFor = workingFor,
     )
 }
 
@@ -142,7 +144,14 @@ fun ObjectiveRoute(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ObjectiveScreen(state: ObjectiveUiState, actions: ObjectiveActions, elapsed: String = "", note: TextFieldState = remember { TextFieldState() }) {
+fun ObjectiveScreen(
+    state: ObjectiveUiState,
+    actions: ObjectiveActions,
+    elapsed: String = "",
+    note: TextFieldState = remember { TextFieldState() },
+    /** "Working for 12 min" for a team on this phone, which has no time limit; moves every second like [elapsed]. */
+    workingFor: String = "",
+) {
     var confirmCancel by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val header = state.header
@@ -198,7 +207,7 @@ fun ObjectiveScreen(state: ObjectiveUiState, actions: ObjectiveActions, elapsed:
                 }
                 stickyHeader(key = "tabs") { Tabs(state, actions.onTabChange) }
                 when (state.tab) {
-                    ObjectiveTab.PLAN -> planTab(state, actions)
+                    ObjectiveTab.PLAN -> planTab(state, actions, workingFor)
                     ObjectiveTab.CONVERSATION -> conversationTab(state, actions, note)
                     ObjectiveTab.LOG -> logTab(state)
                     ObjectiveTab.RESULT -> documentItems(header.title, state.document, state.documentBlocks, state.documentNote, actions.onDocumentCopied)
@@ -261,7 +270,7 @@ private fun Tabs(state: ObjectiveUiState, onTabChange: (ObjectiveTab) -> Unit) {
     }
 }
 
-private fun LazyListScope.planTab(state: ObjectiveUiState, actions: ObjectiveActions) {
+private fun LazyListScope.planTab(state: ObjectiveUiState, actions: ObjectiveActions, workingFor: String) {
     if (state.plan.isEmpty()) {
         item(key = "plan-empty") {
             EmptyState(
@@ -286,7 +295,7 @@ private fun LazyListScope.planTab(state: ObjectiveUiState, actions: ObjectiveAct
             Box(Modifier.padding(start = Spacing.screen, end = Spacing.screen, top = Spacing.lg)) {
                 Column {
                     SectionHeader("Limits")
-                    LimitsCard(limits)
+                    LimitsCard(limits, workingFor)
                 }
             }
         }
