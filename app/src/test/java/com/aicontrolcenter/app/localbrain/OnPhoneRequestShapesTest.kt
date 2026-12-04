@@ -46,8 +46,9 @@ import kotlin.test.assertTrue
  * a task done with tools, and the final document. The objective is the one a team of small models
  * failed at when the pipeline around them was made for cloud models.
  *
- * With the system property `lb.out` set to a folder, every recorded body is also written there
- * (`NN-agent-kind.json`), which is how the requests for a check against a real model are made.
+ * Every recorded body is also written to [OUT] under the module's build folder (or the folder the
+ * system property `lb.out` names) as `NN-agent-kind.json`: the requests for the checks against a
+ * real model are made this way.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
@@ -115,7 +116,8 @@ class OnPhoneRequestShapesTest {
                     app.tasks.getTree(objective.id)
                 }
             }
-            System.getProperty("lb.out")?.let { folder -> write(File(folder), engine) }
+            // Every body as it went out, for the single-request checks against the real models (the test's folder under build/).
+            write(File(System.getProperty("lb.out") ?: OUT), engine)
 
             val root = tree.first { it.kind == TaskKind.OBJECTIVE }
             assertEquals(TaskStatus.COMPLETED, root.status, tree.joinToString("\n") { "${it.kind} ${it.title}: ${it.status} ${it.statusDetail} ${it.error}" })
@@ -216,5 +218,6 @@ class OnPhoneRequestShapesTest {
 
     private companion object {
         const val OBJECTIVE = "Write a three-item packing list and save it as packing.md"
+        const val OUT = "build/on-phone-requests"
     }
 }
