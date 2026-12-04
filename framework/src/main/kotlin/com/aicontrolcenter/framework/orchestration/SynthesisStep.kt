@@ -2,6 +2,7 @@ package com.aicontrolcenter.framework.orchestration
 
 import com.aicontrolcenter.core.TaskId
 import com.aicontrolcenter.core.activity.Severity
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.TaskKind
 import com.aicontrolcenter.core.tasks.TaskRecord
 import com.aicontrolcenter.core.tasks.TaskStatus
@@ -40,13 +41,13 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
         if (hasTime(objective) && ctx.waitIfHeld(rt, synthesis, ready.provider, ready.providerName, setOf(TaskStatus.QUEUED))) return
         val conversationId = synthesis.conversationId ?: ctx.transcripts.open(directorId, "Final result · ${objective.title}")
         val now = ctx.clock.now()
-        // A Director on a model on this phone writes the document from the brief alone: no tools, the on-phone time limit.
+        // A Director on a model on this phone writes the document from the brief alone: no tools, no time limit.
         val tools = StepRunner.offersTools(ready)
         val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)
         val started = ctx.change(rt, synthesisId, setOf(TaskStatus.QUEUED)) {
             it.copy(
                 status = TaskStatus.RUNNING, conversationId = conversationId, startedAt = it.startedAt ?: now, finishedAt = null,
-                deadlineAt = now + timeoutMs, retryAt = null, statusDetail = "${ready.agent.name} is writing the final result, ${ready.destination}.",
+                deadlineAt = ObjectiveLimits.deadlineAfter(now, timeoutMs), retryAt = null, statusDetail = "${ready.agent.name} is writing the final result, ${ready.destination}.",
             )
         } ?: return
         ctx.journal.taskChanged(started, "Synthesis started")

@@ -68,11 +68,13 @@ internal class OrchestrationContext(
     suspend fun onPhoneSide(settings: FrameworkSettings): OnPhoneSide = OnPhoneSide.of(directory.snapshot(), settings)
 
     /**
-     * The time limit of one step run by [ready]: the owner's on-phone task limit when its model runs on this phone
-     * (such a model is slow, not stuck), else the general one in [limits].
+     * The time limit of one step run by [ready]: none when its model runs on this phone (the owner's decision: such a
+     * model is slow, not stuck; the counts of model and tool calls and the owner's Stop still end a step that goes
+     * nowhere), else the general one in [limits]. [ObjectiveLimits.NO_TIME_LIMIT_MS] means none.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun taskTimeoutMs(ready: Readiness.Ready, limits: ObjectiveLimits, settings: FrameworkSettings): Long =
-        if (ready.onPhone) settings.onPhoneLimits.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS else limits.taskTimeoutMs
+        if (ready.onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else limits.taskTimeoutMs
 
     /**
      * Whether step [key] of [rt], whose model call to [provider] failed with [error] in a way that passes, may wait and
@@ -217,12 +219,12 @@ internal class OrchestrationContext(
 
     /**
      * The limits of [objective] now: the framework's, lowered by the owner's options. An objective whose team has an
-     * agent on a model on this phone ([OnPhoneSide.any]) gets the owner's on-phone objective time limit: its work is
-     * slow, not stuck. The task time limit and the revision rounds here are the general ones; a step asks
+     * agent on a model on this phone ([OnPhoneSide.any]) has no time limit (the owner's decision: its work is slow,
+     * not stuck; the counts of tasks, messages and attempts and the owner's Stop still bound it). The task time limit and the revision rounds here are the general ones; a step asks
      * [taskTimeoutMs] and a review [revisionRounds] for the model in use.
      */
     suspend fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits {
-        val objectiveMinutes = if (onPhoneSide(settings).any) settings.onPhoneLimits.objectiveTimeoutMinutes else settings.objectiveTimeoutMinutes
+        val onPhone = onPhoneSide(settings).any
         return ObjectiveLimits(
             maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
             maxMessages = settings.maxMessagesPerObjective.coerceAtLeast(1),
@@ -230,7 +232,7 @@ internal class OrchestrationContext(
             maxRevisionRounds = settings.maxRevisionRounds.coerceAtLeast(0),
             maxTaskAttempts = settings.maxTaskAttempts.coerceAtLeast(1),
             taskTimeoutMs = settings.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
-            objectiveTimeoutMs = objectiveMinutes.coerceAtLeast(1) * MINUTE_MS,
+            objectiveTimeoutMs = if (onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else settings.objectiveTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
         )
     }
 

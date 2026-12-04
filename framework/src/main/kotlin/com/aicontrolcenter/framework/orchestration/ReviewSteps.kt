@@ -5,6 +5,7 @@ import com.aicontrolcenter.core.TaskId
 import com.aicontrolcenter.core.activity.Severity
 import com.aicontrolcenter.core.agents.AgentProfile
 import com.aicontrolcenter.core.tasks.MessageType
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.Participant
 import com.aicontrolcenter.core.tasks.ReviewDecision
 import com.aicontrolcenter.core.tasks.ReviewVerdict
@@ -61,13 +62,13 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         val same = if (kind == ReviewKind.REVIEW && sameModel(reviewed, ready)) WorkSteps.SAME_MODEL else ""
         val conversationId = review.conversationId ?: ctx.transcripts.open(ready.agent.id, "${kind.prefix.trim()} ${reviewed.title}")
         val now = ctx.clock.now()
-        // A reviewer (or a deciding Director) on a model on this phone: no tools, the short brief, the on-phone time limit.
+        // A reviewer (or a deciding Director) on a model on this phone: no tools, the short brief, no time limit.
         val tools = StepRunner.offersTools(ready)
         val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)
         val started = ctx.change(rt, reviewId, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING)) {
             it.copy(
                 status = TaskStatus.RUNNING, assignee = ready.agent.id, conversationId = conversationId, startedAt = it.startedAt ?: now,
-                deadlineAt = now + timeoutMs, retryAt = null, statusDetail = "${ready.agent.name} is reviewing$same, ${ready.destination}.",
+                deadlineAt = ObjectiveLimits.deadlineAfter(now, timeoutMs), retryAt = null, statusDetail = "${ready.agent.name} is reviewing$same, ${ready.destination}.",
             )
         } ?: return
         ctx.journal.taskChanged(started, if (kind == ReviewKind.REVIEW) "Review started" else "Arbitration started")

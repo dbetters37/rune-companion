@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -228,21 +229,40 @@ class OnPhoneRulesTest {
         assertEquals(TaskStatus.FAILED, team.objective(objective.id).status)
     }
 
-    // --- rule 4: time limits, one task at a time, waiting is not work ---
+    // --- rule 4 as the owner decided it: no time limits on the phone, one task at a time ---
 
     @Test
-    fun `rule 4 - a task on the phone may take most of an hour, and its objective has eight hours`() = runTest {
-        val team = team()
+    fun `rule 4 - on the phone neither a task nor its objective has a time limit`() = runTest {
+        // Old on-phone minutes still stored from before the owner's decision change nothing.
+        val team = team(settings = { copy(onPhoneTaskTimeoutMinutes = 20, onPhoneObjectiveTimeoutMinutes = 60) })
         team.script.work = {
-            delay(50 * TeamFixture.MINUTE_MS)
-            ScriptStep.Reply("Done after fifty minutes.")
+            delay(10 * 60 * TeamFixture.MINUTE_MS)
+            ScriptStep.Reply("Done after ten hours.")
         }
         val objective = team.start()
-        assertEquals(8 * 60 * TeamFixture.MINUTE_MS, objective.deadlineAt!! - objective.startedAt!!, "the on-phone objective limit")
+        assertNull(objective.deadlineAt, "no deadline for an objective whose team is on the phone")
         team.settle()
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, work.status)
-        assertEquals("Done after fifty minutes.", work.result)
+        assertEquals("Done after ten hours.", work.result)
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+    }
+
+    @Test
+    fun `rule 4 - an on-phone objective stopped and resumed still has no deadline`() = runTest {
+        val team = team()
+        team.script.work = {
+            delay(30 * TeamFixture.MINUTE_MS)
+            ScriptStep.Reply("Done.")
+        }
+        val objective = team.start()
+        team.settle(5 * TeamFixture.MINUTE_MS)
+        team.orchestrator.pause(objective.id)
+        team.settle()
+        team.orchestrator.resume(objective.id)
+        assertNull(team.objective(objective.id).deadlineAt)
+        team.settle()
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 
     @Test
@@ -319,7 +339,7 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `rule 4 - time spent waiting for the engine counts against neither the task nor the objective`() = runTest {
+    fun `rule 4 - a long wait for the engine ends nothing`() = runTest {
         val team = team()
         team.script.work = {
             // What the provider does while the engine is busy or loads the model: it waits with the clocks paused.
@@ -330,7 +350,7 @@ class OnPhoneRulesTest {
         val objective = team.start()
         team.settle()
         assertEquals(TaskStatus.COMPLETED, team.work(objective.id).single().status)
-        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status, "ten hours of waiting did not use up the eight-hour limit")
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 
     // --- rule 7: a review judges the task's own assignment (every model) ---

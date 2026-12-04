@@ -9,6 +9,7 @@ import com.aicontrolcenter.core.activity.Severity
 import com.aicontrolcenter.core.settings.FrameworkSettings
 import com.aicontrolcenter.core.taskId
 import com.aicontrolcenter.core.tasks.MessageType
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.Participant
 import com.aicontrolcenter.core.tasks.ReviewDecision
 import com.aicontrolcenter.core.tasks.TaskKind
@@ -74,7 +75,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         val task = ctx.change(rt, taskId, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING)) {
             it.copy(
                 status = TaskStatus.RUNNING, assignee = agent.id, conversationId = conversationId,
-                startedAt = it.startedAt ?: now, finishedAt = null, deadlineAt = now + timeoutMs, retryAt = null,
+                startedAt = it.startedAt ?: now, finishedAt = null, deadlineAt = ObjectiveLimits.deadlineAfter(now, timeoutMs), retryAt = null,
                 statusDetail = "${agent.name} is working, ${ready.destination}.",
             )
         } ?: return

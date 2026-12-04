@@ -20,13 +20,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * One run of an agent whose model is on this phone: the on-phone time limit, a conversation kept
+ * One run of an agent whose model is on this phone: no time limit but a repeat guard, a conversation kept
  * inside the model's window (rule 5), and a tool call the output limit cut short (rule 6).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -44,10 +46,10 @@ class OnPhoneRunTest {
         )
     }
 
-    // --- rule 4: the time limit ---
+    // --- rule 4 as the owner decided it (no time limit on the phone) and the guards that stay ---
 
     @Test
-    fun `a model on this phone works under the on-phone task limit, which is longer than the general one`() = runTest {
+    fun `a model on this phone has no time limit, whatever the owner's old on-phone minutes say`() = runTest {
         world.time.source = testTimeSource
         var minutes = 40L
         val slow = ScriptedLlmClient { _, _ ->
@@ -55,17 +57,47 @@ class OnPhoneRunTest {
             ScriptStep.Reply("Done after $minutes minutes.")
         }
         val request = onPhone(slow)
-        assertEquals(RunEnd.COMPLETED, world.runner.run(request).end, "40 minutes is over the general 15 and under the on-phone 60")
-
-        minutes = 61
-        val late = world.runner.run(request)
-        assertEquals(RunEnd.TIMED_OUT, late.end)
-        assertEquals("Stopped: the turn ran longer than 60 minutes, the time limit for one task.", late.notice)
-
-        // The owner's own on-phone limit is the one that holds.
+        assertEquals(RunEnd.COMPLETED, world.runner.run(request).end, "40 minutes is over the general 15")
+        // Ten hours for one turn, with an on-phone minute setting still stored from before: nothing stops it.
         world.settings.update { it.copy(onPhoneTaskTimeoutMinutes = 20) }
-        minutes = 25
-        assertEquals("Stopped: the turn ran longer than 20 minutes, the time limit for one task.", world.runner.run(request).notice)
+        minutes = 600
+        val long = world.runner.run(request)
+        assertEquals(RunEnd.COMPLETED, long.end, long.notice)
+        assertEquals("Done after 600 minutes.", long.text)
+        // A caller's own limit (a routine's, say) still holds.
+        val bounded = world.runner.run(request.copy(limits = RunLimits(timeoutMs = 30 * 60_000L)))
+        assertEquals(RunEnd.TIMED_OUT, bounded.end)
+    }
+
+    @Test
+    fun `on the phone the same call answered the same way three times in a row ends the run, and the counts still hold`() = runTest {
+        var calls = 0
+        val looping = ScriptedLlmClient { _, _ -> ScriptStep.Calls(listOf(call("c${calls++}", "test_same"))) }
+        world.register(LambdaTool("same") { ToolOutcome.success("Nothing new.") })
+        val looped = world.runner.run(onPhone(looping, tools = setOf(ToolId("test.same"))))
+        assertEquals(RunEnd.TOOL_CALL_LIMIT, looped.end)
+        assertEquals(AgentRunner.Repeats.NOTICE, looped.notice)
+        assertEquals(3, looped.toolCalls)
+    }
+
+    @Test
+    fun `on the phone the same call with a new answer each time is not a loop, and the count of model calls still ends it`() = runTest {
+        var tick = 0
+        world.register(LambdaTool("ticker") { ToolOutcome.success("Tick ${tick++}") })
+        var more = 0
+        val polling = ScriptedLlmClient { _, _ -> ScriptStep.Calls(listOf(call("p${more++}", "test_ticker"))) }
+        val polled = world.runner.run(onPhone(polling, tools = setOf(ToolId("test.ticker"))))
+        assertEquals(RunEnd.MODEL_CALL_LIMIT, polled.end, polled.notice)
+    }
+
+    @Test
+    fun `a model elsewhere is not judged by the repeat guard`() = runTest {
+        world.register(LambdaTool("same") { ToolOutcome.success("Nothing new.") })
+        // A model elsewhere is not judged by the repeat guard (its time limit and counts are as before).
+        var cloudCalls = 0
+        val cloud = world.serve(ScriptedLlmClient { _, _ -> ScriptStep.Calls(listOf(call("k${cloudCalls++}", "test_same"))) }, ModelCapabilities(toolCalling = true))
+        val elsewhere = world.runner.run(AgentRunRequest(world.agent(cloud, setOf(ToolId("test.same"))), cloud.id, listOf(ChatMessage.user("Hello"))))
+        assertEquals(RunEnd.MODEL_CALL_LIMIT, elsewhere.end, elsewhere.notice)
     }
 
     @Test
@@ -110,9 +142,10 @@ class OnPhoneRunTest {
     fun `when the conversation outgrows the window its oldest tool results are left out first, and stay left out`() = runTest {
         bigFiles()
         val client = ScriptedLlmClient.script(
-            ScriptStep.Calls(listOf(call("a", "test_old"))),
-            ScriptStep.Calls(listOf(call("b", "test_old"))),
-            ScriptStep.Calls(listOf(call("c", "test_old"))),
+            // Three different reads (the repeat guard ends a run that makes the same call with the same answer three times).
+            ScriptStep.Calls(listOf(ScriptedLlmClient.call("a", "test_old", buildJsonObject { put("count", 1) }))),
+            ScriptStep.Calls(listOf(ScriptedLlmClient.call("b", "test_old", buildJsonObject { put("count", 2) }))),
+            ScriptStep.Calls(listOf(ScriptedLlmClient.call("c", "test_old", buildJsonObject { put("count", 3) }))),
             ScriptStep.Reply("Read three times."),
         )
         // Room for two results of about 3,000 tokens, not for three.
