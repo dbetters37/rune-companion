@@ -138,9 +138,10 @@ class AppOnPhoneTeam(
     }
 
     private suspend fun syncLocked(installed: List<InstalledLocalModel>) {
-        val now = clock.now()
         val existing = registry.getByProvider(OnPhoneModels.PROVIDER_ID)
+        // Nothing on-phone yet: nothing to write, and the clock is not even read.
         if (installed.isEmpty() && existing.isEmpty()) return
+        val now = clock.now()
         if (providers.get(OnPhoneModels.PROVIDER_ID) == null) providers.upsert(OnPhoneModels.provider(now))
         val byId = existing.associateBy { it.id }
         val wanted = installed.map { file ->
