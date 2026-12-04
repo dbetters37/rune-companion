@@ -393,12 +393,12 @@ class LocalModelServerAgentTest {
         File(out, "result.json").writeText(PRETTY.encodeToString(JsonObject.serializer(), JsonObject(results)))
     }
 
-    private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.content?.toIntOrNull()
-
     companion object {
         /** The file that switches this test on when the environment names no other. */
         const val CONFIG = "/tmp/aicc-local-model-test.json"
         val PRETTY = Json { prettyPrint = true }
     }
 }
+
+private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.content?.toIntOrNull()
