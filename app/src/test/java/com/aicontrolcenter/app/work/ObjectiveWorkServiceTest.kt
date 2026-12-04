@@ -142,6 +142,8 @@ class ObjectiveWorkServiceTest {
         idle()
         val service = controller.get()
         assertFalse(shadowOf(service).isStoppedBySelf)
+        val first = assertNotNull(shadowOf(service).lastForegroundNotification, "it went into the foreground at once")
+        assertEquals("Downloading a model for On this phone", first.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         val shown = assertNotNull(shadowOf(manager).getNotification(WorkNotifications.NOTIFICATION_ID))
         assertEquals("Downloading a model for On this phone", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertEquals(0, shown.actions?.size ?: 0, "no button: the download is paused or cancelled on its screen")

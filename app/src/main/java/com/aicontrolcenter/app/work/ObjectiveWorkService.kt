@@ -165,7 +165,7 @@ class ObjectiveWorkService : Service() {
     private fun goForeground() {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         try {
-            ServiceCompat.startForeground(this, WorkNotifications.NOTIFICATION_ID, notification(latest), type)
+            ServiceCompat.startForeground(this, WorkNotifications.NOTIFICATION_ID, notification(firstShown()), type)
         } catch (refused: IllegalStateException) {
             // Android refused to make it a foreground service (started from the background through
             // a stale notification). Whatever was asked (a pause) still happens; then it stops.
@@ -176,6 +176,15 @@ class ObjectiveWorkService : Service() {
                 stopSelf()
             }
         }
+    }
+
+    /** Before [watch] has said anything: a start for a model download alone says so at once, not "Director is working". */
+    private fun firstShown(): Shown {
+        if (latest != Shown.STARTING) return latest
+        val built = (application as AiControlCenterApp).graphIfBuilt() ?: return latest
+        val onlyDownloading = built.orchestrator.running.value.isEmpty() && built.agentChat.liveTurns.value.isEmpty() &&
+            built.localModels.downloads.value.values.any { it.isActive }
+        return if (onlyDownloading) Shown(objectives = null, objectivesRunning = false, chat = null, awake = false, downloading = true) else latest
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
