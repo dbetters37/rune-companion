@@ -121,6 +121,20 @@ class HostPoliciesTest {
     }
 
     @Test
+    fun `only a crash or a fault signal counts toward safe mode, an end Android chose does not`() {
+        assertTrue(ExitMeaning.isCrash(ExitRecord(ExitKind.CRASH_NATIVE, status = 4)))
+        assertTrue(ExitMeaning.isCrash(ExitRecord(ExitKind.CRASH)))
+        for (signal in listOf(4, 6, 7, 11)) assertTrue(ExitMeaning.isCrash(ExitRecord(ExitKind.SIGNALED, status = signal)), "signal $signal")
+        assertTrue(ExitMeaning.isCrash(null), "no record: nothing else is known")
+        val chosenByAndroid = listOf(
+            ExitRecord(ExitKind.FREEZER), ExitRecord(ExitKind.EXCESSIVE_RESOURCE_USAGE), ExitRecord(ExitKind.USER_REQUESTED),
+            ExitRecord(ExitKind.USER_STOPPED), ExitRecord(ExitKind.PERMISSION_CHANGE), ExitRecord(ExitKind.PACKAGE_UPDATED),
+            ExitRecord(ExitKind.SIGNALED, status = 9), ExitRecord(ExitKind.LOW_MEMORY),
+        )
+        for (record in chosenByAndroid) assertFalse(ExitMeaning.isCrash(record), record.toString())
+    }
+
+    @Test
     fun `without a record the end is a crash and the report says that Android gave no reason`() {
         val stopped = ExitMeaning.stopFor(null, wasLoading = true, at = 3)
         assertEquals(BrainStop.CRASHED_WHILE_LOADING, stopped.why)

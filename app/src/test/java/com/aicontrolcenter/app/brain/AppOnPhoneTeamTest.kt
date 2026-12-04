@@ -144,6 +144,26 @@ class AppOnPhoneTeamTest {
     }
 
     @Test
+    fun `an agent whose change is refused is left as it was and named, and going back still restores the others`() = run {
+        val app = started()
+        val all = app.agents.getAll()
+        // A stored profile that no longer passes the checks: the agent manager refuses any update of it.
+        val broken = all.first { it.kind != AgentKind.DIRECTOR }.let { it.copy(name = "x".repeat(500)) }
+        app.agents.upsert(broken)
+        val before = app.agents.getAll().associate { it.id to (it.modelId to it.fallbackModelIds) }
+        app.download(workerEntry.id)
+
+        val change = assertIs<OwnerResult.Done<*>>(app.graph.onPhoneTeam.use()).value as com.aicontrolcenter.core.localbrain.OnPhoneTeamChange
+        assertEquals(before.size - 1, change.agentsChanged)
+        assertTrue(change.leftAlone.single().contains("was left as it was"), change.leftAlone.toString())
+        assertEquals(before[broken.id], app.agents.get(broken.id)!!.let { it.modelId to it.fallbackModelIds })
+        assertTrue(app.settings.get().onPhoneTeam.inUse)
+
+        assertIs<OwnerResult.Done<*>>(app.graph.onPhoneTeam.goBack())
+        assertEquals(before, app.agents.getAll().associate { it.id to (it.modelId to it.fallbackModelIds) })
+    }
+
+    @Test
     fun `choosing another checker while the team is in use gives it to the Reviewer at once`() = run {
         val app = started()
         app.download(workerEntry.id)

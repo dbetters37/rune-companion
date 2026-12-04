@@ -518,6 +518,63 @@ What the review found and what was fixed:
 - On the emulator Android once reported the app as not responding at a cold start. Android's
   own apps did the same at that moment, so it is most likely the emulator's speed.
 
+## 0.6.0-preview5: the on-phone team (preview; nothing of it has run on a real phone)
+
+### What it is
+
+- **On this phone** (Models > On this phone, or Settings > On this phone). The app can download
+  two models that run on the phone itself, a "worker" and a "checker" (a few GB each, from
+  pinned addresses with a SHA-256 check; a download goes on where it stopped). A file can also
+  be added from the phone. Each model can be deleted, tested ("Test this model", with "Copy
+  report") and stopped. A numbered set-up list (five steps) shows what is done.
+- **"Use my on-phone team".** Every agent then uses the worker and the Reviewer the checker. No
+  agent, fallback or helper call is left on a model off the phone, so nothing of the team's work
+  leaves the phone. "Go back" gives the agents their earlier models.
+- **The engine.** llama.cpp runs in separate app processes, one answer at a time; one model or
+  two stay loaded depending on free memory; a model unused for 15 minutes is unloaded. A model
+  that ends twice while loading because its code crashed is loaded with the plain processor code
+  from then on ("safe mode"). Stop on a loaded model holds: work that needs it waits until you
+  test it again.
+- **Rules for small models.** Short briefs, no tools on planning and review calls, small plans,
+  one on-phone task at a time.
+- **No time limits for on-phone work** (your decision of 4 December 2026). An objective whose
+  every switched-on agent runs on the phone has no time limit, and no on-phone step or
+  teammate's answer has one. The counts of tasks, messages, model calls and tool calls, a guard
+  against the same tool call repeated three times, and your Stop still end it. The objective
+  screen says "Time limit: none" and how long it has been working. An objective of a team that
+  only partly runs on the phone keeps the general limit.
+- While a model downloads or is tested, the app keeps running in the background with a
+  notification. A download that waits for Wi-Fi or a connection does not keep it running; it goes
+  on while the app is open or the next time you open it.
+
+### How it was verified (on the build machine only)
+
+| Check | Result |
+|---|---|
+| Unit and UI tests, all modules (JVM and Robolectric) | 4,302 pass, 0 fail |
+| Engine process tests on the Android emulator (x86_64) with a tiny test model | 7 pass, run before the parts were merged; not run again on the merged app |
+| The real worker and checker models behind llama.cpp's server on the build machine (Linux, not a phone), with exactly the requests the app builds | Planning, review, decide and tool calls gave usable answers; each call took 92 to 806 seconds on a busy 4-core machine |
+| One small objective step through the app's real provider and those models | Passed (a file was saved) |
+
+### Not verified
+
+- **Nothing of this has run on a real phone.** The arm64 engine libraries were never executed
+  anywhere. Speed, memory, heat, battery use, low-memory kills and work with the screen off on
+  your phone are unknown.
+- Real downloads of the multi-GB files, the wake and Wi-Fi locks, the free-space reading and the
+  file picker were tested only on the build machine (Robolectric and a local server).
+- The merged app was not installed on the emulator for this release (the build machine was busy
+  with model runs), so the merged "On this phone" screen was only seen in screenshot tests.
+- Whole objectives run by the on-phone team are tested separately and not reported here.
+
+### Not built
+
+- Heat and battery-saver warnings, a storage card beyond the free-space line, a smaller checker
+  and a larger (9B) worker in the catalogue.
+- A "Start" button for a stopped model: "Test this model" starts it again.
+- The full report of a model test is kept only until the app closes; after that only whether it
+  worked is shown.
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and

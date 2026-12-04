@@ -128,10 +128,13 @@ fun isPausableTimeout(e: Throwable): Boolean = generateSequence(e) { it.cause }.
  * passed. Use it for task, objective, run and planning limits instead of a fixed timeout.
  * [timeSource] measures pauses; tests pass the test scheduler's (`testTimeSource`). With a
  * time source that does not match the dispatcher's delays the limit can only grow, never shrink.
+ * [stillDue] is asked once when the time runs out: false lifts the limit and lets [block] go on
+ * with none (an objective whose team moved to this phone, which has no time limit).
  */
 suspend fun <T> withPausableTimeout(
     timeoutMs: Long,
     timeSource: TimeSource = TimeSource.Monotonic,
+    stillDue: suspend () -> Boolean = { true },
     block: suspend CoroutineScope.() -> T,
 ): T? {
     if (timeoutMs <= 0) return null
@@ -141,7 +144,7 @@ suspend fun <T> withPausableTimeout(
         val work = async(clock) { block() }
         val timer = launch {
             clock.runDown(timeoutMs, start)
-            work.cancel(PausableTimeout())
+            if (stillDue()) work.cancel(PausableTimeout())
         }
         try {
             work.await()

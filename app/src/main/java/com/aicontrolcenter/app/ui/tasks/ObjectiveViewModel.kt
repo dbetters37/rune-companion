@@ -12,7 +12,6 @@ import com.aicontrolcenter.app.ui.settings.SettingsViewModel
 import com.aicontrolcenter.app.ui.chat.moneyOf
 import com.aicontrolcenter.app.ui.components.localityOf
 import com.aicontrolcenter.app.ui.components.onPhoneModels
-import com.aicontrolcenter.app.ui.components.teamWorksOnPhone
 import com.aicontrolcenter.app.ui.approvals.RequestUi
 import com.aicontrolcenter.app.ui.approvals.isOpenAt
 import com.aicontrolcenter.app.ui.approvals.requestUi
@@ -157,11 +156,11 @@ data class LimitsUi(
     val endsAt: String?,
     val reached: List<String>,
     /**
-     * The objective has no deadline because its team works on this phone (the owner's decision: such work has no time
-     * limit). The card then says "Time limit: none (on this phone)" and, while it runs, how long it has been working
-     * ([ObjectiveViewModel.workingFor]).
+     * The objective has no stored deadline: its team works on this phone (the owner's decision: such work has no time
+     * limit). Read from the stored deadline alone, so it says what the orchestrator does even after the team changed.
+     * The card then says "Time limit: none" and, while it runs, how long it has been working ([ObjectiveViewModel.workingFor]).
      */
-    val noTimeLimitOnPhone: Boolean = false,
+    val noTimeLimit: Boolean = false,
 )
 
 /**
@@ -419,7 +418,7 @@ class ObjectiveViewModel(
 
     /**
      * "Working for 12 min" while the objective runs, counted from when it started; empty otherwise. The limits card shows
-     * it in place of the time limit for a team on this phone, which has none ([LimitsUi.noTimeLimitOnPhone]).
+     * it in place of the time limit for a team on this phone, which has none ([LimitsUi.noTimeLimit]).
      */
     val workingFor: StateFlow<String> = combine(
         tree.map { it.objective?.let { record -> record.startedAt ?: record.createdAt } }.distinctUntilChanged(),
@@ -613,7 +612,7 @@ class ObjectiveViewModel(
             timeLimitMinutes = settings.objectiveTimeoutMinutes,
             endsAt = objective.deadlineAt?.takeIf { stored.live && it > now }?.let { formatTimeOfDay(it, zone) },
             reached = limitsReached(stored.messages),
-            noTimeLimitOnPhone = objective.deadlineAt == null && stored.snapshot.teamWorksOnPhone(),
+            noTimeLimit = objective.deadlineAt == null,
         )
     }
 

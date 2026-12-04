@@ -336,7 +336,9 @@ private fun cardOf(id: LocalModelId, entry: LocalModelCatalogEntry?, installed: 
             actions += ModelAction.PAUSE
             if (download.why == LocalModelWait.WIFI) actions += ModelAction.USE_MOBILE_DATA
             actions += ModelAction.CANCEL_DOWNLOAD
-            download.why.sentence to StatusTone.WAITING
+            // A wait for a connection can be long: the app does not stay running for it, so say when it goes on.
+            val later = if (download.why == LocalModelWait.QUEUED) "" else " It goes on by itself when the connection is back, while the app is open or the next time you open it."
+            download.why.sentence + later to StatusTone.WAITING
         }
         download is LocalModelDownload.Running -> {
             progress = fraction(download.bytesDone, download.bytesTotal)

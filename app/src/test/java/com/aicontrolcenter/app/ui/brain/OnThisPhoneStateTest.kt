@@ -89,7 +89,7 @@ class OnThisPhoneStateTest {
     fun `waiting for Wi-Fi offers Use mobile data, paused offers Continue, a stop offers Try again and keeps what arrived`() {
         val waiting = onThisPhoneStateOf(facts(downloads = mapOf(workerEntry.id to LocalModelDownload.Waiting(workerEntry.id, LocalModelWait.WIFI, 10, 100))))
         assertEquals(listOf(ModelAction.PAUSE, ModelAction.USE_MOBILE_DATA, ModelAction.CANCEL_DOWNLOAD), waiting.card(workerEntry.id).actions)
-        assertEquals("Waiting for Wi-Fi.", waiting.card(workerEntry.id).status)
+        assertEquals("Waiting for Wi-Fi. It goes on by itself when the connection is back, while the app is open or the next time you open it.", waiting.card(workerEntry.id).status)
 
         val paused = onThisPhoneStateOf(facts(downloads = mapOf(workerEntry.id to LocalModelDownload.Paused(workerEntry.id, 1L shl 30, 2L shl 30))))
         assertEquals(listOf(ModelAction.CONTINUE, ModelAction.CANCEL_DOWNLOAD), paused.card(workerEntry.id).actions)

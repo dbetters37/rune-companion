@@ -279,6 +279,35 @@ class OnPhoneRulesTest {
     }
 
     @Test
+    fun `rule 4 - one agent on the phone beside a team elsewhere keeps the objective's time limit`() = runTest {
+        val team = team(onPhone = false)
+        team.moveToPhone(team.reviewer)
+        val side = OnPhoneSide.of(team.world.directory.snapshot(), team.world.settings.get())
+        assertTrue(side.any)
+        assertFalse(side.all)
+        val objective = team.start()
+        assertEquals(90 * TeamFixture.MINUTE_MS, objective.deadlineAt!! - objective.startedAt!!)
+    }
+
+    @Test
+    fun `rule 4 - a team moved to the phone while its objective runs is not stopped by the deadline it started with`() = runTest {
+        val team = team(onPhone = false, settings = { copy(objectiveTimeoutMinutes = 5) })
+        team.script.work = {
+            delay(10 * TeamFixture.MINUTE_MS)
+            ScriptStep.Reply("Done after ten minutes.")
+        }
+        val objective = team.start()
+        assertEquals(5 * TeamFixture.MINUTE_MS, objective.deadlineAt!! - objective.startedAt!!)
+        team.settle(TeamFixture.MINUTE_MS)
+        team.moveToPhone(team.director, team.researcher, team.analyst, team.writer, team.reviewer)
+        team.settle()
+        assertEquals(TaskStatus.COMPLETED, team.work(objective.id).single().status)
+        val ended = team.objective(objective.id)
+        assertEquals(TaskStatus.COMPLETED, ended.status, ended.statusDetail)
+        assertNull(ended.deadlineAt, "the old deadline is removed, so the screen says there is none")
+    }
+
+    @Test
     fun `rule 4 - on the phone one task runs at a time, where a team elsewhere runs two`() = runTest {
         suspend fun mostAtOnce(onPhone: Boolean): Int {
             val team = TeamFixture(this).setUp()

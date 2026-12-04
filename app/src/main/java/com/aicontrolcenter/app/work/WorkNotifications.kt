@@ -41,19 +41,27 @@ internal object WorkNotifications {
     /** The title while only a model file is being downloaded, and the line under the title while other work shows. */
     const val DOWNLOAD_LINE: String = "Downloading a model for On this phone"
 
-    /** The line under the title: the phone kept awake and a download, either or both. */
-    private fun subText(awake: Boolean, downloading: Boolean): String? =
-        listOfNotNull(AWAKE_LINE.takeIf { awake }, DOWNLOAD_LINE.takeIf { downloading }).joinToString(" · ").ifEmpty { null }
+    /** The title while only "Test this model" runs, and the line under the title while other work shows. */
+    const val TEST_LINE: String = "Testing a model for On this phone"
+
+    /** The line under the title: the phone kept awake, a download and a model test, any of them. */
+    private fun subText(awake: Boolean, downloading: Boolean, testing: Boolean = false): String? =
+        listOfNotNull(AWAKE_LINE.takeIf { awake }, DOWNLOAD_LINE.takeIf { downloading }, TEST_LINE.takeIf { testing }).joinToString(" · ").ifEmpty { null }
 
     /**
-     * The notification while a model file for On this phone is being downloaded and nothing else runs. It has no button:
-     * the download is paused or cancelled on the On this phone screen; a tap opens the app.
+     * The notification while a model file for On this phone is being downloaded, or a model is being tested ([testing]),
+     * and nothing else runs. It has no button: the download or the test is stopped on the On this phone screen; a tap
+     * opens the app.
      */
-    fun buildDownload(context: Context): Notification =
+    fun buildDownload(context: Context, downloading: Boolean = true, testing: Boolean = false): Notification =
         NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_director)
-            .setContentTitle(DOWNLOAD_LINE)
-            .setContentText("It goes on when you leave the app. Pause or cancel it on the On this phone screen.")
+            .setContentTitle(if (downloading) DOWNLOAD_LINE else TEST_LINE)
+            .setContentText(
+                if (downloading) "It goes on when you leave the app. Pause or cancel it on the On this phone screen."
+                else "It goes on when you leave the app. Cancel it on the On this phone screen.",
+            )
+            .apply { if (downloading && testing) setSubText(TEST_LINE) }
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -69,7 +77,7 @@ internal object WorkNotifications {
      * answering", or "2 agents are answering", with Stop (which stops every answer being written; what was written so
      * far is kept). Agent names are the owner's; nothing an agent wrote is in it (rule 4).
      */
-    fun buildChat(context: Context, chat: ChatNotice, awake: Boolean, downloading: Boolean = false): Notification {
+    fun buildChat(context: Context, chat: ChatNotice, awake: Boolean, downloading: Boolean = false, testing: Boolean = false): Notification {
         val title = if (chat.agentNames.size == 1) "${visible(chat.agentNames.single())} is answering" else "${chat.agentNames.size} agents are answering"
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_director)
@@ -84,12 +92,12 @@ internal object WorkNotifications {
             .setContentIntent(openApp(context, null))
             .addAction(R.drawable.ic_stat_stop, "Stop", stopChats(context))
             .setProgress(0, 0, true)
-        subText(awake, downloading)?.let(builder::setSubText)
+        subText(awake, downloading, testing)?.let(builder::setSubText)
         return builder.build()
     }
 
     /** The notification for [notice]; null shows the moment before anything is known. [awake]: the phone is kept awake. */
-    fun build(context: Context, notice: WorkNotice?, awake: Boolean = false, downloading: Boolean = false): Notification {
+    fun build(context: Context, notice: WorkNotice?, awake: Boolean = false, downloading: Boolean = false, testing: Boolean = false): Notification {
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_director)
             .setContentTitle(notice?.title ?: "Director is working")
@@ -103,7 +111,7 @@ internal object WorkNotifications {
             .setContentIntent(openApp(context, notice))
             .addAction(R.drawable.ic_stat_pause, "Pause", pauseAll(context))
             .setAllowSystemGeneratedContextualActions(false)
-        subText(awake, downloading)?.let(builder::setSubText)
+        subText(awake, downloading, testing)?.let(builder::setSubText)
         val progress = notice?.progress
         if (progress == null || progress.isPlanning) {
             builder.setProgress(0, 0, true)

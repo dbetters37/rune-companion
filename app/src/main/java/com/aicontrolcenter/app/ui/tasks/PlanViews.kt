@@ -118,9 +118,9 @@ internal fun LimitsCard(limits: LimitsUi, workingFor: String = "") {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             KeyValueRow("Tasks", "${limits.tasksUsed} of ${limits.maxTasks}")
             KeyValueRow("Messages", "${limits.messagesUsed} of ${limits.maxMessages}")
-            if (limits.noTimeLimitOnPhone) {
+            if (limits.noTimeLimit) {
                 // A team on this phone has no time limit (the owner's decision): say so, and how long it has been working.
-                KeyValueRow("Time limit", "none (on this phone)")
+                KeyValueRow("Time limit", "none")
                 if (workingFor.isNotEmpty()) Text(workingFor, style = MaterialTheme.typography.bodyMedium)
             } else {
                 KeyValueRow("Time limit", "${limits.timeLimitMinutes} min" + (limits.endsAt?.let { " · ends $it" } ?: ""))

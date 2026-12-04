@@ -360,6 +360,22 @@ class BrainHostCoreTest {
     }
 
     @Test
+    fun `ends while loading that Android chose are not safe mode`() = runTest {
+        val host = host()
+        val worker = phone.model("worker")
+        val kinds = ArrayDeque(listOf(ExitRecord(ExitKind.FREEZER), ExitRecord(ExitKind.SIGNALED, status = 9), ExitRecord(ExitKind.EXCESSIVE_RESOURCE_USAGE)))
+        engines.onStart = { process ->
+            phone.exits[process.pid] = kinds.removeFirst()
+            process.die()
+        }
+        repeat(3) { assertFailsWith<BrainStartException> { host.acquire(worker) } }
+        engines.onStart = { it.finishLoading() }
+        host.acquire(worker).close()
+        assertEquals(false, engines.processes.last().request?.safeMode)
+        assertFalse(host.slots.value.single().safeMode)
+    }
+
+    @Test
     fun `one end while loading followed by a good start is not safe mode`() = runTest {
         val host = host()
         val worker = phone.model("worker")
@@ -368,6 +384,7 @@ class BrainHostCoreTest {
         engines.onStart = { it.finishLoading() }
         host.acquire(worker).close()
         host.stop(worker.modelId)
+        host.allowAgain(worker.modelId)
         engines.onStart = { process -> process.die() }
         assertFailsWith<BrainStartException> { host.acquire(worker) }
         engines.onStart = { it.finishLoading() }
@@ -400,6 +417,24 @@ class BrainHostCoreTest {
         assertIs<EngineChannel.Loopback>(engines.of(1).request?.channel)
         assertTrue((other.endpoint as BrainEndpoint.Loopback).apiKey != endpoint.apiKey)
         other.close()
+    }
+
+    @Test
+    fun `on loopback a health answer alone is not enough, the engine itself must say it holds the port`() = runTest {
+        val host = host()
+        engines.onStart = { process ->
+            if (process.request?.channel is EngineChannel.SocketFile) process.exit(1, "E srv  start: couldn't bind HTTP server socket", bindFailed = true)
+        }
+        // Whatever listens on the port answers the public health check.
+        engines.healthNow = EngineHealth.READY
+        val asking = async { host.acquire(phone.model("worker")) }
+        advanceTimeBy(5_000)
+        assertFalse(asking.isCompleted, "not lent on the word of whatever answers on the port")
+        engines.healthNow = null
+        engines.processes.last().finishLoading()
+        val lease = asking.await()
+        assertIs<BrainEndpoint.Loopback>(lease.endpoint)
+        lease.close()
     }
 
     @Test
@@ -482,9 +517,17 @@ class BrainHostCoreTest {
         lease.close()
         assertEquals(BrainPhase.STOPPED, host.slots.value.single().phase)
 
-        // The next call starts it again.
+        // The stop holds: a call does not load it again at once, until the owner tests it again.
+        assertEquals(BrainStartFailure.STOPPED_BY_OWNER, assertFailsWith<BrainStartException> { host.acquire(worker) }.failure)
+        assertEquals(0, engines.live.size)
+        host.probe(worker)
         host.acquire(worker).close()
         assertEquals(BrainPhase.READY, host.slots.value.single().phase)
+
+        // Lifted without a test too (its file was deleted).
+        host.stop(worker.modelId)
+        host.allowAgain(worker.modelId)
+        host.acquire(worker).close()
     }
 
     @Test

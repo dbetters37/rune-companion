@@ -225,27 +225,26 @@ class AndroidLocalModelStore(
         data class Stop(val why: LocalModelFailure, val detail: String?, val resumable: Boolean) : Attempt
     }
 
+    /**
+     * The wake and Wi-Fi locks are held only while bytes are asked for or read ([attempt]): not while the download waits
+     * for a connection or for Wi-Fi, nor during the pause before a try again, which can last long.
+     */
     private suspend fun transfer(entry: LocalModelCatalogEntry, allowMobileData: Boolean) {
-        val hold = holds.hold()
-        try {
-            var tries = 0
-            while (true) {
-                awaitConnection(entry, allowMobileData)
-                when (val attempt = attempt(entry, hold)) {
-                    Attempt.Installed -> return
-                    is Attempt.Stop -> return fail(entry, attempt.why, attempt.detail, attempt.resumable)
-                    is Attempt.Retry -> {
-                        tries = if (attempt.progressed) 1 else tries + 1
-                        if (tries > timing.retryDelaysMs.size) {
-                            return fail(entry, if (attempt.server) LocalModelFailure.SERVER else LocalModelFailure.NO_NETWORK, attempt.detail, resumable = true)
-                        }
-                        set(LocalModelDownload.Waiting(entry.id, LocalModelWait.NETWORK, partFile(entry.id).length(), entry.sizeBytes))
-                        delay(timing.retryDelaysMs[tries - 1])
+        var tries = 0
+        while (true) {
+            awaitConnection(entry, allowMobileData)
+            when (val attempt = holds.hold().use { hold -> attempt(entry, hold) }) {
+                Attempt.Installed -> return
+                is Attempt.Stop -> return fail(entry, attempt.why, attempt.detail, attempt.resumable)
+                is Attempt.Retry -> {
+                    tries = if (attempt.progressed) 1 else tries + 1
+                    if (tries > timing.retryDelaysMs.size) {
+                        return fail(entry, if (attempt.server) LocalModelFailure.SERVER else LocalModelFailure.NO_NETWORK, attempt.detail, resumable = true)
                     }
+                    set(LocalModelDownload.Waiting(entry.id, LocalModelWait.NETWORK, partFile(entry.id).length(), entry.sizeBytes))
+                    delay(timing.retryDelaysMs[tries - 1])
                 }
             }
-        } finally {
-            hold.close()
         }
     }
 

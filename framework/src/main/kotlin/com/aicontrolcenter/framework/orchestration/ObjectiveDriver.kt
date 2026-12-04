@@ -6,6 +6,7 @@ import com.aicontrolcenter.core.TaskId
 import com.aicontrolcenter.core.activity.Severity
 import com.aicontrolcenter.core.tasks.AgentMessage
 import com.aicontrolcenter.core.tasks.MessageType
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.ReviewDecision
 import com.aicontrolcenter.core.tasks.Participant
 import com.aicontrolcenter.core.tasks.TaskKind
@@ -128,7 +129,7 @@ internal class ObjectiveDriver(
         if (!isRunning(rt.rootId)) return
         if (ctx.tasks.getTree(rt.rootId).none { it.kind == TaskKind.WORK || it.kind == TaskKind.SYNTHESIS }) {
             val objective = ctx.tasks.get(rt.rootId) ?: return
-            if (objective.deadlineAt != null && ctx.clock.now() >= objective.deadlineAt!!) {
+            if (objective.deadlineAt != null && ctx.clock.now() >= objective.deadlineAt!! && !liftDeadlineOnPhone(rt)) {
                 planning.failObjective(rt, NO_PLAN_IN_TIME)
                 return
             }
@@ -169,9 +170,11 @@ internal class ObjectiveDriver(
      * writes nothing here (pausing stores its own; after a crash the heartbeat's holds).
      */
     private suspend fun <T> underLimit(rt: ObjectiveRuntime, objective: TaskRecord, block: suspend () -> T): T? {
-        val remaining = ((objective.deadlineAt ?: Long.MAX_VALUE) - ctx.clock.now()).coerceAtLeast(1)
-        return withPausableTimeout(remaining, ctx.timeSource) {
-            rt.limit = objective.deadlineAt?.let { ObjectiveRuntime.RunningLimit(it, checkNotNull(WaitClock.current())) }
+        val deadline = if (liftDeadlineOnPhone(rt)) null else objective.deadlineAt
+        val remaining = ((deadline ?: Long.MAX_VALUE) - ctx.clock.now()).coerceAtLeast(1)
+        // When the time runs out, a team the owner moved to this phone meanwhile has no limit: the work goes on.
+        return withPausableTimeout(remaining, ctx.timeSource, stillDue = { !liftDeadlineOnPhone(rt) }) {
+            rt.limit = deadline?.let { ObjectiveRuntime.RunningLimit(it, checkNotNull(WaitClock.current())) }
             try {
                 block().also {
                     try {
@@ -184,6 +187,23 @@ internal class ObjectiveDriver(
                 rt.limit = null
             }
         }
+    }
+
+    /**
+     * True when the objective has no time limit now ([OrchestrationContext.limits]: every switched-on agent works on this
+     * phone). A deadline it was given before the owner moved the team to the phone is removed from the stored objective,
+     * so the screen and a later pause or resume read "no time limit" too.
+     */
+    private suspend fun liftDeadlineOnPhone(rt: ObjectiveRuntime): Boolean {
+        val objective = ctx.tasks.get(rt.rootId) ?: return false
+        if (ctx.limits(objective, ctx.settings.get()).objectiveTimeoutMs < ObjectiveLimits.NO_TIME_LIMIT_MS) return false
+        if (objective.deadlineAt != null) {
+            rt.lock.withLockNonCancellable {
+                rt.limit = null
+                ctx.tasks.update(rt.rootId) { if (it.status.isFinished) it else it.copy(deadlineAt = null) }
+            }
+        }
+        return true
     }
 
     /** Every planned task has finished, and the synthesis is not waiting to run (again, after a retry). */
@@ -358,8 +378,10 @@ internal class ObjectiveDriver(
 
     private suspend fun objectiveTimedOut(rt: ObjectiveRuntime) {
         val objective = ctx.tasks.get(rt.rootId) ?: return
-        val minutes = ctx.limits(objective, ctx.settings.get()).objectiveTimeoutMs / OrchestrationContext.MINUTE_MS
-        val limit = "the objective reached its time limit of $minutes minutes"
+        val timeoutMs = ctx.limits(objective, ctx.settings.get()).objectiveTimeoutMs
+        // The number only when it is a real one (a team that moved to the phone has none, and no number is made up).
+        val ofMinutes = if (timeoutMs < ObjectiveLimits.NO_TIME_LIMIT_MS) " of ${timeoutMs / OrchestrationContext.MINUTE_MS} minutes" else ""
+        val limit = "the objective reached its time limit$ofMinutes"
         val reason = "Stopped: $limit."
         val stopped = rt.lock.withLockNonCancellable {
             if (ctx.tasks.get(rt.rootId)?.status != TaskStatus.RUNNING) return@withLockNonCancellable emptyList()
@@ -368,7 +390,7 @@ internal class ObjectiveDriver(
             stoppedByLimit(tree.associateBy { it.id }, open, limit, reason, ctx.clock.now()).also { ctx.tasks.upsertAll(it) }
         }
         stopped.forEach { journalStopped(it) }
-        ctx.journal.limitReached(rt.rootId, objective, "the objective's time limit of $minutes minutes was reached; unfinished work was stopped and the final result is written from what exists.")
+        ctx.journal.limitReached(rt.rootId, objective, "the objective's time limit$ofMinutes was reached; unfinished work was stopped and the final result is written from what exists.")
     }
 
     /**

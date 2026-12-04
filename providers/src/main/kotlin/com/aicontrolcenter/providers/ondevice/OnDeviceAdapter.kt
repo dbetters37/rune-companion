@@ -236,7 +236,10 @@ internal object OnDeviceFailures {
             BrainStartFailure.STOPPED_WHILE_LOADING ->
                 LlmException.Server("$title stopped while it was loading. The app tries again; if it keeps happening, the file may be damaged or too big for this phone.", STATUS_ENGINE_DOWN, e)
             BrainStartFailure.COULD_NOT_CONNECT -> LlmException.Timeout("$title started but did not answer. The app tries again.", e)
-            BrainStartFailure.STOPPED_BY_OWNER -> LlmException.Network("$title was stopped before it was ready.", e)
+            // Tried again, so the work waits: after the owner's Stop on the On this phone screen, until they test the model again.
+            BrainStartFailure.STOPPED_BY_OWNER -> LlmException.Network(
+                "$title was stopped. If you stopped it on the On this phone screen, work that needs it waits until you tap \"Test this model\" there.", e,
+            )
         }
     }
 

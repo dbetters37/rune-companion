@@ -20,12 +20,18 @@ import kotlinx.coroutines.sync.Mutex
  *  - a step whose own model is on the phone: no tools on calls that only answer, the short briefs,
  *    the on-phone task time limit, the plan's cap when it is the Director's;
  *  - a task whose author or reviewer is on the phone: the on-phone number of revision rounds;
- *  - an objective with any switched-on agent on the phone: the on-phone objective time limit, and
- *    at most one of its tasks at a time among those whose agent is on the phone.
+ *  - an objective with any switched-on agent on the phone: at most one of its tasks at a time among
+ *    those whose agent is on the phone;
+ *  - a team whose every switched-on agent is on the phone ([all], what "Use my on-phone team" makes):
+ *    no objective time limit. One agent on the phone beside a cloud team does not lift the limit of
+ *    the cloud models' work.
  */
-internal class OnPhoneSide(private val agents: Set<AgentId>, val limits: OnPhoneLimits) {
+internal class OnPhoneSide(private val agents: Set<AgentId>, val limits: OnPhoneLimits, private val enabledAgents: Int = agents.size) {
     /** Some switched-on agent of the team works on a model on this phone. */
     val any: Boolean get() = agents.isNotEmpty()
+
+    /** Every switched-on agent of the team works on a model on this phone (and there is at least one). */
+    val all: Boolean get() = any && agents.size >= enabledAgents
 
     fun has(agent: AgentId?): Boolean = agent != null && agent in agents
 
@@ -34,12 +40,13 @@ internal class OnPhoneSide(private val agents: Set<AgentId>, val limits: OnPhone
 
     companion object {
         fun of(snapshot: RegistrySnapshot, settings: FrameworkSettings): OnPhoneSide {
-            val onPhone = snapshot.agents.filter { it.profile.enabled }.filter { entry ->
+            val enabled = snapshot.agents.filter { it.profile.enabled }
+            val onPhone = enabled.filter { entry ->
                 // The model it would run on now (a fallback counts), else the one it is given.
                 val modelId = (entry.availability as? AgentAvailability.Ready)?.modelId ?: entry.profile.modelId
                 OnPhoneModels.isOnPhone(modelId?.let { snapshot.modelsById[it] }?.let { snapshot.provider(it) })
             }
-            return OnPhoneSide(onPhone.mapTo(HashSet()) { it.profile.id }, settings.onPhoneLimits)
+            return OnPhoneSide(onPhone.mapTo(HashSet()) { it.profile.id }, settings.onPhoneLimits, enabled.size)
         }
     }
 }

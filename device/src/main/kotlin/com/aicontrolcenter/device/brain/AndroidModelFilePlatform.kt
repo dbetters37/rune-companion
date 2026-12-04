@@ -70,8 +70,10 @@ class AndroidPickedFiles(context: Context) : PickedFiles {
 }
 
 /**
- * A partial wake lock (and a Wi-Fi lock) while a transfer runs, so it goes on with the screen off. Both are taken with
- * a time-out and taken again while bytes arrive, so a transfer that hangs cannot keep the phone awake for long. Needs
+ * A partial wake lock (and a Wi-Fi lock) while bytes are asked for or read, so a transfer goes on with the screen off.
+ * The store takes them for one attempt at a time and lets go while it waits for a connection or before a try again. The
+ * wake lock has a time-out and is taken again while bytes arrive, so a read that hangs cannot keep the phone awake for
+ * long; the Wi-Fi lock (which has no time-out of its own) is let go with it when the attempt ends. Needs
  * the normal permission WAKE_LOCK, which the app declares. Keeping the app's process alive in the background is the
  * app's foreground service's job, not this one's.
  */

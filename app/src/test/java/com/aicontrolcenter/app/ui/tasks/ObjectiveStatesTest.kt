@@ -72,6 +72,7 @@ class ObjectiveStatesTest {
         retryAt: Long? = null,
         options: ObjectiveOptions = ObjectiveOptions(),
         steps: List<TaskRecord> = emptyList(),
+        deadlineAt: Long? = null,
     ): AgentId {
         graph.start().join()
         val director = director().profile.id
@@ -80,7 +81,7 @@ class ObjectiveStatesTest {
             TaskRecord(
                 id = root, rootId = root, parentId = null, kind = TaskKind.OBJECTIVE, title = "Plan a weekend in Porto", instructions = "Plan a weekend in Porto.",
                 assignee = director, requestedBy = TaskRequester.Owner, status = status, statusDetail = detail, retryAt = retryAt, options = options,
-                createdAt = now, updatedAt = now, startedAt = now,
+                createdAt = now, updatedAt = now, startedAt = now, deadlineAt = deadlineAt,
             ),
         )
         tasks.upsertAll(steps)
@@ -351,7 +352,7 @@ class ObjectiveStatesTest {
             it.uiState.activeIn(backgroundScope)
             it.workingFor.activeIn(backgroundScope)
         }
-        assertTrue(assertNotNull(vm.uiState.value.limits).noTimeLimitOnPhone)
+        assertTrue(assertNotNull(vm.uiState.value.limits).noTimeLimit)
         assertEquals("Working for less than 1 min", vm.workingFor.value)
         app.clock.advance(12 * 60_000L)
         ticks.emit(Unit)
@@ -368,9 +369,9 @@ class ObjectiveStatesTest {
     @Test
     fun `a team off the phone keeps its time limit`() = runTest(mainRule.dispatcher) {
         val app = TestApp(backgroundScope)
-        app.objective(TaskStatus.RUNNING)
+        app.objective(TaskStatus.RUNNING, deadlineAt = app.clock.current + 90 * 60_000L)
         val limits = assertNotNull(screen(app).uiState.value.limits)
-        assertFalse(limits.noTimeLimitOnPhone)
+        assertFalse(limits.noTimeLimit)
         assertEquals(app.settings.get().objectiveTimeoutMinutes, limits.timeLimitMinutes)
     }
 

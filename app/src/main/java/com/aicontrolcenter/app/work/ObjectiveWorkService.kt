@@ -149,6 +149,8 @@ class ObjectiveWorkService : Service() {
         val awake: Boolean,
         /** A model file for On this phone is being downloaded. */
         val downloading: Boolean = false,
+        /** "Test this model" runs. */
+        val testing: Boolean = false,
     ) {
         companion object {
             val STARTING = Shown(objectives = null, objectivesRunning = true, chat = null, awake = false)
@@ -157,9 +159,9 @@ class ObjectiveWorkService : Service() {
 
     private fun notification(shown: Shown) =
         when {
-            !shown.objectivesRunning && shown.chat != null -> WorkNotifications.buildChat(this, shown.chat, shown.awake, shown.downloading)
-            !shown.objectivesRunning && shown.downloading -> WorkNotifications.buildDownload(this)
-            else -> WorkNotifications.build(this, shown.objectives, shown.awake, shown.downloading)
+            !shown.objectivesRunning && shown.chat != null -> WorkNotifications.buildChat(this, shown.chat, shown.awake, shown.downloading, shown.testing)
+            !shown.objectivesRunning && (shown.downloading || shown.testing) -> WorkNotifications.buildDownload(this, shown.downloading, shown.testing)
+            else -> WorkNotifications.build(this, shown.objectives, shown.awake, shown.downloading, shown.testing)
         }
 
     private fun goForeground() {
@@ -171,20 +173,21 @@ class ObjectiveWorkService : Service() {
             // a stale notification). Whatever was asked (a pause) still happens; then it stops.
             val built = (application as AiControlCenterApp).graphIfBuilt()
             if (built == null || built.orchestrator.running.value.isEmpty() && built.agentChat.liveTurns.value.isEmpty() &&
-                built.localModels.downloads.value.values.none { it.isActive }
+                !ObjectiveWorkController.downloadingNow(built) && !ObjectiveWorkController.testingNow(built)
             ) {
                 stopSelf()
             }
         }
     }
 
-    /** Before [watch] has said anything: a start for a model download alone says so at once, not "Director is working". */
+    /** Before [watch] has said anything: a start for a model download or test alone says so at once, not "Director is working". */
     private fun firstShown(): Shown {
         if (latest != Shown.STARTING) return latest
         val built = (application as AiControlCenterApp).graphIfBuilt() ?: return latest
-        val onlyDownloading = built.orchestrator.running.value.isEmpty() && built.agentChat.liveTurns.value.isEmpty() &&
-            built.localModels.downloads.value.values.any { it.isActive }
-        return if (onlyDownloading) Shown(objectives = null, objectivesRunning = false, chat = null, awake = false, downloading = true) else latest
+        val downloading = ObjectiveWorkController.downloadingNow(built)
+        val testing = ObjectiveWorkController.testingNow(built)
+        val onlyOnPhone = built.orchestrator.running.value.isEmpty() && built.agentChat.liveTurns.value.isEmpty() && (downloading || testing)
+        return if (onlyOnPhone) Shown(objectives = null, objectivesRunning = false, chat = null, awake = false, downloading = downloading, testing = testing) else latest
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -204,9 +207,11 @@ class ObjectiveWorkService : Service() {
         val chats: Flow<ChatNotice?> = graph.agentChat.liveTurns.map { it.keys }.distinctUntilChanged().mapLatest { ids ->
             if (ids.isEmpty()) null else ChatNotice(ids.map { agentNameOf(graph, it) })
         }
-        val busy = combine(asked, ObjectiveWorkController.downloading(graph)) { asked, downloading -> asked to downloading }
-        combine(running, notices, chats, busy, awake) { ids, notice, chat, (asked, downloading), keptAwake ->
-            if (ids.isEmpty() && chat == null && asked == 0 && !downloading) null else Shown(notice, ids.isNotEmpty(), chat, keptAwake, downloading)
+        val busy = combine(asked, ObjectiveWorkController.downloading(graph), ObjectiveWorkController.testing(graph)) { asked, downloading, testing ->
+            Triple(asked, downloading, testing)
+        }
+        combine(running, notices, chats, busy, awake) { ids, notice, chat, (asked, downloading, testing), keptAwake ->
+            if (ids.isEmpty() && chat == null && asked == 0 && !downloading && !testing) null else Shown(notice, ids.isNotEmpty(), chat, keptAwake, downloading, testing)
         }.distinctUntilChanged().collect { shown ->
             if (shown == null) {
                 stop()

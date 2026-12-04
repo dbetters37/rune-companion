@@ -20,6 +20,7 @@ import com.aicontrolcenter.core.registry.AgentRepository
 import com.aicontrolcenter.core.registry.ModelRepository
 import com.aicontrolcenter.core.registry.ProviderRepository
 import com.aicontrolcenter.core.settings.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -89,7 +90,8 @@ class AppOnPhoneTeam(
                 record(
                     "Using my on-phone team",
                     "${change.agentsChanged} agent(s) changed to the models on this phone; their other models were set aside." +
-                        if (change.checkerIsWorker) " The Reviewer uses the worker too: no checker is chosen." else "",
+                        (if (change.checkerIsWorker) " The Reviewer uses the worker too: no checker is chosen." else "") +
+                        change.leftAlone.joinToString("") { " $it" },
                 )
                 OwnerResult.Done(change)
             }
@@ -155,13 +157,27 @@ class AppOnPhoneTeam(
         if (changed.isNotEmpty()) registry.upsertAll(changed)
     }
 
+    /**
+     * Applies [plan]. A team going into use is stored first, with the earlier models of every agent it changes, so "Go
+     * back" works even if the app stops halfway. An agent whose update is refused (deleted meanwhile, or a stored profile
+     * that no longer passes the checks) is left as it was and named in [OnPhoneTeamChange.leftAlone]; the others go on.
+     */
     private suspend fun apply(plan: OnPhoneTeamPlan): OnPhoneTeamChange {
+        if (plan.state.inUse) store(plan.state)
+        var changed = 0
+        val failed = mutableListOf<String>()
         for (assignment in plan.assignments) {
             val agent = agents.get(assignment.agentId) ?: continue
-            agentManager.update(agent.id, agent.toDraft().copy(modelId = assignment.modelId, fallbackModelIds = assignment.fallbackModelIds))
+            try {
+                agentManager.update(agent.id, agent.toDraft().copy(modelId = assignment.modelId, fallbackModelIds = assignment.fallbackModelIds))
+                changed++
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                failed += "${agent.name} was left as it was: ${e.message ?: "its change was refused"}."
+            }
         }
-        store(plan.state)
-        return plan.toChange()
+        if (!plan.state.inUse) store(plan.state)
+        return plan.toChange().copy(agentsChanged = changed, leftAlone = plan.leftAlone + failed)
     }
 
     private suspend fun store(team: OnPhoneTeamState) {

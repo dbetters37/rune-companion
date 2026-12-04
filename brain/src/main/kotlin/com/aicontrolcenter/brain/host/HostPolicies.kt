@@ -108,6 +108,21 @@ internal object ExitMeaning {
         }
     }
 
+    /** SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGSEGV: the engine's own code failed. */
+    private val FAULT_SIGNALS = setOf(4, 5, 6, 7, 8, 11)
+
+    /**
+     * True when [record] says the engine's own code failed: a crash, or a fault signal. Only such ends count toward safe
+     * mode (the baseline processor code). An end Android chose (frozen, too much use, the user, a permission, an update,
+     * a plain kill) says nothing about the processor code and does not. No record at all is counted, as nothing else is
+     * known.
+     */
+    fun isCrash(record: ExitRecord?): Boolean = when (record?.kind) {
+        null, ExitKind.CRASH, ExitKind.CRASH_NATIVE -> true
+        ExitKind.SIGNALED -> record.status in FAULT_SIGNALS
+        else -> false
+    }
+
     private fun describe(record: ExitRecord): String {
         val kind = when (record.kind) {
             ExitKind.LOW_MEMORY -> "ended by Android for memory"

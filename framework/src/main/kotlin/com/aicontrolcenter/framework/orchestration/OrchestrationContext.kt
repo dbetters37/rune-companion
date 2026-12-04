@@ -218,13 +218,14 @@ internal class OrchestrationContext(
     }
 
     /**
-     * The limits of [objective] now: the framework's, lowered by the owner's options. An objective whose team has an
-     * agent on a model on this phone ([OnPhoneSide.any]) has no time limit (the owner's decision: its work is slow,
-     * not stuck; the counts of tasks, messages and attempts and the owner's Stop still bound it). The task time limit and the revision rounds here are the general ones; a step asks
+     * The limits of [objective] now: the framework's, lowered by the owner's options. An objective whose every
+     * switched-on agent works on a model on this phone ([OnPhoneSide.all]) has no time limit (the owner's decision: its
+     * work is slow, not stuck; the counts of tasks, messages and attempts and the owner's Stop still bound it). One
+     * agent on the phone beside a cloud team keeps the limit. The task time limit and the revision rounds here are the general ones; a step asks
      * [taskTimeoutMs] and a review [revisionRounds] for the model in use.
      */
     suspend fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits {
-        val onPhone = onPhoneSide(settings).any
+        val onPhone = onPhoneSide(settings).all
         return ObjectiveLimits(
             maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
             maxMessages = settings.maxMessagesPerObjective.coerceAtLeast(1),

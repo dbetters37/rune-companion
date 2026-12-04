@@ -101,8 +101,9 @@ internal class TeamDesk(private val ctx: OrchestrationContext, private val work:
                 ctx.steps.run(
                     ready, caller.task.copy(delegationChain = chain + caller.agent.id), conversationId = null,
                     prompt = ctx.briefs.ask(caller.agent.name, caller.task, text, ctx.steps.briefBudget(ready)),
-                    // A teammate on a model on this phone answers slowly: it gets the longer of the two limits for an answer.
-                    limits = RunLimits(maxModelCalls = modelCalls, maxToolCalls = toolCalls, timeoutMs = minOf(if (ready.onPhone) ON_PHONE_ASK_TIMEOUT_MS else ASK_TIMEOUT_MS, remaining)),
+                    // A teammate on a model on this phone answers slowly, not stuck: no time limit of its own (the owner's
+                    // decision); its call counts, the asking task's deadline (if any) and the owner's Stop still bound it.
+                    limits = RunLimits(maxModelCalls = modelCalls, maxToolCalls = toolCalls, timeoutMs = minOf(if (ready.onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else ASK_TIMEOUT_MS, remaining)),
                     label = "Task: ${caller.task.title} (helping ${caller.agent.name})", purpose = "a teammate's question",
                     screens = caller.objective.options?.screenActionsAllowed ?: true,
                 )
@@ -295,9 +296,6 @@ internal class TeamDesk(private val ctx: OrchestrationContext, private val work:
         const val ASK_MODEL_CALLS = 4
         const val ASK_TOOL_CALLS = 4
         const val ASK_TIMEOUT_MS = 5 * 60_000L
-
-        /** The same for a teammate whose model runs on this phone. */
-        const val ON_PHONE_ASK_TIMEOUT_MS = 20 * 60_000L
 
         /** Questions one task may ask its teammates, over all its attempts. */
         const val MAX_ASKS_PER_TASK = 5

@@ -173,9 +173,14 @@ class OnThisPhoneViewModel(
         val dialog = local.value.dialog as? OnThisPhoneDialog.Delete ?: return
         local.update { it.copy(dialog = null) }
         act {
-            // The store does not know engines: stop this model's first.
+            // The store does not know engines: stop this model's first. The stop holds (no engine starts on the file while it
+            // is deleted); once the file is gone nothing can start on it, so the hold is lifted for a later download.
             host.stop(dialog.id)
-            if (store.delete(dialog.id)) say("${dialog.title} was deleted from this phone.")
+            try {
+                if (store.delete(dialog.id)) say("${dialog.title} was deleted from this phone.")
+            } finally {
+                host.allowAgain(dialog.id)
+            }
             refreshStorage()
         }
     }
@@ -214,6 +219,7 @@ class OnThisPhoneViewModel(
                         append("Your on-phone team is in use. ")
                         append(if (change.agentsChanged == 1) "1 agent changed." else "${change.agentsChanged} agents changed.")
                         if (change.checkerIsWorker) append(" The Reviewer uses the worker too, because no checker is on this phone.")
+                        change.leftAlone.forEach { append(" ").append(it) }
                     },
                 )
             }
@@ -230,7 +236,10 @@ class OnThisPhoneViewModel(
 
     // --- engines and tests ---
 
-    fun stopModel(id: LocalModelId) = act { host.stop(id) }
+    fun stopModel(id: LocalModelId) = act {
+        host.stop(id)
+        say("${titleOf(id)} is stopped. Work that needs it waits until you tap \"Test this model\" on it, which starts it again.")
+    }
 
     fun test(id: LocalModelId) = act {
         val model = store.installed().firstOrNull { it.id == id }

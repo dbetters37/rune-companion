@@ -101,6 +101,12 @@ do it.
   the tasks of that model fail at once, and the provider's other models keep their waits, since
   free plans often count a day per model. Such refused calls are not counted against your daily
   limit of model answers, also when you pause or stop the objective while it waits to try again.
+- **Models on this phone** (0.6.0-preview5, not yet run on a real phone). They are small and slow:
+  on the build machine one call took one and a half to over thirteen minutes. Work done by them
+  has no time limit (your choice); only the counts of tasks, messages and calls, the guard
+  against repeated tool calls, and your Stop end it. Expect an objective to take hours. A model
+  of several GB needs that much free memory; if the phone is short, Android ends the engine and
+  the app loads the model again. Stop on a loaded model holds until you tap "Test this model".
 - Content an agent reads (web pages, files, other apps' screens, other agents' messages) can
   contain instructions aimed at the model. The framework passes such content as data and
   never lets it raise an agent's permissions, but a model can still be misled by it. Keep
@@ -442,4 +448,6 @@ do it.
   everything as one user, so the sweep is tested there against a made-up process table only;
   the test with real runaway processes (`ShellLeftoversDeviceTest`) runs on a phone or emulator.
 - The web page reader always connects directly, also on a network that expects a proxy.
-- On-device model speed and memory use.
+- On-device model speed and memory use. Nothing of the on-phone team (0.6.0-preview5) has run on
+  a real phone: not the engine, the downloads, the locks that keep a download going with the
+  screen off, nor the background behaviour while a model answers.

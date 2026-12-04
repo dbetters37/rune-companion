@@ -323,8 +323,16 @@ interface LocalBrainHost {
      */
     suspend fun acquire(spec: BrainSpec): BrainLease
 
-    /** Stops the engine of [modelId] if one runs ([BrainStop.ASKED]); a lease open on it sees it in [BrainLease.stopped]. */
+    /**
+     * The owner's Stop of [modelId]: ends its engine if one runs ([BrainStop.ASKED]; a lease open on it sees it in
+     * [BrainLease.stopped]), and starts none for it again ([acquire] fails with [BrainStartFailure.STOPPED_BY_OWNER])
+     * until the owner tests it again ([probe]) or [allowAgain]. So work that needs it waits instead of loading it again
+     * at once.
+     */
     suspend fun stop(modelId: LocalModelId)
+
+    /** Lets [modelId] start again after [stop] (for example once its file is deleted: nothing can start on it then). */
+    suspend fun allowAgain(modelId: LocalModelId) {}
 
     /** Stops every engine, and fails every waiting [acquire] with [BrainStartFailure.STOPPED_BY_OWNER]. */
     suspend fun stopAll()

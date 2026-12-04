@@ -106,7 +106,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the owner's agents running while they answer a chat or work on an objective (planning, tasks, reviews and the final document), until they finish or the owner pauses or stops them; shown with an ongoing notification." />
+                android:value="Keeps the owner's agents running while they answer a chat or work on an objective (planning, tasks, reviews and the final document), until they finish or the owner pauses or stops them; also while the owner downloads or tests a model file that runs on this phone, until it finishes or the owner stops it; shown with an ongoing notification." />
         </service>
 
         <!--

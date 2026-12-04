@@ -16,9 +16,12 @@ import com.aicontrolcenter.app.di.wiring.RoutinesWiring
 import com.aicontrolcenter.core.agents.AgentActivity
 import com.aicontrolcenter.core.chat.TurnResult
 import com.aicontrolcenter.core.health.BackgroundState
+import com.aicontrolcenter.core.localbrain.LocalModelDownload
+import com.aicontrolcenter.core.localbrain.LocalModelWait
 import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.core.usage.DailyLimits
 import com.aicontrolcenter.testkit.LocalBrainSamples
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.robolectric.shadows.ShadowPowerManager
@@ -151,6 +154,47 @@ class ObjectiveWorkServiceTest {
         runBlocking { app.localModels.pauseDownload(id) }
         idle()
         assertTrue(shadowOf(service).isStoppedBySelf, "nothing runs any more")
+    }
+
+    @Test
+    fun `a model test keeps the service and says so, and the service stops when the test ends`() {
+        val id = LocalBrainSamples.workerEntry.id
+        runBlocking {
+            app.localModels.startDownload(id)
+            app.localModels.completeDownload(id)
+        }
+        startedServices()
+        app.backgroundHealth.current.value = BackgroundState(notificationsAllowed = true, batteryOptimised = false, backgroundRestricted = false, standbyBucket = null)
+        ObjectiveWorkController(context, app.graph, scope).start()
+        idle()
+        assertEquals(emptyList(), startedServices(), "nothing runs yet")
+        val hold = CompletableDeferred<Unit>()
+        app.localBrain.holdProbe = hold
+        app.graph.onPhoneAssembly.tests.start(runBlocking { app.localModels.installed().first() })
+        idle()
+        assertEquals(ObjectiveWorkService::class.java.name, startedServices().single().component?.className, "a model test starts it")
+
+        val controller = Robolectric.buildService(ObjectiveWorkService::class.java).create().startCommand(0, 1)
+        idle()
+        val service = controller.get()
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        val first = assertNotNull(shadowOf(service).lastForegroundNotification, "it went into the foreground at once")
+        assertEquals("Testing a model for On this phone", first.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+
+        hold.complete(Unit)
+        idle()
+        assertTrue(shadowOf(service).isStoppedBySelf, "nothing runs any more")
+    }
+
+    @Test
+    fun `a download that waits for Wi-Fi or a connection does not keep the app running`() {
+        val id = LocalBrainSamples.workerEntry.id
+        assertFalse(ObjectiveWorkController.keepsAppRunning(LocalModelDownload.Waiting(id, LocalModelWait.WIFI)))
+        assertFalse(ObjectiveWorkController.keepsAppRunning(LocalModelDownload.Waiting(id, LocalModelWait.NETWORK)))
+        assertTrue(ObjectiveWorkController.keepsAppRunning(LocalModelDownload.Waiting(id, LocalModelWait.QUEUED)))
+        assertTrue(ObjectiveWorkController.keepsAppRunning(LocalModelDownload.Running(id, 1, 2)))
+        assertTrue(ObjectiveWorkController.keepsAppRunning(LocalModelDownload.Verifying(id)))
+        assertFalse(ObjectiveWorkController.keepsAppRunning(LocalModelDownload.Paused(id, 1, 2)))
     }
 
     @Test

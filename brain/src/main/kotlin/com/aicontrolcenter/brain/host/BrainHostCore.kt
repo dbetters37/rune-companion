@@ -150,6 +150,9 @@ internal class BrainHostCore(
     private val slotList = List(SLOTS) { Slot(it) }
     private val turn = Mutex()
     private val stopAlls = AtomicInteger(0)
+
+    /** Models the owner stopped ([stop]): no engine starts for them until a [probe] of one, or [allowAgain]. Guarded by [lock]. */
+    private val held = HashSet<LocalModelId>()
     private var uses = 0L
 
     /** The socket file cannot be used on this phone: every engine answers on loopback from now on. */
@@ -168,6 +171,7 @@ internal class BrainHostCore(
         turn.lock()
         try {
             if (stopAlls.get() != asked) throw BrainStartException(BrainStartFailure.STOPPED_BY_OWNER)
+            if (synchronized(lock) { spec.modelId in held }) throw BrainStartException(BrainStartFailure.STOPPED_BY_OWNER)
             val slot = ensureEngine(spec)
             return lend(slot, spec, holdsTurn = true)
         } catch (failure: Throwable) {
@@ -177,6 +181,8 @@ internal class BrainHostCore(
     }
 
     override suspend fun probe(spec: BrainSpec): BrainProbeResult {
+        // The owner's test is an explicit start: a model the owner stopped may run again.
+        synchronized(lock) { held.remove(spec.modelId) }
         val asked = stopAlls.get()
         turn.lock()
         try {
@@ -391,8 +397,12 @@ internal class BrainHostCore(
                     throw BrainStartException(BrainStartFailure.START_REFUSED, stopped)
                 }
                 val endpoint = endpointOf(channel, state)
+                // On loopback, a port another app took between the choice of the port and the engine's bind would answer
+                // the public health check too: the engine's own process must first say it holds the listener (the server
+                // binds before it loads, so "model loaded" in its own log means its bind worked).
+                val ownsListener = channel !is EngineChannel.Loopback || (state.loaded && !state.bindFailed)
                 if (endpoint != null) {
-                    when (withTimeoutOrNull(timings.healthMillis) { client.health(endpoint) } ?: EngineHealth.NO_REPLY) {
+                    when ((withTimeoutOrNull(timings.healthMillis) { client.health(endpoint) } ?: EngineHealth.NO_REPLY).let { if (it == EngineHealth.READY && !ownsListener) EngineHealth.LOADING else it }) {
                         EngineHealth.READY -> {
                             val ready = synchronized(lock) {
                                 if (slot.engine != engine || ended.isCompleted) {
@@ -551,8 +561,15 @@ internal class BrainHostCore(
     }
 
     override suspend fun stop(modelId: LocalModelId) {
-        val mine = synchronized(lock) { slotList.filter { it.spec?.modelId == modelId && it.stopped == null } }
+        val mine = synchronized(lock) {
+            held += modelId
+            slotList.filter { it.spec?.modelId == modelId && it.stopped == null }
+        }
         mine.forEach { stopEngine(it, BrainStopped(BrainStop.ASKED, now())) }
+    }
+
+    override suspend fun allowAgain(modelId: LocalModelId) {
+        synchronized(lock) { held.remove(modelId) }
     }
 
     override suspend fun stopAll() {
@@ -600,8 +617,9 @@ internal class BrainHostCore(
             wasLoading = slot.phase == BrainPhase.LOADING
             pid = slot.process?.pid
         }
-        val stopped = asked ?: ExitMeaning.stopFor(exitRecord(pid), wasLoading, now())
-        finish(slot, engine, stopped)
+        val record = if (asked == null) exitRecord(pid) else null
+        val stopped = asked ?: ExitMeaning.stopFor(record, wasLoading, now())
+        finish(slot, engine, stopped, crashed = asked == null && ExitMeaning.isCrash(record))
     }
 
     /** Android writes its record a moment after the process is gone. */
@@ -617,8 +635,8 @@ internal class BrainHostCore(
         }
     }
 
-    /** Records the end of engine [engine] of [slot], once. */
-    private fun finish(slot: Slot, engine: Int, stopped: BrainStopped) {
+    /** Records the end of engine [engine] of [slot], once. [crashed]: the end may count toward safe mode ([ExitMeaning.isCrash]). */
+    private fun finish(slot: Slot, engine: Int, stopped: BrainStopped, crashed: Boolean = true) {
         val process: EngineProcess?
         val modelId: LocalModelId?
         val wasAsked: Boolean
@@ -641,7 +659,7 @@ internal class BrainHostCore(
             publish()
             slot.ended.complete(stopped)
         }
-        if (!wasAsked && stopped.why == BrainStop.CRASHED_WHILE_LOADING && modelId != null) safeModes.endedWhileLoading(modelId)
+        if (!wasAsked && crashed && stopped.why == BrainStop.CRASHED_WHILE_LOADING && modelId != null) safeModes.endedWhileLoading(modelId)
         // Let go at once: a binding that is kept makes Android start the process again by itself.
         process?.release()
     }
