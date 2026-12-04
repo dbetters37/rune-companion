@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -229,7 +231,7 @@ class AndroidLocalModelStoreTest {
         first.startDownload(id)
         first.until { it is LocalModelDownload.Running && it.bytesDone >= 900_000 }
         // The phone ends the process: nothing of the store runs any more, nothing is tidied up.
-        scopes.first().cancel()
+        scopes.first().coroutineContext.job.cancelAndJoin()
         server.releaseStall()
         val second = store()
         assertEquals(emptyList(), second.installed())
@@ -245,7 +247,7 @@ class AndroidLocalModelStoreTest {
         first.startDownload(id)
         first.until { it is LocalModelDownload.Running && it.bytesDone >= 600_000 }
         first.pauseDownload(id)
-        scopes.first().cancel()
+        scopes.first().coroutineContext.job.cancelAndJoin()
         val second = store()
         second.installed()
         assertEquals(LocalModelDownload.Paused(id, 600_000, content.size.toLong()), second.downloads.value[id])
