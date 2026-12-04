@@ -48,6 +48,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     // The owner's screen-operator Stop survives restarts.
     implementation(libs.androidx.datastore.preferences)
+    // On this phone: the model downloads (brain/AndroidLocalModelStore), with Range requests and redirects.
+    implementation(libs.okhttp)
 
     testImplementation(project(":testkit"))
     // The registry is exercised against the real scanner to prove the two fit together.
