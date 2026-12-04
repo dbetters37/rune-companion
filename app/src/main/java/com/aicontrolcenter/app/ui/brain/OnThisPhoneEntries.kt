@@ -29,9 +29,9 @@ import com.aicontrolcenter.core.localbrain.LocalBrainTexts
  * screens (`ProvidersTab`, `SettingsScreen`'s slot), which call the two functions below: keep their signatures.
  */
 
-/** What both entries say about the screen behind them. Honest while nothing is built: the last sentence goes when it works. */
+/** What both entries say about the screen behind them. */
 const val ON_THIS_PHONE_ENTRY: String =
-    "Models that run on this phone itself: free to use, and nothing leaves the phone. Not available in this build yet."
+    "Models that run on this phone itself: free to use, and nothing leaves the phone. Much slower than online models."
 
 /** Models › Providers: one card that opens the screen ([onOpen]). */
 @Composable
