@@ -1,6 +1,7 @@
 package com.aicontrolcenter.brain.host
 
 import com.aicontrolcenter.brain.engine.EngineChannel
+import com.aicontrolcenter.brain.engine.EnginePhase
 import com.aicontrolcenter.core.localbrain.BrainEndpoint
 import com.aicontrolcenter.core.localbrain.BrainNotice
 import com.aicontrolcenter.core.localbrain.BrainPhase
@@ -414,6 +415,20 @@ class BrainHostCoreTest {
         engines.of(0).finishLoading()
         assertIs<BrainEndpoint.Loopback>(asking.await().endpoint)
         assertEquals(setOf(BrainNotice.LOOPBACK_CHANNEL), host.notices.value)
+    }
+
+    @Test
+    fun `the socket file's grace counts from when the engine's server runs, not from the start request`() = runTest {
+        val host = host()
+        // A slow phone: the process and its libraries take longer than the grace before the server runs.
+        engines.onStart = { it.phase = EnginePhase.STARTING }
+        val asking = async { host.acquire(phone.model("worker")) }
+        advanceTimeBy(30_000)
+        assertEquals(1, engines.processes.size, "an engine still starting is no reason to change channels")
+        engines.of(0).phase = EnginePhase.RUNNING
+        engines.of(0).finishLoading()
+        assertIs<BrainEndpoint.UnixSocket>(asking.await().endpoint)
+        assertEquals(emptySet(), host.notices.value)
     }
 
     @Test

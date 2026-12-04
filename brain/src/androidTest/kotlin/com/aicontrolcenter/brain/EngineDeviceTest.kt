@@ -172,8 +172,15 @@ class EngineDeviceTest {
                 // The next call is answered whole, and the engine's log shows the first one ended early.
                 val next = http.newCall(chatRequest(lease.endpoint, chatBody("The cat", 8, stream = false))).execute()
                 assertEquals(200, next.use { it.code })
-                val stops = Regex("""stop processing: n_tokens = (\d+)""").findAll(File(brainFolder, "logs/brain0.log").readText())
+                // The log is written from the engine's output as it comes, not in step with the reply: wait for the line.
+                fun stopsInLog() = Regex("""stop processing: n_tokens = (\d+)""").findAll(File(brainFolder, "logs/brain0.log").readText())
                     .map { it.groupValues[1].toInt() }.toList()
+                var stops = stopsInLog()
+                val until = System.nanoTime() + 10_000_000_000L
+                while (stops.size < 2 && System.nanoTime() < until) {
+                    Thread.sleep(100)
+                    stops = stopsInLog()
+                }
                 assertTrue(stops.size >= 2, "both calls ended: $stops")
                 assertTrue(stops[stops.size - 2] < 900, "the cancelled answer stopped early instead of writing 1,000 tokens: $stops")
             } finally {

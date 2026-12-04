@@ -362,6 +362,9 @@ internal class BrainHostCore(
     ): Started {
         val deadline = began + timings.loadMillis(fileBytes)
         var reached = false
+        // When the engine first said its server runs: the socket file's grace counts from there, not from the start
+        // request, since making the process and loading its libraries can take longer than the grace on a slow phone.
+        var runningSince: Long? = null
         var lastState: EngineState? = null
         while (true) {
             if (ended.isCompleted) {
@@ -375,6 +378,7 @@ internal class BrainHostCore(
             val state = process.state()
             if (state != null) {
                 lastState = state
+                if (state.phase == EnginePhase.RUNNING && runningSince == null) runningSince = now()
                 if (state.phase == EnginePhase.EXITED || state.phase == EnginePhase.FAILED) {
                     val unusable = channel is EngineChannel.SocketFile && state.bindFailed
                     val detail = listOfNotNull(
@@ -408,7 +412,7 @@ internal class BrainHostCore(
                             }
                         }
                         EngineHealth.LOADING, EngineHealth.NO_REPLY -> reached = true
-                        EngineHealth.UNREACHABLE -> if (channel is EngineChannel.SocketFile && !reached && now() - began > timings.socketGraceMillis) {
+                        EngineHealth.UNREACHABLE -> if (channel is EngineChannel.SocketFile && !reached && runningSince?.let { now() - it > timings.socketGraceMillis } == true) {
                             // The engine runs and says nothing is wrong, but its socket file cannot be reached from here.
                             val why = client.problem(endpoint)?.let { "the socket file could not be reached ($it)" } ?: "the socket file could not be reached"
                             endQuietly(slot, engine, process, BrainStopped(BrainStop.COULD_NOT_CONNECT, now(), why))
