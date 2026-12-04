@@ -19,6 +19,7 @@ import com.aicontrolcenter.core.settings.SettingsView
 import com.aicontrolcenter.core.taskId
 import com.aicontrolcenter.core.tasks.MessageRepository
 import com.aicontrolcenter.core.tasks.MessageType
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.ObjectiveOptions
 import com.aicontrolcenter.core.tasks.Orchestrator
 import com.aicontrolcenter.core.tasks.Participant
@@ -182,8 +183,8 @@ class DefaultOrchestrator(
             id = id, rootId = id, kind = TaskKind.OBJECTIVE, title = titleOf(objectiveText), instructions = objectiveText,
             assignee = directorId, requestedBy = TaskRequester.Owner, status = TaskStatus.RUNNING, statusDetail = "Waiting for the Director to plan.",
             options = options, createdAt = now, updatedAt = now, startedAt = now,
-            deadlineAt = now + current.objectiveTimeoutMinutes.coerceAtLeast(1) * OrchestrationContext.MINUTE_MS,
-        )
+            deadlineAt = now, // set below from the limits, which need the objective
+        ).let { it.copy(deadlineAt = ObjectiveLimits.deadlineAfter(now, ctx.limits(it, current).objectiveTimeoutMs)) }
         ctx.tasks.upsert(objective)
         journal.taskChanged(objective, OBJECTIVE_STARTED)
         journal.send(id, objective, Participant.Owner, Participant.Agent(directorId), MessageType.ASSIGNMENT, objectiveText)
@@ -251,7 +252,7 @@ class DefaultOrchestrator(
             // Time spent stopped does not count, and time already used stays used: the objective gets what it had left.
             val remaining = remainingWhenStopped(objective, limits.objectiveTimeoutMs)
             val detail = if (remaining > 0) "Resumed." else "Resumed with no time left: the final result is written from what exists."
-            val updated = objective.copy(status = TaskStatus.RUNNING, statusDetail = detail, deadlineAt = now + remaining, retryAt = null, updatedAt = now)
+            val updated = objective.copy(status = TaskStatus.RUNNING, statusDetail = detail, deadlineAt = ObjectiveLimits.deadlineAfter(now, remaining), retryAt = null, updatedAt = now)
             ctx.tasks.upsertAll(changes + updated)
             rt.waitsSoFar.clear()
             rt.failedWaits.clear()
@@ -372,7 +373,7 @@ class DefaultOrchestrator(
             val objectiveNow = if (objective.status.isFinished) {
                 objective.copy(
                     status = TaskStatus.RUNNING, attempt = objective.attempt + 1,
-                    error = null, finishedAt = null, deadlineAt = now + limits.objectiveTimeoutMs, statusDetail = "Reopened by the owner.", updatedAt = now,
+                    error = null, finishedAt = null, deadlineAt = ObjectiveLimits.deadlineAfter(now, limits.objectiveTimeoutMs), statusDetail = "Reopened by the owner.", updatedAt = now,
                 )
             } else objective.copy(attempt = objective.attempt + 1)
             ctx.tasks.upsertAll(changes + objectiveNow)
@@ -451,7 +452,7 @@ class DefaultOrchestrator(
                 val updated = if (objective.status.isFinished) objective else {
                     // The time left is what it had at its last stored write: the time the app was not running does not count.
                     val stoppedAt = if (objective.status in WORKING) tree.maxOf { it.updatedAt } else objective.updatedAt
-                    val remaining = objective.deadlineAt?.let { (it - stoppedAt).coerceIn(0, limits.objectiveTimeoutMs) } ?: limits.objectiveTimeoutMs
+                    val remaining = remainingAt(objective, stoppedAt, limits.objectiveTimeoutMs)
                     val planning = objective.status in WORKING && tree.none { it.kind == TaskKind.WORK || it.kind == TaskKind.SYNTHESIS }
                     // Planning that waited for the Director's provider used no attempt (INT-3).
                     val attempt = objective.attempt + if (planning && objective.retryAt == null) 1 else 0
@@ -478,7 +479,7 @@ class DefaultOrchestrator(
                             waitedFor != null && interrupted.isEmpty() -> "Interrupted while its work waited: $waitedFor. $then"
                             else -> "$stopped $then"
                         }
-                        objective.copy(status = TaskStatus.INTERRUPTED, attempt = attempt, deadlineAt = now + remaining, updatedAt = now, retryAt = null, statusDetail = detail)
+                        objective.copy(status = TaskStatus.INTERRUPTED, attempt = attempt, deadlineAt = ObjectiveLimits.deadlineAfter(now, remaining), updatedAt = now, retryAt = null, statusDetail = detail)
                     }
                 }
                 ctx.tasks.upsertAll(interrupted + stoppedWaits + updated)
@@ -571,8 +572,14 @@ class DefaultOrchestrator(
     }
 
     /** The time a stopped objective had left: its deadline less the moment it was stored as stopped, at most [limitMs]. */
-    private fun remainingWhenStopped(objective: TaskRecord, limitMs: Long): Long =
-        objective.deadlineAt?.let { (it - objective.updatedAt).coerceIn(0, limitMs) } ?: limitMs
+    private fun remainingWhenStopped(objective: TaskRecord, limitMs: Long): Long = remainingAt(objective, objective.updatedAt, limitMs)
+
+    /**
+     * The time [objective] had left at [stoppedAt], at most [limitMs]. With no limit ([ObjectiveLimits.NO_TIME_LIMIT_MS]: its team
+     * works on this phone) it has all the time there is, whatever deadline it had before.
+     */
+    private fun remainingAt(objective: TaskRecord, stoppedAt: Long, limitMs: Long): Long =
+        if (limitMs >= ObjectiveLimits.NO_TIME_LIMIT_MS) limitMs else objective.deadlineAt?.let { (it - stoppedAt).coerceIn(0, limitMs) } ?: limitMs
 
     /**
      * [task] after the app stopped while it ran ([cause]: why, when known): the run counts as an attempt; with none

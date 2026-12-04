@@ -20,6 +20,7 @@ import com.aicontrolcenter.core.operator.ScreenOperator
 import com.aicontrolcenter.core.registry.AgentStatsLog
 import com.aicontrolcenter.core.settings.FrameworkSettings
 import com.aicontrolcenter.core.settings.SettingsView
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.withPausableTimeout
 import com.aicontrolcenter.core.tools.CapabilityConstraint
 import com.aicontrolcenter.core.tools.ToolContext
@@ -32,6 +33,7 @@ import com.aicontrolcenter.framework.memory.AutoRecall
 import com.aicontrolcenter.framework.memory.MemoryReferences
 import com.aicontrolcenter.framework.operator.OwnerWaits
 import com.aicontrolcenter.framework.orchestration.DataBlock
+import com.aicontrolcenter.framework.tools.CutOffCalls
 import com.aicontrolcenter.framework.tools.ToolCallEnd
 import com.aicontrolcenter.framework.tools.ToolExecution
 import com.aicontrolcenter.framework.tools.ToolExecutor
@@ -100,6 +102,13 @@ import kotlinx.coroutines.withContext
  *    run's extra tools, and authorises nothing: every call goes to the tool executor as before.
  *  - Every model call names the run's agent, task, objective and chat ([CallContext]), so the
  *    gateway counts its tokens and cost against them (Phase 6, K8, K11).
+ *  - A model on this phone ([AgentRunRequest.onPhone]) works under the owner's on-phone task limit;
+ *    time its call spends waiting for the engine is not counted (the provider waits inside
+ *    `WaitClock.pausedWhile`). What would not fit its window is cut in the copy it reads
+ *    ([WindowFit]): oldest tool results first, each with a note; the stored transcript stays whole.
+ *  - A tool call the output limit cut short ([ToolCallRequest.wasCutOff]) is answered with what
+ *    happened and how to make it fit; it is never run and never shown as text. Two such calls in a
+ *    row end the run as cut off, with no text: what was written before the call is not an answer.
  *
  * A request can narrow a run, never widen it: [AgentRunRequest.limits] lowers the model call,
  * tool call and time limits for one run (a teammate's short answer, a task with little time
@@ -140,8 +149,10 @@ class AgentRunner(
         synchronized(runningPerAgent) { runningPerAgent[request.agent.id] = (runningPerAgent[request.agent.id] ?: 0) + 1 }
         run.activity = monitor.runStarted(request.agent.id, request.activityLabel ?: "Preparing", request.taskId)
         try {
+            // A model on this phone has no time limit of the framework's (the owner's decision: it is slow, not stuck); the counts
+            // of model and tool calls, the repeat guard and the owner's Stop end a run that goes nowhere. A caller's own limit holds.
             val timeoutMinutes = limits.taskTimeoutMinutes.coerceAtLeast(1)
-            val frameworkTimeoutMs = timeoutMinutes * 60_000L
+            val frameworkTimeoutMs = if (request.onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else timeoutMinutes * 60_000L
             val timeoutMs = request.limits.timeoutMs?.coerceIn(1, frameworkTimeoutMs) ?: frameworkTimeoutMs
             val ending = withPausableTimeout(timeoutMs, timeSource) { run.loop() }
                 ?: Ending(
@@ -259,6 +270,18 @@ class AgentRunner(
         /** The call whose tool is running right now, if any. */
         private var executing: ToolCallRequest? = null
 
+        /** Cuts what the model reads to its window, for a model on this phone that states one; null: nothing is cut. */
+        private val windowFit: WindowFit? = request.contextWindow?.takeIf { request.onPhone && it > 0 }?.let { window ->
+            WindowFit(window, minOf(request.answerCap ?: agent.generation.maxOutputTokens ?: DEFAULT_REPLY_ROOM, window / 4))
+        }
+
+        /** Model calls in a row whose tool call was cut short by the output limit ([ToolCallRequest.wasCutOff]). */
+        private var cutCallsInARow = 0
+
+        /** The last tool call with its result, and how many times in a row it came back the same (on-phone repeat guard). */
+        private var lastCallAndResult: String? = null
+        private var sameInARow = 0
+
         suspend fun loop(): Ending {
             while (true) {
                 val chargedModelCalls = budget?.chargedModelCalls ?: 0
@@ -284,7 +307,16 @@ class AgentRunner(
                 when {
                     response.finishReason == FinishReason.REFUSED ->
                         return Ending(RunEnd.REFUSED, "The model declined to answer this request.")
-                    calls.isNotEmpty() -> runTools(calls)?.let { return it }
+                    calls.isNotEmpty() -> {
+                        cutCallsInARow = if (calls.any { it.wasCutOff }) cutCallsInARow + 1 else 0
+                        // A call the output limit cut short is answered, never run and never shown as text; the model is told.
+                        runTools(calls)?.let { return it }
+                        if (cutCallsInARow >= CutOffCalls.MAX_IN_A_ROW) {
+                            // What it wrote before the call is an announcement, not an answer.
+                            lastText = ""
+                            return Ending(RunEnd.TRUNCATED, CutOffCalls.NOTICE)
+                        }
+                    }
                     response.finishReason == FinishReason.LENGTH ->
                         return Ending(RunEnd.TRUNCATED, "The reply was cut off because it reached the model's output limit.")
                     else -> return Ending(RunEnd.COMPLETED, null)
@@ -298,8 +330,10 @@ class AgentRunner(
             partial.setLength(0)
             report("Waiting for the model")
             listener.onModelCall(modelCalls)
+            val offeredNow = menu?.definitions ?: allDefinitions
+            val messages = transcript.map(::forModel).let { windowFit?.fit(it, offeredNow) ?: it }
             val chatRequest = ChatRequest(
-                messages = transcript.map(::forModel), tools = menu?.definitions ?: allDefinitions,
+                messages = messages, tools = offeredNow,
                 temperature = agent.generation.temperature, maxOutputTokens = agent.generation.maxOutputTokens,
                 jsonOutput = request.jsonOutput,
             )
@@ -434,6 +468,14 @@ class AgentRunner(
                 val stored = references.storedForm(execution)?.let { ChatMessage.toolResult(call.id, call.name, it, isError = false) } ?: result
                 append(result, null, null, stored)
                 listener.onToolFinished(execution)
+                // A model on this phone that has no time limit must not go round in circles until its call count runs out: the same
+                // call with the same arguments, answered the same way, several times in a row is a loop, and the run ends with it.
+                if (request.onPhone) {
+                    val key = call.name + '\u0000' + call.arguments.toString() + '\u0000' + execution.outcome.content
+                    sameInARow = if (key == lastCallAndResult) sameInARow + 1 else 1
+                    lastCallAndResult = key
+                    if (sameInARow >= Repeats.SAME_CALL_IN_A_ROW) return Ending(RunEnd.TOOL_CALL_LIMIT, Repeats.NOTICE)
+                }
             }
             return null
         }
@@ -562,5 +604,15 @@ class AgentRunner(
         /** The screen tools' ids start with this; a run that called one ends the indicator when it ends. */
         const val SCREEN_TOOL_PREFIX = "screen."
         const val LATIN_CHARS_PER_TOKEN = 4
+
+        /** Room kept for the reply when neither the model nor the agent states an output limit, as the chat keeps it. */
+        const val DEFAULT_REPLY_ROOM = 512
+    }
+
+    /** The repeat guard of a run on a model on this phone (no time limit holds there). */
+    internal object Repeats {
+        /** The same tool call, answered the same way, this many times in a row ends the run. */
+        const val SAME_CALL_IN_A_ROW = 3
+        const val NOTICE = "Stopped: it made the same tool call $SAME_CALL_IN_A_ROW times in a row and got the same answer each time, so it was not getting anywhere."
     }
 }

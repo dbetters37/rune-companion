@@ -42,6 +42,9 @@ internal data class WorkBrief(
     val canAskOwner: Boolean = false,
 )
 
+/** Another task of the plan, as a review or a decision names it: its title and who does it. */
+internal data class PlanMate(val title: String, val agentName: String?)
+
 internal data class ReviewBrief(
     val objective: TaskRecord,
     val work: TaskRecord,
@@ -50,6 +53,10 @@ internal data class ReviewBrief(
     val planSize: Int,
     val earlier: List<Pair<ReviewVerdict, String>>,
     val notes: List<BriefNote> = emptyList(),
+    /** What the task was given to work from: the results of the tasks it depends on. A result can only be checked against them when they are here. */
+    val inputs: List<SourceResult> = emptyList(),
+    /** The plan's other tasks: what they are for is not this task's job, which the brief says. */
+    val otherTasks: List<PlanMate> = emptyList(),
 )
 
 internal data class ArbitrationBrief(
@@ -59,6 +66,8 @@ internal data class ArbitrationBrief(
     val reviews: List<Pair<ReviewVerdict, String>>,
     val why: String,
     val notes: List<BriefNote> = emptyList(),
+    /** The tasks that build on this result, for the on-phone form of the brief. */
+    val usedBy: List<PlanMate> = emptyList(),
 )
 
 internal data class SynthesisBrief(
@@ -130,6 +139,52 @@ internal class BriefWriter {
             }
         }
 
+    /**
+     * The planning brief for a Director whose model runs on this phone: the same answer shape in fewer, plainer words,
+     * and three rules a small model needs said outright. Left alone it plans nine to thirteen tasks where three do,
+     * splits "write it and save it" into a task that thinks, one that writes and one that saves, and marks most of
+     * them for review; every task is then several slow model calls. So: as few tasks as possible with [maxPlanTasks]
+     * as the hard cap, ONE task when one agent can do it all (with an example), and a review only where a mistake would
+     * matter. The "skills" field is left out of the shape (the reader does not need it; the assignee is chosen by name
+     * or by fit), which shortens every task of the answer.
+     */
+    fun planOnPhone(
+        objective: TaskRecord,
+        roster: List<RosterEntry>,
+        directorName: String,
+        maxPlanTasks: Int,
+        reviewResults: Boolean,
+        budget: Int = UNLIMITED,
+        notes: List<BriefNote> = emptyList(),
+    ): String =
+        TextBudget.fit(budget, listOf(quoted(objective))) { texts ->
+            buildString {
+                line(OrchestrationProtocol.PLAN)
+                line("You are $directorName, the Director. Split the owner's objective into tasks for the team. You only plan: the app gives each task to an agent and runs it.")
+                objectiveSection(texts[0])
+                notesSection(notes)
+                line()
+                line(H_TEAM)
+                // Only who can work now: a small model also gives tasks to an agent marked "cannot run".
+                val team = roster.filter { it.canRun }
+                if (team.isEmpty()) line("- Nobody else on the team can work right now.")
+                for (agent in team) line("- ${agent.name} (${agent.role}): ${agent.description.ifBlank { "no description" }}")
+                line()
+                line("## Rules")
+                line("- Plan as FEW tasks as possible, at most $maxPlanTasks. A task is real work by one agent: it writes, looks something up or does something on the phone.")
+                line("- $ONE_TASK_RULE")
+                line("- Do not plan a task that only thinks, defines, prepares, checks or hands over. Put that into the task that does the work.")
+                line("- \"instructions\" must be complete: the agent sees only its own task and the results of the tasks in its \"depends_on\".")
+                line("- \"assignee\" is one name from the team list, never yours. \"depends_on\" lists the keys of the tasks whose result a task needs.")
+                if (reviewResults) line("- \"needs_review\": true only where a mistake would matter to the owner; otherwise false. A review is extra work.")
+                else line("- The owner switched reviews off: set \"needs_review\" to false.")
+                line()
+                line(H_ANSWER)
+                line("Answer with ONE JSON object and nothing else, in exactly this shape:")
+                line("""{"interpretation": "what the owner wants, in one sentence", "tasks": [{"key": "t1", "title": "…", "instructions": "…", "completion_criteria": ["…"], "assignee": "agent name", "depends_on": [], "needs_review": false}], "final_instructions": "how to present the result to the owner"}""")
+            }
+        }
+
     /** [problems] are the framework's sentences (with the plan's normalised keys); they are listed as they are, within [StoredText.MAX_REASON_CHARS]. */
     fun planCorrection(problems: List<String>, maxTasks: Int): String = buildString {
         line(OrchestrationProtocol.PLAN)
@@ -145,7 +200,10 @@ internal class BriefWriter {
         val pieces = buildList {
             add(quoted(brief.objective))
             add(TextBudget.Piece(assignment(task)))
-            brief.dependencies.forEach { add(TextBudget.Piece(it.task.result.orEmpty())) }
+            brief.dependencies.forEach {
+                add(TextBudget.Piece(it.task.result.orEmpty()))
+                it.unaddressed?.let { verdict -> add(TextBudget.Piece("$CHECKERS_NOTE\n" + reviewText(verdict))) }
+            }
             revision?.let { add(TextBudget.Piece(it.previousResult.orEmpty())) }
             feedback?.let { add(TextBudget.Piece(reviewText(it.verdict))) }
             brief.previousFailure?.let { add(TextBudget.Piece(it.trim())) }
@@ -168,6 +226,8 @@ internal class BriefWriter {
                     line("These results of earlier tasks are yours to build on:")
                     for (source in brief.dependencies) {
                         line(DataBlock.frame(next.next(), "Result of \"${source.task.title}\" by ${source.authorName}"))
+                        // A result that went on with its reviewer's open points: they go with it, so they are not taken as settled.
+                        if (source.unaddressed != null) line(DataBlock.frame(next.next(), "$CHECKERS_NOTE_LABEL \"${source.task.title}\""))
                     }
                 }
                 feedback?.let {
@@ -204,9 +264,15 @@ internal class BriefWriter {
         }
     }
 
+    /**
+     * The review of one task's result. Two things in it hold for every model: the brief shows what the task was given to
+     * work from ([ReviewBrief.inputs]), because a result cannot be checked against material the reviewer never sees; and
+     * it names the plan's other tasks and says they are not this task's job ([ReviewBrief.otherTasks]), because a
+     * reviewer that sees the whole objective otherwise sends a task back for what another task is there to do.
+     */
     fun review(brief: ReviewBrief, budget: Int = UNLIMITED): String {
         val pieces = listOf(quoted(brief.objective), TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
-            brief.earlier.map { TextBudget.Piece(reviewText(it.first)) }
+            brief.earlier.map { TextBudget.Piece(reviewText(it.first)) } + brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) }
         return TextBudget.fit(budget, pieces) { texts ->
             val next = texts.iterator()
             buildString {
@@ -222,11 +288,63 @@ internal class BriefWriter {
                 line(DataBlock.frame(next.next(), "Assignment given to ${brief.authorName}: ${brief.work.title}"))
                 line(DataBlock.frame(next.next(), "Result by ${brief.authorName}"))
                 for ((_, reviewer) in brief.earlier) line(DataBlock.frame(next.next(), "Earlier review by $reviewer"))
+                if (brief.inputs.isNotEmpty()) {
+                    line()
+                    line(H_GIVEN)
+                    line("${brief.authorName} was given these results of earlier tasks to work from. Check the result against them where the assignment refers to them:")
+                    for (input in brief.inputs) line(DataBlock.frame(next.next(), "$GIVEN_LABEL \"${input.task.title}\" by ${input.authorName}"))
+                }
+                otherTasksSection(brief.otherTasks)
                 line()
                 line(H_ANSWER)
                 line("Answer with ONE JSON object and nothing else:")
                 line("""{"decision": "approved" | "revise" | "rejected", "summary": "one or two sentences", "issues": ["what must change, most important first"]}""")
                 line("\"approved\": every criterion is met. \"revise\": fixable problems; list them. \"rejected\": the result does not answer the task at all; say why.")
+            }
+        }
+    }
+
+    /**
+     * The review brief for a reviewer whose model runs on this phone: the same material and the same answer, in as few
+     * and as plain words as carry it. It leaves the owner's whole objective out (the assignment is what the result is
+     * judged against, and a small model that reads the objective judges the task against all of it), keeps only the
+     * latest earlier review, and says the rule in the first line.
+     */
+    fun reviewOnPhone(brief: ReviewBrief, budget: Int = UNLIMITED): String {
+        val earlier = brief.earlier.lastOrNull()
+        val pieces = listOf(TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
+            brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) } + listOfNotNull(earlier?.let { TextBudget.Piece(reviewText(it.first)) })
+        return TextBudget.fit(budget, pieces) { texts ->
+            val next = texts.iterator()
+            buildString {
+                line(OrchestrationProtocol.REVIEW)
+                line("Check ONE task's result. Judge only this: does the result do what this task's assignment asks?")
+                line(DataBlock.EXPLANATION_SHORT)
+                notesSection(brief.notes)
+                line()
+                line(H_REVIEWED)
+                line("$FACT_ROUND${brief.work.revisionRound + 1}")
+                line("$FACT_POSITION${brief.position} of ${brief.planSize}")
+                line(DataBlock.frame(next.next(), "Assignment given to ${brief.authorName}: ${brief.work.title}"))
+                line(DataBlock.frame(next.next(), "Result by ${brief.authorName}"))
+                if (brief.inputs.isNotEmpty()) {
+                    line()
+                    line(H_GIVEN)
+                    line("${brief.authorName} worked from these. Check the result against them where the assignment refers to them:")
+                    for (input in brief.inputs) line(DataBlock.frame(next.next(), "$GIVEN_LABEL \"${input.task.title}\" by ${input.authorName}"))
+                }
+                earlier?.let { (_, reviewer) ->
+                    line()
+                    line("## The review before this one")
+                    line("Check whether the result now does what it asked. Do not repeat a point the result has dealt with.")
+                    line(DataBlock.frame(next.next(), "Earlier review by $reviewer"))
+                }
+                otherTasksSection(brief.otherTasks)
+                line()
+                line(H_ANSWER)
+                line("Answer with ONE JSON object and nothing else:")
+                line("""{"decision": "approved" | "revise" | "rejected", "summary": "one sentence", "issues": ["what must change"]}""")
+                line("\"approved\": the result does what the assignment asks. \"revise\": something the assignment asks for is missing or wrong; name it in \"issues\". \"rejected\": the result is about something else.")
             }
         }
     }
@@ -256,10 +374,46 @@ internal class BriefWriter {
         }
     }
 
+    /**
+     * The Director's decision for a Director whose model runs on this phone: short, and with the on-phone rule for it.
+     * The result is failed only when the tasks that build on it ([ArbitrationBrief.usedBy]) cannot use it; otherwise it
+     * goes on, and the reviewer's open points go with it as a note. A small model asked "is this good enough?" with
+     * the reviewer's complaints in front of it says no; asked "can the next task use this?" it looks at the result.
+     */
+    fun arbitrationOnPhone(brief: ArbitrationBrief, budget: Int = UNLIMITED): String {
+        val latest = brief.reviews.lastOrNull()
+        val pieces = listOf(TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
+            listOfNotNull(latest?.let { TextBudget.Piece(reviewText(it.first)) })
+        return TextBudget.fit(budget, pieces) { texts ->
+            val next = texts.iterator()
+            buildString {
+                line(OrchestrationProtocol.ARBITRATE)
+                line("As the Director, decide whether one task's result can be used. The reviewer and the author did not agree: ${brief.why}")
+                line(DataBlock.EXPLANATION_SHORT)
+                notesSection(brief.notes)
+                line()
+                line(H_REVIEWED)
+                line(DataBlock.frame(next.next(), "Assignment given to ${brief.authorName}: ${brief.work.title}"))
+                line(DataBlock.frame(next.next(), "Latest result by ${brief.authorName}"))
+                latest?.let { (_, reviewer) -> line(DataBlock.frame(next.next(), "Review by $reviewer")) }
+                line()
+                line(H_USED_BY)
+                if (brief.usedBy.isEmpty()) line("No other task: it goes into the final result for the owner.")
+                for (mate in brief.usedBy) line("- ${mateLine(mate)}")
+                line()
+                line(H_ANSWER)
+                line("Answer with ONE JSON object and nothing else:")
+                line("""{"decision": "accept" | "fail", "reason": "one sentence"}""")
+                line("\"accept\": what uses this result can work with it, even if it is not perfect. The reviewer's points go along with it as a note.")
+                line("\"fail\": only when the result is unusable there: it is empty, about something else, or wrong at its core.")
+            }
+        }
+    }
+
     fun synthesis(brief: SynthesisBrief, budget: Int = UNLIMITED): String {
         val notCompleted = brief.notCompleted.joinToString("\n") { (title, why) -> "$title — $why" }
         val pieces = listOf(quoted(brief.objective), TextBudget.Piece(brief.synthesis.instructions)) +
-            brief.completed.flatMap { listOfNotNull(TextBudget.Piece(it.task.result.orEmpty()), it.unaddressed?.let { v -> TextBudget.Piece(unaddressedText(v)) }) } +
+            brief.completed.flatMap { listOfNotNull(TextBudget.Piece(it.task.result.orEmpty()), it.unaddressed?.let { v -> TextBudget.Piece(unaddressedText(it.task, v)) }) } +
             listOfNotNull(notCompleted.takeIf { brief.notCompleted.isNotEmpty() }?.let { TextBudget.Piece(it) })
         return TextBudget.fit(budget, pieces) { texts ->
             val next = texts.iterator()
@@ -313,6 +467,26 @@ internal class BriefWriter {
         line(OwnerNoteFrame.section(notes))
     }
 
+    /** Names the plan's other tasks and says they are not the reviewed task's job; nothing when the plan has no other task. */
+    private fun StringBuilder.otherTasksSection(others: List<PlanMate>) {
+        if (others.isEmpty()) return
+        line()
+        line(H_OTHER_TASKS)
+        line(OTHER_TASKS_RULE)
+        for (mate in others) line("- ${mateLine(mate)}")
+    }
+
+    /**
+     * A plan task in one line. Its title is the Director's words and the name an agent's: both are written as a data
+     * block's label is ([DataBlock.cleanLabel]: one line, no tag, no quote), inside quotes after a dash, so they cannot
+     * open a section or pass for part of the brief.
+     */
+    private fun mateLine(mate: PlanMate): String {
+        val title = DataBlock.cleanLabel(mate.title.take(PlanParser.MAX_TITLE))
+        val who = mate.agentName?.let { DataBlock.cleanLabel(it.take(60)) }
+        return if (who.isNullOrEmpty()) "\"$title\"" else "\"$title\" ($who)"
+    }
+
     private fun StringBuilder.objectiveSection(text: String) {
         line()
         line(H_OBJECTIVE)
@@ -328,8 +502,9 @@ internal class BriefWriter {
         task.completionCriteria.forEach { line("- $it") }
     }.trimEnd()
 
-    private fun unaddressedText(verdict: ReviewVerdict): String =
-        "$UNADDRESSED_NOTE\n" + reviewText(verdict)
+    /** The review that goes with a result used without its changes: a limit stopped the revision, or (on a phone) the Director let it through with a note. */
+    private fun unaddressedText(task: TaskRecord, verdict: ReviewVerdict): String =
+        (if (ReviewSteps.noteOn(task) != null) CHECKERS_NOTE else UNADDRESSED_NOTE) + "\n" + reviewText(verdict)
 
     private fun reviewText(verdict: ReviewVerdict): String = buildString {
         line("Decision: ${verdict.decision.name.lowercase()}")
@@ -355,6 +530,30 @@ internal class BriefWriter {
         const val H_PREVIOUS_FAILURE = "## Previous attempt"
         const val H_DELIVER = "## What to deliver"
         const val H_REVIEWED = "## The task under review"
+
+        /** Heads the results a reviewed task was given to work from. */
+        const val H_GIVEN = "## What the task was given"
+        const val GIVEN_LABEL = "Given to the author: result of"
+
+        /** Heads the plan's other tasks in a review. */
+        const val H_OTHER_TASKS = "## The plan's other tasks"
+
+        /** The rule a review states about them, for every model. */
+        const val OTHER_TASKS_RULE = "Judge this task by its OWN assignment only. The plan has these other tasks; what they are there to do is not " +
+            "this task's job, even when the objective asks for it. Do not ask this task for it:"
+
+        /** The on-phone planning rule for a simple objective, with its example. */
+        const val ONE_TASK_RULE = "ONE task is the right plan when one agent can do the whole objective with its tools. Example: for \"Write a short " +
+            "shopping list and save it as shopping.md\", plan one task for the agent that works with files: \"Write the shopping list and save it as shopping.md\"."
+
+        /** Labels the reviewer's open points that go along with a result the Director let through. */
+        const val CHECKERS_NOTE_LABEL = "The checker's note on the result of"
+
+        /** Opens that note's text. */
+        const val CHECKERS_NOTE = "This result is used as it is. Its reviewer still had these points; they are not settled:"
+
+        /** Heads the tasks that build on a result, in the on-phone form of the Director's decision. */
+        const val H_USED_BY = "## What uses this result"
         const val H_COMPLETED = "## Completed results"
         const val H_NOT_COMPLETED = "## Not completed"
         const val FACT_ROUND = "Review round: "

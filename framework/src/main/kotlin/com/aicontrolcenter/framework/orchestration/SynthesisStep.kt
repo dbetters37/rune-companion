@@ -2,6 +2,7 @@ package com.aicontrolcenter.framework.orchestration
 
 import com.aicontrolcenter.core.TaskId
 import com.aicontrolcenter.core.activity.Severity
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.TaskKind
 import com.aicontrolcenter.core.tasks.TaskRecord
 import com.aicontrolcenter.core.tasks.TaskStatus
@@ -23,7 +24,8 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
     suspend fun run(rt: ObjectiveRuntime, synthesisId: TaskId) {
         val synthesis = ctx.tasks.get(synthesisId) ?: return
         val objective = ctx.tasks.get(synthesis.rootId) ?: return
-        val limits = ctx.limits(objective, ctx.settings.get())
+        val settings = ctx.settings.get()
+        val limits = ctx.limits(objective, settings)
         val directorId = synthesis.assignee ?: objective.assignee ?: return fail(rt, synthesis, "No Director was set for this objective.", limits.maxTaskAttempts, retry = false)
         val ready = when (val readiness = ctx.prepareChecked(directorId)) {
             is Readiness.Ready -> readiness
@@ -39,10 +41,13 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
         if (hasTime(objective) && ctx.waitIfHeld(rt, synthesis, ready.provider, ready.providerName, setOf(TaskStatus.QUEUED))) return
         val conversationId = synthesis.conversationId ?: ctx.transcripts.open(directorId, "Final result · ${objective.title}")
         val now = ctx.clock.now()
+        // A Director on a model on this phone writes the document from the brief alone: no tools, no time limit.
+        val tools = StepRunner.offersTools(ready)
+        val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)
         val started = ctx.change(rt, synthesisId, setOf(TaskStatus.QUEUED)) {
             it.copy(
                 status = TaskStatus.RUNNING, conversationId = conversationId, startedAt = it.startedAt ?: now, finishedAt = null,
-                deadlineAt = now + limits.taskTimeoutMs, retryAt = null, statusDetail = "${ready.agent.name} is writing the final result, ${ready.destination}.",
+                deadlineAt = ObjectiveLimits.deadlineAfter(now, timeoutMs), retryAt = null, statusDetail = "${ready.agent.name} is writing the final result, ${ready.destination}.",
             )
         } ?: return
         ctx.journal.taskChanged(started, "Synthesis started")
@@ -50,19 +55,19 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
         val names = ctx.agents.getAll().associate { it.id to it.name }
         val completed = planned.filter { it.status == TaskStatus.COMPLETED }.map {
             // A limit made the objective use it without the changes its latest review asked for: the brief shows that review with it.
-            val unaddressed = it.reviews.lastOrNull()?.takeIf { _ -> it.statusDetail.orEmpty().startsWith(ObjectiveDriver.UNREVISED) }
+            val unaddressed = it.reviews.lastOrNull()?.takeIf { _ -> it.statusDetail.orEmpty().startsWith(ObjectiveDriver.UNREVISED) } ?: ReviewSteps.noteOn(it)
             SourceResult(it, it.assignee?.let(names::get) ?: "a former team member", unaddressed)
         }
         val missing = planned.filter { it.status != TaskStatus.COMPLETED }.map { it.title to FinalDocument.whyNot(it) }
         // Every note the owner wrote: the Director writes the final result for all of them.
         val notes = ctx.ownerNotes(objective.id).map { it.id.value to it.body }
-        val brief = ctx.briefs.synthesis(SynthesisBrief(objective, started, completed, missing, notes), ctx.steps.briefBudget(ready))
+        val brief = ctx.briefs.synthesis(SynthesisBrief(objective, started, completed, missing, notes), ctx.steps.briefBudget(ready, tools = tools))
         ctx.runtimes.started(directorId, started.id)
         val result = try {
             ctx.steps.run(
-                ready, started, conversationId, brief, limits = RunLimits(timeoutMs = limits.taskTimeoutMs),
+                ready, started, conversationId, brief, limits = RunLimits(timeoutMs = timeoutMs),
                 label = "Task: Final result · ${objective.title}", purpose = "the team's results for the final document",
-                screens = objective.options?.screenActionsAllowed ?: true,
+                screens = objective.options?.screenActionsAllowed ?: true, tools = tools,
             )
         } finally {
             ctx.runtimes.ended(directorId, started.id)

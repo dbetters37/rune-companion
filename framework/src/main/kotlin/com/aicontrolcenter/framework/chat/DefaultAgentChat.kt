@@ -19,6 +19,7 @@ import com.aicontrolcenter.core.chat.LiveTurn
 import com.aicontrolcenter.core.chat.TurnPhase
 import com.aicontrolcenter.core.chat.TurnResult
 import com.aicontrolcenter.core.conversationId
+import com.aicontrolcenter.core.localbrain.OnPhoneModels
 import com.aicontrolcenter.core.llm.ChatMessage
 import com.aicontrolcenter.core.llm.ChatRole
 import com.aicontrolcenter.core.llm.LlmException
@@ -308,8 +309,14 @@ class DefaultAgentChat(
         live.update { turns -> turns.change(id) { it.copy(modelName = model.displayName, locality = locality) } }
 
         val history = if (text != null) ConversationHistory.toMessages(conversations.getEntries(id)) else ConversationHistory.forSendAgain(conversations.getEntries(id))
-        val request = AgentRunRequest(agent, modelId, history, conversationId = id)
-        tooLongFor(model, agent, request)?.let { return failed(id, agent.id, it, retryable = false, log = true) }
+        // A model on this phone: the on-phone time limit holds, and the runner cuts what does not fit its window (oldest tool
+        // results first) instead of this turn being refused; what still does not fit, the engine refuses in plain words.
+        val onPhone = OnPhoneModels.isOnPhone(providersById[model.providerId])
+        val request = AgentRunRequest(
+            agent, modelId, history, conversationId = id, onPhone = onPhone,
+            contextWindow = model.capabilities.contextWindow?.takeIf { it > 0 }, answerCap = model.capabilities.maxOutputTokens?.takeIf { it > 0 },
+        )
+        if (!onPhone) tooLongFor(model, agent, request)?.let { return failed(id, agent.id, it, retryable = false, log = true) }
 
         val run = coroutineScope {
             val recorder = Recorder(id, timers = this)

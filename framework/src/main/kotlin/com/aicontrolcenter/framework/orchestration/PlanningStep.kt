@@ -108,9 +108,17 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         }
         val reviewOn = objective.options?.reviewResults ?: true
         val notes = ctx.ownerNotes(planning.id).map { it.id.value to it.body }
-        var prompt = ctx.briefs.plan(planning, roster, ready.agent.name, limits.maxTasks, reviewOn, ctx.steps.briefBudget(ready), notes)
+        // A Director on a model on this phone plans from the short brief, without tools, under the owner's cap for such plans.
+        val onPhone = ready.onPhone
+        val tools = StepRunner.offersTools(ready)
+        val planCap = if (onPhone) minOf(settings.onPhoneLimits.maxPlanTasks, limits.maxTasks).coerceAtLeast(1) else limits.maxTasks
+        val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)
+        val budget = ctx.steps.briefBudget(ready, tools = tools)
+        var prompt = if (onPhone) ctx.briefs.planOnPhone(planning, roster, ready.agent.name, planCap, reviewOn, budget, notes)
+        else ctx.briefs.plan(planning, roster, ready.agent.name, limits.maxTasks, reviewOn, budget, notes)
         var history = emptyList<ChatMessage>()
         var problems = emptyList<String>()
+        var answered = false
         for (round in 0 until PLANNING_ROUNDS) {
             // Planning is part of the objective's time: it never runs past the objective's deadline as its running
             // limit has it now (a wait for the owner during the last round moved it later; the run's own limit pauses meanwhile).
@@ -119,9 +127,9 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
             ctx.runtimes.started(directorId, planning.id)
             val result = try {
                 ctx.steps.run(
-                    ready, planning, conversationId, prompt, history, json = true, limits = RunLimits(timeoutMs = minOf(limits.taskTimeoutMs, left)),
+                    ready, planning, conversationId, prompt, history, json = true, limits = RunLimits(timeoutMs = minOf(timeoutMs, left)),
                     label = "Task: Planning · ${planning.title}", purpose = "the owner's objective and the team roster",
-                    screens = planning.options?.screenActionsAllowed ?: true,
+                    screens = planning.options?.screenActionsAllowed ?: true, tools = tools,
                 )
             } finally {
                 ctx.runtimes.ended(directorId, planning.id)
@@ -138,8 +146,9 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
                     ctx.providerAnswered(rt, rt.rootId, ready.provider)
                 }
             }
+            if (result.ok) answered = true
             problems = if (result.ok) {
-                when (val reading = PlanParser.read(result.text, limits.maxTasks, reviewOn)) {
+                when (val reading = PlanParser.read(result.text, limits.maxTasks, reviewOn, maxPlanned = planCap)) {
                     is PlanReading.Valid -> return Planned.Done(store(rt, planning, directorId, reading.plan, reviewOn, limits.maxTasks))
                     is PlanReading.Invalid -> reading.problems
                 }
@@ -149,11 +158,35 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
             if (round + 1 < PLANNING_ROUNDS) {
                 ctx.journal.warn(planning.rootId, planning, "Plan sent back to the Director", StoredText.capChars(problems.joinToString(" "), StoredText.MAX_REASON_CHARS), directorId)
                 history = history + ChatMessage.user(prompt) + result.produced
-                prompt = ctx.briefs.planCorrection(problems, limits.maxTasks)
+                prompt = ctx.briefs.planCorrection(problems, planCap)
             }
+        }
+        // A model on this phone that answered but could not write a usable plan twice still gets the work done: as one task.
+        // (A Director whose model call failed is another matter: the work would fail the same way.)
+        if (onPhone && answered) {
+            val why = StoredText.capChars(problems.joinToString(" "), StoredText.MAX_REASON_CHARS)
+            ctx.journal.warn(planning.rootId, planning, ONE_TASK_PLAN, "The Director could not produce a usable plan ($why), so the objective is done as one task.", directorId)
+            return Planned.Done(store(rt, planning, directorId, oneTaskPlan(planning, reviewOn), reviewOn, limits.maxTasks))
         }
         return Planned.Done(failObjective(rt, StoredText.capChars("The Director could not produce a usable plan. ${problems.joinToString(" ")}", StoredText.MAX_REASON_CHARS)))
     }
+
+    /**
+     * The plan used when a Director on a model on this phone could not write one: the whole objective as a single
+     * task, given to whoever fits it best, reviewed when the owner wants reviews. The text is the owner's own, under
+     * a sentence of the app's; nothing of the Director's unusable answer goes into it.
+     */
+    private fun oneTaskPlan(objective: TaskRecord, reviewOn: Boolean): ObjectivePlan = ObjectivePlan(
+        interpretation = "",
+        tasks = listOf(
+            PlannedTask(
+                key = "t1", title = objective.title.take(PlanParser.MAX_TITLE),
+                instructions = ("Do everything the owner's objective asks, yourself, with your tools. The objective:\n" + objective.instructions.trim()).take(PlanParser.MAX_INSTRUCTIONS),
+                completionCriteria = listOf("Everything the objective asks for is done"), skills = emptyList(), assignee = null, dependsOn = emptyList(), needsReview = reviewOn,
+            ),
+        ),
+        finalInstructions = PlanParser.DEFAULT_FINAL_INSTRUCTIONS,
+    )
 
     private suspend fun store(rt: ObjectiveRuntime, objective: TaskRecord, directorId: AgentId, plan: ObjectivePlan, reviewOn: Boolean, maxTasks: Int): Boolean {
         val snapshot = ctx.directory.snapshot()
@@ -231,6 +264,9 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
 
     companion object {
         const val PLANNING_ROUNDS = 2
+
+        /** The log entry of an objective done as one task because its on-phone Director wrote no usable plan. */
+        const val ONE_TASK_PLAN = "Done as one task"
         const val SYNTHESIS_TITLE = "Final result"
         val SYNTHESIS_CRITERIA = listOf("Answers the objective directly", "States plainly what could not be completed and why")
     }

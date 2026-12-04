@@ -13,6 +13,8 @@ import com.aicontrolcenter.core.agents.GenerationSettings
 import com.aicontrolcenter.core.operator.OperatorCapabilities
 import com.aicontrolcenter.core.operator.ProtectedPackages
 import com.aicontrolcenter.core.tools.Capabilities
+import com.aicontrolcenter.core.localbrain.InstalledLocalModel
+import com.aicontrolcenter.core.localbrain.OnPhoneModels
 import com.aicontrolcenter.core.llm.LlmClient
 import com.aicontrolcenter.core.llm.ProviderAdapter
 import com.aicontrolcenter.core.registry.Locality
@@ -126,7 +128,7 @@ class TestWorld(
     val adaptersByUrl = ConcurrentHashMap<String, ProviderAdapter>()
     var fallbackAdapter: () -> ProviderAdapter = { FakeProviderAdapter() }
     val factories: Map<ProviderKind, FakeProviderAdapterFactory> =
-        listOf(ProviderKind.OPENAI_COMPATIBLE, ProviderKind.ANTHROPIC, ProviderKind.GEMINI, ProviderKind.OLLAMA).associateWith { kind ->
+        listOf(ProviderKind.OPENAI_COMPATIBLE, ProviderKind.ANTHROPIC, ProviderKind.GEMINI, ProviderKind.OLLAMA, ProviderKind.ON_DEVICE).associateWith { kind ->
             FakeProviderAdapterFactory(kind) { connection -> adaptersByUrl[connection.provider.baseUrl.orEmpty()] ?: fallbackAdapter() }
         }
 
@@ -217,6 +219,18 @@ class TestWorld(
     /** A provider on this phone serving one model through [client]. */
     suspend fun serve(client: LlmClient, capabilities: ModelCapabilities = ModelCapabilities(toolCalling = true)): ModelDescriptor =
         model(provider(FakeProviderAdapter(client = client)), capabilities = capabilities)
+
+    /**
+     * The provider of the models on this phone, as the app registers it, serving the installed file [installed] through
+     * [client] (a scripted stand-in for the engine). Its capabilities are the stated ones: tools, JSON, the window the
+     * app is told and the answer cap. Every on-phone model of a test shares the one adapter, as in the app.
+     */
+    suspend fun serveOnPhone(client: LlmClient, installed: InstalledLocalModel): ModelDescriptor {
+        val at = clock.now()
+        if (providers.get(OnPhoneModels.PROVIDER_ID) == null) providers.upsert(OnPhoneModels.provider(at))
+        adaptersByUrl[""] = FakeProviderAdapter(client = client)
+        return OnPhoneModels.descriptor(installed, at).also { models.upsert(it) }
+    }
 
     suspend fun agent(
         model: ModelDescriptor?,

@@ -36,6 +36,21 @@ import kotlinx.serialization.json.putJsonObject
  * `extra_content`, `prompt_cache_hit_tokens`, the model-list metadata) are all read leniently:
  * if one is renamed, that piece of information is lost, not the call.
  */
+/**
+ * What one kind of server takes beyond the protocol's own fields. Only the engine of the on-phone
+ * models (a llama.cpp server inside the app) is sent any of it; every other server gets none.
+ */
+internal data class EngineSettings(
+    /**
+     * The most tokens the model may spend thinking before it answers, sent as `reasoning_budget_tokens`: the engine
+     * ends the thought there and the answer follows. 0 means no thinking. Null sends nothing (the engine's default).
+     * `reasoning_effort` does not limit these models (measured), which is why this exists.
+     */
+    val thinkingBudgetTokens: Int? = null,
+    /** Keep a tool call that the output limit cut short, marked as cut off, instead of dropping it (see [OpenAiReplyAssembler]). */
+    val keepCutToolCalls: Boolean = true,
+)
+
 internal object OpenAiRequests {
     const val MAX_TOKENS = "max_tokens"
     const val MAX_COMPLETION_TOKENS = "max_completion_tokens"
@@ -43,6 +58,9 @@ internal object OpenAiRequests {
     const val REASONING_EFFORT = "reasoning_effort"
     const val RESPONSE_FORMAT = "response_format"
     const val STREAM_OPTIONS = "stream_options"
+
+    /** The on-phone engine's own setting: how many tokens a model may spend thinking before it answers ([EngineSettings]). */
+    const val THINKING_BUDGET = "reasoning_budget_tokens"
 
     /** Fields returned to the provider with an assistant turn; see [OpenAiEcho]. */
     const val REASONING_CONTENT = "reasoning_content"
@@ -62,8 +80,9 @@ internal object OpenAiRequests {
      * @param omitted optional settings to leave out. Omitting [MAX_TOKENS] sends the limit as
      *   [MAX_COMPLETION_TOKENS] instead; omitting both sends no limit.
      * @param origin the host being called; echo data captured from another host is not replayed
+     * @param engine what the server takes beyond the protocol; null for every server but the on-phone engine
      */
-    fun build(request: ChatRequest, stream: Boolean, omitted: Set<String>, origin: String): Built {
+    fun build(request: ChatRequest, stream: Boolean, omitted: Set<String>, origin: String, engine: EngineSettings? = null): Built {
         val sent = LinkedHashSet<String>()
         fun JsonObjectBuilder.optional(setting: String, write: JsonObjectBuilder.() -> Unit) {
             if (setting in omitted) return
@@ -111,6 +130,7 @@ internal object OpenAiRequests {
                 }
             }
             if (request.jsonOutput) optional(RESPONSE_FORMAT) { putJsonObject(RESPONSE_FORMAT) { put("type", "json_object") } }
+            engine?.thinkingBudgetTokens?.let { budget -> optional(THINKING_BUDGET) { put(THINKING_BUDGET, budget.coerceAtLeast(0)) } }
             if (stream) {
                 put("stream", true)
                 // Without this a streamed reply reports no token usage at all.

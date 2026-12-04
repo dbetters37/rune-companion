@@ -9,6 +9,7 @@ import com.aicontrolcenter.core.agents.AgentAvailability
 import com.aicontrolcenter.core.agents.AgentProfile
 import com.aicontrolcenter.core.llm.ChatMessage
 import com.aicontrolcenter.core.llm.LlmException
+import com.aicontrolcenter.core.localbrain.OnPhoneModels
 import com.aicontrolcenter.core.registry.Locality
 import com.aicontrolcenter.core.registry.RegistryDirectory
 import com.aicontrolcenter.core.registry.effectiveLocality
@@ -37,6 +38,13 @@ internal sealed interface Readiness {
         val contextWindow: Int? = null,
         /** The provider the model is on, for the status line of a wait after its call failed in a way that passes. */
         val provider: ProviderSide? = null,
+        /**
+         * The model runs on this phone ([OnPhoneModels.isOnPhone]): the rules for small, slow models hold for this step
+         * (no tools on calls that only answer, short briefs, the on-phone time limit, a conversation cut to its window).
+         */
+        val onPhone: Boolean = false,
+        /** The most tokens the model writes in one answer, when it states it. */
+        val answerCap: Int? = null,
     ) : Readiness {
         /** Where this agent's work goes, in words for the task's status line. */
         val destination: String
@@ -112,6 +120,8 @@ internal class StepRunner(
                     jsonCapable = model.capabilities.jsonOutput,
                     contextWindow = model.capabilities.contextWindow?.takeIf { it > 0 },
                     provider = provider?.let { Readiness.ProviderSide(it.id, it.name, it.effectiveLocality) },
+                    onPhone = OnPhoneModels.isOnPhone(provider),
+                    answerCap = model.capabilities.maxOutputTokens?.takeIf { it > 0 },
                 )
             }
         }
@@ -138,15 +148,22 @@ internal class StepRunner(
          * not offered at all, which saves their definitions on every call. The broker refuses them anyway.
          */
         screens: Boolean = true,
+        /**
+         * False for a step that only answers from its brief (a plan, a review, the Director's decision, the final
+         * document) when its model runs on this phone ([offersTools]): no tool is offered, which saves their
+         * definitions on the call and leaves a small model nothing to call instead of answering.
+         */
+        tools: Boolean = true,
     ): StepResult {
         conversationId?.let { transcripts.user(it, prompt) }
-        val agent = if (screens) ready.agent else ready.agent.copy(toolIds = ready.agent.toolIds.filterNot { it.value.startsWith(SCREEN_FAMILY) }.toSet())
+        val agent = offered(ready.agent, screens, tools)
         val request = AgentRunRequest(
             agent = agent, modelId = ready.modelId, messages = history + ChatMessage.user(prompt),
             taskId = task.id, rootTaskId = task.rootId, purpose = purpose, conversationId = conversationId,
-            delegationChain = task.delegationChain, extraToolIds = extraTools,
+            delegationChain = task.delegationChain, extraToolIds = if (tools) extraTools else emptySet(),
             // Only where the model supports it: the request asks, the briefs say it in words as well.
             jsonOutput = json && ready.jsonCapable, limits = limits, activityLabel = label, callBudget = callBudget,
+            onPhone = ready.onPhone, contextWindow = ready.contextWindow, answerCap = ready.answerCap,
         )
         val recorder = conversationId?.let(transcripts::recorder)
         val listener = object : AgentRunListener {
@@ -188,11 +205,26 @@ internal class StepRunner(
      * fifths, so tool results and the estimate's error still fit. Never more than
      * [TextBudget.MAX_BRIEF_TOKENS]: the brief is also stored in the task's transcript.
      */
-    fun briefBudget(ready: Readiness.Ready, extraTools: Set<ToolId> = emptySet(), history: List<ChatMessage> = emptyList()): Int {
+    fun briefBudget(
+        ready: Readiness.Ready,
+        extraTools: Set<ToolId> = emptySet(),
+        history: List<ChatMessage> = emptyList(),
+        /** As for [run]: a step that offers no tools has their room for its brief. */
+        tools: Boolean = true,
+    ): Int {
         val window = ready.contextWindow ?: TextBudget.DEFAULT_CONTEXT_TOKENS
-        val replyRoom = minOf(ready.agent.generation.maxOutputTokens ?: TextBudget.DEFAULT_REPLY_ROOM, window / 4)
-        val overhead = runner.estimatePromptTokens(AgentRunRequest(ready.agent, ready.modelId, history, extraToolIds = extraTools))
+        // A model on this phone writes up to its stated answer cap whatever the agent asks for: the room kept is that cap.
+        val reply = if (ready.onPhone) ready.answerCap ?: ready.agent.generation.maxOutputTokens else ready.agent.generation.maxOutputTokens
+        val replyRoom = minOf(reply ?: TextBudget.DEFAULT_REPLY_ROOM, window / 4)
+        val overhead = runner.estimatePromptTokens(AgentRunRequest(offered(ready.agent, screens = true, tools), ready.modelId, history, extraToolIds = if (tools) extraTools else emptySet()))
         return ((window - replyRoom - overhead).toLong() * 4 / 5).coerceIn(TextBudget.MIN_BRIEF_TOKENS.toLong(), TextBudget.MAX_BRIEF_TOKENS.toLong()).toInt()
+    }
+
+    /** [agent] with the tools a step offers: none at all, or its own without the screen family. */
+    private fun offered(agent: AgentProfile, screens: Boolean, tools: Boolean): AgentProfile = when {
+        !tools -> agent.copy(toolIds = emptySet())
+        !screens -> agent.copy(toolIds = agent.toolIds.filterNot { it.value.startsWith(SCREEN_FAMILY) }.toSet())
+        else -> agent
     }
 
     companion object {
@@ -200,5 +232,14 @@ internal class StepRunner(
 
         /** The tool ids of the screen family ("screen.read", "screen.operate", …). */
         const val SCREEN_FAMILY = "screen."
+
+        /**
+         * Whether a step that only answers from its brief (a plan, a review, the Director's decision, the final document)
+         * is offered [ready]'s tools: not when its model runs on this phone. Measured with the two default on-phone
+         * models: with tools on these calls one called a tool instead of planning, one asked for a permission instead of
+         * deciding, and their definitions were close to half of the request. A model elsewhere keeps the tools its
+         * owner gave it (a reviewer that looks a fact up, a Director that reads the clock), as before.
+         */
+        fun offersTools(ready: Readiness.Ready): Boolean = !ready.onPhone
     }
 }

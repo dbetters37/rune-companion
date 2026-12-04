@@ -73,7 +73,19 @@ data class ToolCallRequest(
      * message as an error result, so the model can correct itself instead of the turn failing.
      */
     val argumentsError: String? = null,
-)
+) {
+    /** True for a call that was still being written when the model reached its output limit ([CUT_OFF]). */
+    val wasCutOff: Boolean get() = argumentsError == CUT_OFF
+
+    companion object {
+        /**
+         * The [argumentsError] of a call whose arguments were still arriving when the model reached its output limit. Such
+         * a call is never run and never shown as text: the model is told, and can make the call again with less text in it.
+         * Only adapters whose provider is known to end a reply that way keep the call (the on-phone engine); others drop it.
+         */
+        const val CUT_OFF: String = "the call was cut off at the output limit before it was complete"
+    }
+}
 
 @Serializable
 data class ToolResultContent(

@@ -61,6 +61,21 @@ internal class OrchestrationContext(
     /** Providers that asked the app to slow down: their work waits together, and a used-up quota is not waited for (INT-1). */
     val slowDowns = ProviderSlowDowns()
 
+    /** One task at a time for the agents whose model runs on this phone, across every objective ([PhoneTurn]). */
+    val phoneTurn = PhoneTurn()
+
+    /** Which agents work on a model on this phone now, and the owner's limits for such work ([OnPhoneSide]). */
+    suspend fun onPhoneSide(settings: FrameworkSettings): OnPhoneSide = OnPhoneSide.of(directory.snapshot(), settings)
+
+    /**
+     * The time limit of one step run by [ready]: none when its model runs on this phone (the owner's decision: such a
+     * model is slow, not stuck; the counts of model and tool calls and the owner's Stop still end a step that goes
+     * nowhere), else the general one in [limits]. [ObjectiveLimits.NO_TIME_LIMIT_MS] means none.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun taskTimeoutMs(ready: Readiness.Ready, limits: ObjectiveLimits, settings: FrameworkSettings): Long =
+        if (ready.onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else limits.taskTimeoutMs
+
     /**
      * Whether step [key] of [rt], whose model call to [provider] failed with [error] in a way that passes, may wait and
      * be tried again (INT-1). Not when it already waited [ProviderWaits.MAX_WAITS_AFTER_FAILURE] times in a row after
@@ -202,16 +217,31 @@ internal class OrchestrationContext(
         rt.lock.withLockNonCancellable { tasks.update(id, transform) }
     }
 
-    /** The limits of [objective] now: the framework's, lowered by the owner's options. */
-    fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits = ObjectiveLimits(
-        maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
-        maxMessages = settings.maxMessagesPerObjective.coerceAtLeast(1),
-        maxDelegationDepth = settings.maxDelegationDepth.coerceAtLeast(0),
-        maxRevisionRounds = settings.maxRevisionRounds.coerceAtLeast(0),
-        maxTaskAttempts = settings.maxTaskAttempts.coerceAtLeast(1),
-        taskTimeoutMs = settings.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
-        objectiveTimeoutMs = settings.objectiveTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
-    )
+    /**
+     * The limits of [objective] now: the framework's, lowered by the owner's options. An objective whose team has an
+     * agent on a model on this phone ([OnPhoneSide.any]) has no time limit (the owner's decision: its work is slow,
+     * not stuck; the counts of tasks, messages and attempts and the owner's Stop still bound it). The task time limit and the revision rounds here are the general ones; a step asks
+     * [taskTimeoutMs] and a review [revisionRounds] for the model in use.
+     */
+    suspend fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits {
+        val onPhone = onPhoneSide(settings).any
+        return ObjectiveLimits(
+            maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
+            maxMessages = settings.maxMessagesPerObjective.coerceAtLeast(1),
+            maxDelegationDepth = settings.maxDelegationDepth.coerceAtLeast(0),
+            maxRevisionRounds = settings.maxRevisionRounds.coerceAtLeast(0),
+            maxTaskAttempts = settings.maxTaskAttempts.coerceAtLeast(1),
+            taskTimeoutMs = settings.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
+            objectiveTimeoutMs = if (onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else settings.objectiveTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
+        )
+    }
+
+    /**
+     * How many times a reviewer may send one result back: the owner's on-phone number when the author or the reviewer
+     * works on a model on this phone (every round there is slow), else the general one in [limits].
+     */
+    fun revisionRounds(onPhone: Boolean, limits: ObjectiveLimits, settings: FrameworkSettings): Int =
+        if (onPhone) settings.onPhoneLimits.maxRevisionRounds.coerceAtLeast(0) else limits.maxRevisionRounds
 
     /**
      * Task places used or kept under an objective: every WORK and REVIEW task, plus the place a

@@ -138,9 +138,20 @@ data class ObjectiveLimits(
     val maxDelegationDepth: Int,
     val maxRevisionRounds: Int,
     val maxTaskAttempts: Int,
+    /** [NO_TIME_LIMIT_MS]: no limit (work done by a model on this phone: the owner chose none). */
     val taskTimeoutMs: Long,
+    /** [NO_TIME_LIMIT_MS]: no limit (an objective whose team works on this phone: the owner chose none). */
     val objectiveTimeoutMs: Long,
-)
+) {
+    companion object {
+        /** A time limit that never runs out. Never add it to a time: [deadlineAfter] gives no deadline for it. */
+        const val NO_TIME_LIMIT_MS: Long = Long.MAX_VALUE
+
+        /** The deadline of work that starts at [now] with [timeoutMs] to go, or null when that is no limit. */
+        fun deadlineAfter(now: Long, timeoutMs: Long): Long? =
+            if (timeoutMs >= NO_TIME_LIMIT_MS || now > Long.MAX_VALUE - timeoutMs) null else now + timeoutMs
+    }
+}
 
 /**
  * Runs objectives: the Director interprets an objective, plans tasks, assigns them to agents,
