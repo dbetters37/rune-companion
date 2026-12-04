@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -99,9 +100,17 @@ class OnThisPhoneViewModel(
 
     init {
         viewModelScope.launch { readiness.value = runCatching { host.readiness() }.getOrElse { BrainReadiness.Unavailable(it.message ?: "") } }
-        // The room used and free, read again whenever a file arrives or goes.
+        // The room used and free, read again whenever a file arrives or goes and when a transfer changes its stage
+        // (not on every progress step).
         viewModelScope.launch {
-            val changes = if (available) store.observeInstalled().map { list -> list.map { it.id } }.distinctUntilChanged() else emptyFlow()
+            val changes = if (available) {
+                merge(
+                    store.observeInstalled().map { list -> list.map { it.id } }.distinctUntilChanged(),
+                    store.downloads.map { all -> all.mapValues { it.value::class } }.distinctUntilChanged(),
+                )
+            } else {
+                emptyFlow()
+            }
             changes.collect { refreshStorage() }
         }
     }
