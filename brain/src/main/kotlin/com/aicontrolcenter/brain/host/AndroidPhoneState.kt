@@ -22,7 +22,12 @@ import java.io.IOException
  * backup takes it): `run/brain<slot>.sock` and `logs/brain<slot>.log`, in folders only the app can
  * enter.
  */
-internal class AndroidPhoneState(context: Context, private val sdkInt: Int = Build.VERSION.SDK_INT) : PhoneState {
+internal class AndroidPhoneState(
+    context: Context,
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
+    /** Where the socket files go instead of `run/`; the device tests use a path too long for a socket with it. */
+    private val socketFolder: File? = null,
+) : PhoneState {
     private val context: Context = context.applicationContext ?: context
     private val activityManager: ActivityManager? get() = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
 
@@ -126,7 +131,7 @@ internal class AndroidPhoneState(context: Context, private val sdkInt: Int = Bui
         else -> ExitKind.UNKNOWN
     }
 
-    override fun socketPath(slot: Int): String = File(privateFolder("run"), "brain$slot.sock").path
+    override fun socketPath(slot: Int): String = File(socketFolder ?: privateFolder("run"), "brain$slot.sock").path
 
     override fun logPath(slot: Int): String = File(privateFolder("logs"), "brain$slot.log").path
 

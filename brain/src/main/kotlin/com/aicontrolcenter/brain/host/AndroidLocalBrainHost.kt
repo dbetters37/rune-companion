@@ -17,8 +17,10 @@ import java.security.SecureRandom
  * first asked for.
  */
 internal object AndroidLocalBrainHost {
-    fun create(context: Context, sockets: BrainSockets): LocalBrainHost {
-        val phone = AndroidPhoneState(context)
+    fun create(context: Context, sockets: BrainSockets): LocalBrainHost = create(context, sockets, AndroidPhoneState(context))
+
+    /** [create] with another reading of the phone: the device tests move the socket file out of reach with it. */
+    fun create(context: Context, sockets: BrainSockets, phone: AndroidPhoneState): BrainHostCore {
         val random = SecureRandom()
         return BrainHostCore(
             launcher = AndroidEngineLauncher(context),

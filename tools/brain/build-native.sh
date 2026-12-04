@@ -143,10 +143,13 @@ build_abi() {
   chmod 644 "$out"/*.so
   "$TOOLS/bin/llvm-strip" --strip-unneeded "$out"/*.so
 
-  if [ "$abi" = "arm64-v8a" ] && [ -d "$build/_deps/kleidiai-src" ]; then
+  # Arm's KleidiAI (linked into the arm64 processor code) keeps its licences in LICENSES/.
+  if [ "$abi" = "arm64-v8a" ]; then
+    [ -d "$build/_deps/kleidiai_download-src/LICENSES" ] || [ -d "$build/_deps/kleidiai-src/LICENSES" ] \
+      || die "arm64-v8a: KleidiAI's licences were not found in the build tree"
     mkdir -p "$LICENCES"
-    find "$build/_deps/kleidiai-src" -maxdepth 2 \( -iname 'LICENSE*' -o -iname 'LICENCE*' \) -type f | sort | while read -r f; do
-      cp "$f" "$LICENCES/kleidiai-$(basename "$(dirname "$f")" | sed 's/kleidiai-src//')$(basename "$f").txt"
+    for f in "$build"/_deps/kleidiai*-src/LICENSES/*.txt; do
+      cp "$f" "$LICENCES/kleidiai-$(basename "$f")"
     done
   fi
   if [ "${KEEP_BUILD:-0}" != "1" ]; then rm -rf "$build"; fi

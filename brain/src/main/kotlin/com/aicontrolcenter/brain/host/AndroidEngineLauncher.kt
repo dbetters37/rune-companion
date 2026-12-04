@@ -13,7 +13,10 @@ import com.aicontrolcenter.brain.engine.EngineState
 import com.aicontrolcenter.brain.engine.IBrainEngine
 import com.aicontrolcenter.brain.engine.toBundle
 import com.aicontrolcenter.brain.engine.toStringMap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,9 +41,49 @@ internal class AndroidEngineLauncher(context: Context, private val sdkInt: Int =
     private val context: Context = context.applicationContext ?: context
     private val callbacks: Executor = Executors.newSingleThreadExecutor { Thread(it, "aicc-brain-binding").apply { isDaemon = true } }
 
-    override suspend fun launch(slot: Int, onEnded: () -> Unit): EngineProcess? = suspendCancellableCoroutine { continuation ->
+    /** The process each slot ran last, by slot. */
+    private val lastPids = ConcurrentHashMap<Int, Int>()
+
+    override suspend fun launch(slot: Int, onEnded: () -> Unit): EngineProcess? {
+        awaitGone(slot)
+        return bind(slot, onEnded)
+    }
+
+    /**
+     * Waits until the slot's previous engine process is gone. An engine ends itself when it is let go of, but Android
+     * delivers that a moment later: a bind in between would reach the old process (whose service Android still holds)
+     * and lose it a moment later, which would look like an engine that ended while loading. Ends it after a while.
+     */
+    private suspend fun awaitGone(slot: Int) {
+        val pid = lastPids[slot] ?: return
+        var waited = 0L
+        while (isAlive(pid)) {
+            if (waited >= GONE_WAIT_MILLIS) {
+                if (pid != android.os.Process.myPid()) android.os.Process.killProcess(pid)
+                if (waited >= GONE_WAIT_MILLIS * 2) break
+            }
+            delay(GONE_POLL_MILLIS)
+            waited += GONE_POLL_MILLIS
+        }
+        lastPids.remove(slot, pid)
+    }
+
+    /** True while process [pid] exists and is not yet a zombie being taken away. */
+    private fun isAlive(pid: Int): Boolean = try {
+        val status = File("/proc/$pid/stat").readText()
+        // The state comes after the name in brackets: "123 (name) S ...". Z and X are a process that has ended.
+        val state = status.substringAfterLast(')').trim().firstOrNull()
+        state != null && state != 'Z' && state != 'X'
+    } catch (e: Exception) {
+        false
+    }
+
+    private suspend fun bind(slot: Int, onEnded: () -> Unit): EngineProcess? = suspendCancellableCoroutine { continuation ->
         val intent = Intent(context, BrainEngineService.classOf(slot))
-        val connection = Connection(context, onEnded) { process -> if (continuation.isActive) continuation.resume(process) else process?.release() }
+        val connection = Connection(context, onEnded) { process ->
+            process?.pid?.let { lastPids[slot] = it }
+            if (continuation.isActive) continuation.resume(process) else process?.release()
+        }
         val bound = try {
             if (sdkInt >= Build.VERSION_CODES.Q) {
                 context.bindService(intent, Context.BIND_AUTO_CREATE, callbacks, connection)
@@ -59,6 +102,11 @@ internal class AndroidEngineLauncher(context: Context, private val sdkInt: Int =
             // The caller stopped waiting (its time ran out, or it was cancelled): nothing is left bound.
             continuation.invokeOnCancellation { connection.release() }
         }
+    }
+
+    private companion object {
+        const val GONE_POLL_MILLIS = 50L
+        const val GONE_WAIT_MILLIS = 3_000L
     }
 
     /** One binding: a [ServiceConnection] until the process is there, the [EngineProcess] from then on. */
