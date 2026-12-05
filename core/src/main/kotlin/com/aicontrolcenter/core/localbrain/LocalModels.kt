@@ -77,10 +77,17 @@ data class LocalModelSettings(
     val thinkingBudget: Int? = null,
     /** The model makes tool calls in its own format, which the engine turns into structured calls. */
     val toolCalling: Boolean = true,
+    /**
+     * About how much of the phone's memory the model takes while it is loaded, in bytes (an estimate, stated per model:
+     * a model file can be much larger or smaller than what stays in memory). The host uses it to decide whether two
+     * models fit side by side or must take turns ([BrainSpec.residentBytes]). Null: worked out from the file's size.
+     */
+    val residentBytes: Long? = null,
 ) {
     init {
         require(contextWindow > 0 && answerCap > 0) { "Window and answer cap must be positive." }
         require(windowMarginPercent in 0..90) { "The margin is a percentage between 0 and 90." }
+        require(residentBytes == null || residentBytes > 0) { "A memory estimate is positive." }
     }
 
     /** The window the registry states for the model: [contextWindow] less the margin. */
@@ -95,7 +102,31 @@ data class LocalModelSettings(
     }
 }
 
-/** A model the app offers to download: a pinned file with its size and checksum. */
+/**
+ * One file of a model that is made of several. The engine is given the first file and finds the others beside it by
+ * their names (`<name>-00001-of-00002.gguf`, `<name>-00002-of-00002.gguf`), so every file keeps its own name and all
+ * of them are in the same folder.
+ */
+data class LocalModelFile(
+    /** The file's name in the app's storage, the same as on the download server. */
+    val fileName: String,
+    val sizeBytes: Long,
+    /** Lower-case hex of the file's SHA-256; null for a file nothing was checked of. */
+    val sha256: String? = null,
+    /** Where it is fetched from (a catalogue file), or null. */
+    val url: String? = null,
+) {
+    init {
+        require(fileName.isNotEmpty() && '/' !in fileName && !fileName.startsWith(".")) { "A plain file name." }
+        require(sizeBytes > 0) { "A model file has a size." }
+        require(sha256 == null || (sha256.length == 64 && sha256.all { it in "0123456789abcdef" })) { "sha256 is 64 lower-case hex digits." }
+    }
+}
+
+/**
+ * A model the app offers to download: a pinned file with its size and checksum, and for a model made of several files
+ * the others in [moreFiles]. Each file is checked against its own checksum.
+ */
 data class LocalModelCatalogEntry(
     val id: LocalModelId,
     /** Its name on screen. */
@@ -121,13 +152,29 @@ data class LocalModelCatalogEntry(
     val settings: LocalModelSettings = LocalModelSettings(),
     /** One more plain sentence where the owner should know something before choosing ("Runs one at a time."), or null. */
     val note: String? = null,
+    /**
+     * The model's other files, in order, for a model made of several (the first is [fileName]); each with its size,
+     * checksum and pinned address. Empty for a model of one file.
+     */
+    val moreFiles: List<LocalModelFile> = emptyList(),
 ) {
     init {
         require(sizeBytes > 0) { "A catalogue file has a size." }
         require(sha256.length == 64 && sha256.all { it in "0123456789abcdef" }) { "sha256 is 64 lower-case hex digits." }
-        require(url.startsWith("https://") || (url.startsWith("http://") && Locality.infer(ProviderKind.OPENAI_COMPATIBLE, url) != Locality.CLOUD)) {
-            "A catalogue file is fetched over https."
-        }
+        require(fetchable(url)) { "A catalogue file is fetched over https." }
+        require(moreFiles.all { it.sha256 != null && it.url != null && fetchable(it.url) }) { "Every file of a catalogue model has a checksum and an https address." }
+        require(files.map { it.fileName }.toSet().size == files.size) { "Each file of a model has its own name." }
+    }
+
+    /** Every file of the model, the one the engine is given first. */
+    val files: List<LocalModelFile> get() = listOf(LocalModelFile(fileName, sizeBytes, sha256, url)) + moreFiles
+
+    /** What the whole download is: every file together. */
+    val totalBytes: Long get() = sizeBytes + moreFiles.sumOf { it.sizeBytes }
+
+    private companion object {
+        fun fetchable(url: String): Boolean =
+            url.startsWith("https://") || (url.startsWith("http://") && Locality.infer(ProviderKind.OPENAI_COMPATIBLE, url) != Locality.CLOUD)
     }
 }
 
@@ -156,7 +203,15 @@ data class InstalledLocalModel(
     val licenceName: String? = null,
     /** Epoch milliseconds. */
     val installedAt: Long = 0,
+    /** The model's other files, for a model made of several; they are in the same folder as [path]. */
+    val moreFiles: List<LocalModelFile> = emptyList(),
 ) {
+    /** Room every file of the model takes. */
+    val totalBytes: Long get() = sizeBytes + moreFiles.sumOf { it.sizeBytes }
+
+    /** Every file of the model, [path] first. */
+    val paths: List<String> get() = listOf(path) + moreFiles.map { path.substringBeforeLast('/', "") + "/" + it.fileName }
+
     /**
      * What its engine is started with. The provider and "Test this model" both use this, so they share one engine
      * instead of loading the file twice.
@@ -168,6 +223,7 @@ data class InstalledLocalModel(
         answerCap = settings.answerCap,
         threads = threads,
         thinkingBudget = settings.thinkingBudget,
+        residentBytes = settings.residentBytes,
     )
 }
 
@@ -271,7 +327,10 @@ sealed interface LocalModelStart {
     /** It is on the phone already. */
     data class AlreadyInstalled(val model: InstalledLocalModel) : LocalModelStart
 
-    /** The phone lacks the room: the file's size and one more gigabyte ([LocalModelStore.SPARE_BYTES]) must be free. */
+    /**
+     * The phone lacks the room: what is still to be fetched of the model (every file of it) and one more gigabyte
+     * ([LocalModelStore.SPARE_BYTES]) must be free.
+     */
     data class NotEnoughSpace(val neededBytes: Long, val freeBytes: Long) : LocalModelStart
 
     /** The phone is on mobile data. Ask the owner, then start again with `allowMobileData = true`. */

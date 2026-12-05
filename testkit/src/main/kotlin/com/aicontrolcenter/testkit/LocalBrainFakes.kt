@@ -20,6 +20,7 @@ import com.aicontrolcenter.core.localbrain.InstalledLocalModel
 import com.aicontrolcenter.core.localbrain.InstalledLocalModels
 import com.aicontrolcenter.core.localbrain.LocalBrainHost
 import com.aicontrolcenter.core.localbrain.LocalModelCatalogEntry
+import com.aicontrolcenter.core.localbrain.LocalModelFile
 import com.aicontrolcenter.core.localbrain.LocalModelDownload
 import com.aicontrolcenter.core.localbrain.LocalModelFailure
 import com.aicontrolcenter.core.localbrain.LocalModelFileCheck
@@ -113,6 +114,7 @@ object LocalBrainSamples {
         id = entry.id, title = entry.title, fileName = entry.fileName, path = "$MODELS_FOLDER/${entry.fileName}", sizeBytes = entry.sizeBytes,
         sha256 = entry.sha256, origin = LocalModelOrigin.CATALOGUE, settings = entry.settings, scoredByUs = entry.scoredByUs,
         licenceName = entry.licenceName, installedAt = installedAt,
+        moreFiles = entry.moreFiles.map { LocalModelFile(it.fileName, it.sizeBytes, it.sha256) },
     )
 
     val worker: InstalledLocalModel = installed(workerEntry)
@@ -435,9 +437,9 @@ class FakeLocalModelStore(
         val entry = catalogue.firstOrNull { it.id == id } ?: return LocalModelStart.Refused("That model is not offered.")
         installedState.value.firstOrNull { it.id == id }?.let { return LocalModelStart.AlreadyInstalled(it) }
         if (downloadState.value[id]?.isActive == true) return LocalModelStart.Started(id)
-        check(entry.sizeBytes, allowMobileData)?.let { return it }
+        check(entry.totalBytes, allowMobileData)?.let { return it }
         started += id
-        set(LocalModelDownload.Waiting(id, bytesTotal = entry.sizeBytes))
+        set(LocalModelDownload.Waiting(id, bytesTotal = entry.totalBytes))
         return LocalModelStart.Started(id)
     }
 
@@ -499,7 +501,7 @@ class FakeLocalModelStore(
         if (installedState.value.any { it.id == id }) fileCheck else LocalModelFileCheck.MISSING
 
     override suspend fun storage(): LocalModelStorage = LocalModelStorage(
-        usedBytes = installedState.value.sumOf { it.sizeBytes } + downloadState.value.values.sumOf { if (it is LocalModelDownload.Done) 0 else bytesOf(it).first },
+        usedBytes = installedState.value.sumOf { it.totalBytes } + downloadState.value.values.sumOf { if (it is LocalModelDownload.Done) 0 else bytesOf(it).first },
         freeBytes = freeBytes,
     )
 
@@ -578,7 +580,7 @@ class FakeLocalModelStore(
         is LocalModelDownload.Waiting -> download.bytesDone to download.bytesTotal
         is LocalModelDownload.Running -> download.bytesDone to download.bytesTotal
         is LocalModelDownload.Verifying -> download.bytesTotal to download.bytesTotal
-        is LocalModelDownload.Done -> download.model.sizeBytes to download.model.sizeBytes
+        is LocalModelDownload.Done -> download.model.totalBytes to download.model.totalBytes
         is LocalModelDownload.Failed -> download.bytesDone to download.bytesTotal
         is LocalModelDownload.Paused -> download.bytesDone to download.bytesTotal
         is LocalModelDownload.Cancelled -> 0L to 0L

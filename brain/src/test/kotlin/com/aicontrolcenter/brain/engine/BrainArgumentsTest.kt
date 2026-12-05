@@ -36,6 +36,17 @@ class BrainArgumentsTest {
     }
 
     @Test
+    fun earlierThinkingIsNotSentAgainAndTheSettingsAreUsedAsGiven() {
+        val arguments = BrainArguments.build(request())
+        // The server keeps earlier thinking in the conversation by default for templates that can hold it.
+        assertTrue("--no-reasoning-preserve" in arguments)
+        assertFalse("--reasoning-preserve" in arguments)
+        assertEquals("off", arguments.valueOf("--fit"))
+        // The model file is mapped and a large table inside it stays on storage: the server's defaults.
+        listOf("--mlock", "--no-mmap", "--lazy-mode", "--load-mode").forEach { assertFalse(it in arguments, "$it stays at the default") }
+    }
+
+    @Test
     fun nothingThatShowsRequestsOrAnswersIsSwitchedOn() {
         val arguments = BrainArguments.build(request())
         // Measured on the host build at the pinned commit: with these, /slots and /metrics answer 501, "/" 404,

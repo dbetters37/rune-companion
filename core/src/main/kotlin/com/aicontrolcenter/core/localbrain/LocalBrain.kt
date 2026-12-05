@@ -54,12 +54,18 @@ data class BrainSpec(
      * here: a different value here is a different engine and loads the model again.
      */
     val thinkingBudget: Int? = null,
+    /**
+     * About how much of the phone's memory the model takes while loaded ([LocalModelSettings.residentBytes]); null lets
+     * the host work it out from the file's size and the window. Decides whether another model may stay loaded beside it.
+     */
+    val residentBytes: Long? = null,
 ) {
     init {
         require(contextWindow > 0) { "The window must be positive." }
         require(answerCap > 0) { "The answer cap must be positive." }
         require(threads == null || threads > 0) { "Threads must be positive." }
         require(thinkingBudget == null || thinkingBudget >= 0) { "The thinking budget cannot be negative." }
+        require(residentBytes == null || residentBytes > 0) { "A memory estimate is positive." }
     }
 }
 

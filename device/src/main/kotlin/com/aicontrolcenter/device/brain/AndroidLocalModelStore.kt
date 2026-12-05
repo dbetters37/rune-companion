@@ -4,6 +4,7 @@ import com.aicontrolcenter.core.localbrain.InstalledLocalModel
 import com.aicontrolcenter.core.localbrain.LocalModelCatalogEntry
 import com.aicontrolcenter.core.localbrain.LocalModelDownload
 import com.aicontrolcenter.core.localbrain.LocalModelFailure
+import com.aicontrolcenter.core.localbrain.LocalModelFile
 import com.aicontrolcenter.core.localbrain.LocalModelFileCheck
 import com.aicontrolcenter.core.localbrain.LocalModelId
 import com.aicontrolcenter.core.localbrain.LocalModelOrigin
@@ -66,6 +67,10 @@ import kotlin.coroutines.coroutineContext
  *    mobile data the owner did not allow, it waits for one ([LocalModelWait.NETWORK], [LocalModelWait.WIFI]).
  *  - Every byte is here: the SHA-256 is compared with the catalogue's. Only on a match is the file moved to its place
  *    and listed as installed; otherwise it is deleted ([LocalModelFailure.WRONG_FILE]).
+ *  - A model made of several files ([LocalModelCatalogEntry.moreFiles]) is fetched one file after the other, each into
+ *    its own `.part` file and checked against its own checksum; a file that matched is moved to its place at once (under
+ *    its own name: the engine finds the others beside the first by name), so a break never costs a finished file. The
+ *    model is listed as installed when the last file matched. Progress and the room check count every file together.
  *  - After a start of the app, a transfer that was running when the process ended goes on by itself; one the owner
  *    paused shows as paused.
  *
@@ -149,8 +154,8 @@ class AndroidLocalModelStore(
                 running.join()
             }
         }
-        val have = partFile(id).length().coerceAtMost(entry.sizeBytes)
-        val remaining = entry.sizeBytes - have
+        val have = withContext(io) { arrived(entry) }
+        val remaining = entry.totalBytes - have
         val needed = remaining + LocalModelStore.SPARE_BYTES
         val free = withContext(io) { folder.mkdirs(); space.freeBytes(folder) }
         if (free < needed) return LocalModelStart.NotEnoughSpace(needed, free)
@@ -161,7 +166,7 @@ class AndroidLocalModelStore(
         }
         withContext(io) {
             partDir.mkdirs()
-            ModelIndex.PartRecord(id, entry.sizeBytes, running = true, allowMobileData = allowMobileData).write(recordFile(id))
+            ModelIndex.PartRecord(id, entry.totalBytes, running = true, allowMobileData = allowMobileData).write(recordFile(id))
         }
         launchTransfer(entry, allowMobileData, have)
         return LocalModelStart.Started(id)
@@ -181,21 +186,25 @@ class AndroidLocalModelStore(
         if (current?.fromThisPhone == true) return cancelDownload(id)
         job.cancelAndJoin()
         if (downloadState.value[id]?.isActive != true) return
-        val total = catalogue.firstOrNull { it.id == id }?.sizeBytes ?: 0
-        withContext(io) {
+        val entry = catalogue.firstOrNull { it.id == id }
+        val total = entry?.totalBytes ?: 0
+        val have = withContext(io) {
             ModelIndex.PartRecord(id, total, running = false, allowMobileData = false).write(recordFile(id))
+            entry?.let(::arrived) ?: partFile(id, 0).length()
         }
-        set(LocalModelDownload.Paused(id, partFile(id).length(), total))
+        set(LocalModelDownload.Paused(id, have, total))
     }
 
     override suspend fun cancelDownload(id: LocalModelId) {
         ensureLoaded()
         val job = synchronized(lock) { jobs[id] }
         job?.cancelAndJoin()
-        val current = downloadState.value[id] ?: return
+        val current = downloadState.value[id]
         if (current is LocalModelDownload.Done || current is LocalModelDownload.Cancelled) return
-        withContext(io) { deletePartial(id) }
-        set(LocalModelDownload.Cancelled(id, current.fromThisPhone))
+        // With no transfer listed, files of a model made of several may still be here (a failed second file): remove them.
+        if (current == null && !withContext(io) { leftOnDisk(id) }) return
+        withContext(io) { deleteArrived(id) }
+        set(LocalModelDownload.Cancelled(id, current?.fromThisPhone ?: false))
     }
 
     override suspend fun dismiss(id: LocalModelId) {
@@ -204,7 +213,7 @@ class AndroidLocalModelStore(
 
     private fun launchTransfer(entry: LocalModelCatalogEntry, allowMobileData: Boolean, have: Long) {
         val id = entry.id
-        set(LocalModelDownload.Waiting(id, LocalModelWait.QUEUED, have, entry.sizeBytes))
+        set(LocalModelDownload.Waiting(id, LocalModelWait.QUEUED, have, entry.totalBytes))
         val job = scope.launch(io, start = CoroutineStart.LAZY) {
             try {
                 turn.withLock { transfer(entry, allowMobileData) }
@@ -241,7 +250,7 @@ class AndroidLocalModelStore(
                     if (tries > timing.retryDelaysMs.size) {
                         return fail(entry, if (attempt.server) LocalModelFailure.SERVER else LocalModelFailure.NO_NETWORK, attempt.detail, resumable = true)
                     }
-                    set(LocalModelDownload.Waiting(entry.id, LocalModelWait.NETWORK, partFile(entry.id).length(), entry.sizeBytes))
+                    set(LocalModelDownload.Waiting(entry.id, LocalModelWait.NETWORK, arrived(entry), entry.totalBytes))
                     delay(timing.retryDelaysMs[tries - 1])
                 }
             }
@@ -255,15 +264,34 @@ class AndroidLocalModelStore(
                 ConnectionKind.METERED -> if (allowMobileData) return else LocalModelWait.WIFI
                 ConnectionKind.NONE -> LocalModelWait.NETWORK
             }
-            set(LocalModelDownload.Waiting(entry.id, why, partFile(entry.id).length(), entry.sizeBytes))
+            set(LocalModelDownload.Waiting(entry.id, why, arrived(entry), entry.totalBytes))
             delay(timing.networkPollMs)
         }
     }
 
+    /** Fetches the files of [entry] that are not here yet, in order; installs the model once the last one matched. */
     private suspend fun attempt(entry: LocalModelCatalogEntry, hold: TransferHolds.Handle): Attempt {
+        val files = entry.files
+        var before = 0L
+        for ((index, file) in files.withIndex()) {
+            if (!fileArrived(file)) {
+                val outcome = attemptFile(entry, index, file, before, hold)
+                if (outcome != null) return outcome
+            }
+            before += file.sizeBytes
+        }
+        return install(entry)
+    }
+
+    /**
+     * Fetches file [index] of [entry] (from where its `.part` file stops), checks it and moves it to its place. Returns
+     * null when it is in place, otherwise what to do. [before] is the size of the model's files before this one.
+     */
+    private suspend fun attemptFile(entry: LocalModelCatalogEntry, index: Int, file: LocalModelFile, before: Long, hold: TransferHolds.Handle): Attempt? {
         val id = entry.id
-        val total = entry.sizeBytes
-        val part = partFile(id)
+        val total = file.sizeBytes
+        val all = entry.totalBytes
+        val part = partFile(id, index)
         partDir.mkdirs()
         var have = if (part.isFile) part.length() else 0L
         if (have > total) {
@@ -271,10 +299,10 @@ class AndroidLocalModelStore(
             have = 0
         }
         val digest = MessageDigest.getInstance("SHA-256")
-        if (have > 0) hashInto(part, have, digest) { set(LocalModelDownload.Running(id, have, total)) }
-        if (have == total) return finish(entry, digest)
+        if (have > 0) hashInto(part, have, digest) { set(LocalModelDownload.Running(id, before + have, all)) }
+        if (have == total) return finishFile(entry, index, file, digest)
 
-        val request = Request.Builder().url(entry.url)
+        val request = Request.Builder().url(file.url!!)
             .header("Accept-Encoding", "identity")
             .apply { if (have > 0) header("Range", "bytes=$have-") }
             .build()
@@ -348,7 +376,7 @@ class AndroidLocalModelStore(
                                 lastReport = at
                                 val elapsed = at - started
                                 val speed = if (elapsed >= 1_000) (have - startHave) * 1_000 / elapsed else null
-                                set(LocalModelDownload.Running(id, have, total, speed))
+                                set(LocalModelDownload.Running(id, before + have, all, speed))
                                 hold.renew()
                             }
                             coroutineContext.ensureActive()
@@ -356,47 +384,61 @@ class AndroidLocalModelStore(
                     }
                     if (have < total) return@coroutineScope Attempt.Retry(progressed = have > startHave, detail = "the connection ended early")
                 }
-                finish(entry, digest)
+                finishFile(entry, index, file, digest)
             } finally {
                 watcher.cancel()
             }
         }
     }
 
-    /** Every byte is here: compare the checksum, then move the file to its place and list it. */
-    private suspend fun finish(entry: LocalModelCatalogEntry, digest: MessageDigest): Attempt {
+    /** Every byte of file [index] is here: compare its checksum, then move it to its place. Null when it is in place. */
+    private fun finishFile(entry: LocalModelCatalogEntry, index: Int, file: LocalModelFile, digest: MessageDigest): Attempt? {
         val id = entry.id
-        set(LocalModelDownload.Verifying(id, entry.sizeBytes))
+        set(LocalModelDownload.Verifying(id, entry.totalBytes))
         val hex = digest.digest().toHex()
-        if (hex != entry.sha256) {
-            deletePartial(id)
-            return Attempt.Stop(LocalModelFailure.WRONG_FILE, "sha256 $hex", resumable = false)
+        if (hex != file.sha256) {
+            partFile(id, index).delete()
+            return Attempt.Stop(LocalModelFailure.WRONG_FILE, "sha256 of file ${index + 1}: $hex", resumable = false)
         }
-        val target = File(folder, entry.fileName)
+        val target = File(folder, file.fileName)
         target.delete()
-        if (!partFile(id).renameTo(target)) return Attempt.Stop(LocalModelFailure.STORAGE, "could not move the file into place", resumable = true)
-        val model = InstalledLocalModel(
-            id = id, title = entry.title, fileName = entry.fileName, path = target.absolutePath, sizeBytes = entry.sizeBytes,
-            sha256 = entry.sha256, origin = LocalModelOrigin.CATALOGUE, settings = entry.settings, scoredByUs = entry.scoredByUs,
-            licenceName = entry.licenceName, installedAt = now(),
-        )
+        if (!partFile(id, index).renameTo(target)) return Attempt.Stop(LocalModelFailure.STORAGE, "could not move the file into place", resumable = true)
+        return null
+    }
+
+    /** Every file of [entry] matched and is in its place: list the model. */
+    private fun install(entry: LocalModelCatalogEntry): Attempt {
+        val model = installedOf(entry, now())
         install(model)
-        recordFile(id).delete()
-        set(LocalModelDownload.Done(id, model))
+        recordFile(entry.id).delete()
+        set(LocalModelDownload.Done(entry.id, model))
         return Attempt.Installed
     }
 
+    private fun installedOf(entry: LocalModelCatalogEntry, at: Long): InstalledLocalModel = InstalledLocalModel(
+        id = entry.id, title = entry.title, fileName = entry.fileName, path = File(folder, entry.fileName).absolutePath,
+        sizeBytes = entry.sizeBytes, sha256 = entry.sha256, origin = LocalModelOrigin.CATALOGUE, settings = entry.settings,
+        scoredByUs = entry.scoredByUs, licenceName = entry.licenceName, installedAt = at,
+        moreFiles = entry.moreFiles.map { LocalModelFile(it.fileName, it.sizeBytes, it.sha256) },
+    )
+
+    /**
+     * The transfer of [entry] stopped for [why]. A failure that cannot go on where it stopped has deleted the file it was
+     * fetching already; a file of the model that matched before it stays in place, and then the record of the transfer is
+     * kept too (as paused), so the model still shows what is on the phone after a restart and Cancel can remove it.
+     */
     private suspend fun fail(entry: LocalModelCatalogEntry, why: LocalModelFailure, detail: String?, resumable: Boolean) {
         val id = entry.id
-        withContext(io) {
-            if (resumable) {
-                ModelIndex.PartRecord(id, entry.sizeBytes, running = false, allowMobileData = false).write(recordFile(id))
+        val done = withContext(io) {
+            if (!resumable) partFiles(id).forEach { it.delete() }
+            if (resumable || entry.files.any(::fileArrived)) {
+                ModelIndex.PartRecord(id, entry.totalBytes, running = false, allowMobileData = false).write(recordFile(id))
             } else {
-                deletePartial(id)
+                recordFile(id).delete()
             }
+            arrived(entry)
         }
-        val done = if (resumable) partFile(id).length() else 0
-        set(LocalModelDownload.Failed(id, why, done, entry.sizeBytes, resumable, detail))
+        set(LocalModelDownload.Failed(id, why, done, entry.totalBytes, resumable, detail))
     }
 
     private fun writeFailure(e: IOException): LocalModelFailure {
@@ -418,6 +460,17 @@ class AndroidLocalModelStore(
             }
         } ?: return LocalModelStart.Refused(LocalModelFailure.UNREADABLE.sentence)
         val (name, size) = described
+        if (isOneOfSeveral(name)) return LocalModelStart.Refused(ONE_OF_SEVERAL)
+        // A part of a split model says so in its header, also when it was renamed: the engine could not load it alone.
+        val parts = withContext(io) {
+            try {
+                picked.open(contentUri).use { GgufHeader.splitCount(it) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                null // The copy finds out what is wrong and says so.
+            }
+        }
+        if (parts != null && parts > 1) return LocalModelStart.Refused(ONE_OF_SEVERAL)
         if (size != null) {
             val needed = size + LocalModelStore.SPARE_BYTES
             val free = withContext(io) { folder.mkdirs(); space.freeBytes(folder) }
@@ -445,7 +498,7 @@ class AndroidLocalModelStore(
 
     private suspend fun copyPicked(id: LocalModelId, contentUri: String, name: String, size: Long?) {
         partDir.mkdirs()
-        val part = partFile(id)
+        val part = partFile(id, 0)
         val digest = MessageDigest.getInstance("SHA-256")
         var have = 0L
 
@@ -524,11 +577,11 @@ class AndroidLocalModelStore(
         val had = withContext(io) {
             var any = false
             if (model != null) {
-                File(model.path).delete()
+                model.paths.forEach { File(it).delete() }
                 any = true
             }
-            if (partFile(id).exists() || recordFile(id).exists()) any = true
-            deletePartial(id)
+            if (leftOnDisk(id)) any = true
+            deleteArrived(id)
             if (model != null) synchronized(lock) {
                 val list = installedState.value.orEmpty().filter { it.id != id }
                 ModelIndex.writeInstalled(indexFile, list)
@@ -545,26 +598,36 @@ class AndroidLocalModelStore(
         ensureLoaded()
         val model = installedState.value.orEmpty().firstOrNull { it.id == id } ?: return LocalModelFileCheck.MISSING
         return withContext(io) {
-            val file = File(model.path)
-            when {
-                !file.isFile -> LocalModelFileCheck.MISSING
-                model.sha256 == null -> LocalModelFileCheck.NOT_CHECKABLE
-                file.length() != model.sizeBytes -> LocalModelFileCheck.DAMAGED
-                else -> {
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    hashInto(file, file.length(), digest) {}
-                    if (digest.digest().toHex() == model.sha256) LocalModelFileCheck.INTACT else LocalModelFileCheck.DAMAGED
+            val files = listOf(LocalModelFile(model.fileName, model.sizeBytes, model.sha256)) + model.moreFiles
+            val checks = files.zip(model.paths).map { (expected, path) ->
+                val file = File(path)
+                when {
+                    !file.isFile -> LocalModelFileCheck.MISSING
+                    file.length() != expected.sizeBytes -> LocalModelFileCheck.DAMAGED
+                    expected.sha256 == null -> LocalModelFileCheck.NOT_CHECKABLE
+                    else -> {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        hashInto(file, file.length(), digest) {}
+                        if (digest.digest().toHex() == expected.sha256) LocalModelFileCheck.INTACT else LocalModelFileCheck.DAMAGED
+                    }
                 }
             }
+            // The worst of the files: one missing or damaged file makes the model unusable.
+            listOf(LocalModelFileCheck.MISSING, LocalModelFileCheck.DAMAGED, LocalModelFileCheck.NOT_CHECKABLE).firstOrNull { it in checks }
+                ?: LocalModelFileCheck.INTACT
         }
     }
 
     override suspend fun storage(): LocalModelStorage {
         ensureLoaded()
         return withContext(io) {
-            val installedBytes = installedState.value.orEmpty().sumOf { File(it.path).length() }
+            val installed = installedState.value.orEmpty()
+            val installedBytes = installed.sumOf { model -> model.paths.sumOf { File(it).length() } }
             val partialBytes = partDir.listFiles { f -> f.name.endsWith(ModelIndex.PART_SUFFIX) }?.sumOf { it.length() } ?: 0L
-            LocalModelStorage(usedBytes = installedBytes + partialBytes, freeBytes = runCatching { space.freeBytes(folder) }.getOrDefault(0L))
+            // Files of a model made of several that matched while the others are still on their way.
+            val waitingBytes = catalogue.filter { entry -> installed.none { it.id == entry.id } }
+                .sumOf { entry -> entry.files.sumOf { File(folder, it.fileName).takeIf(File::isFile)?.length() ?: 0L } }
+            LocalModelStorage(usedBytes = installedBytes + partialBytes + waitingBytes, freeBytes = runCatching { space.freeBytes(folder) }.getOrDefault(0L))
         }
     }
 
@@ -581,18 +644,15 @@ class AndroidLocalModelStore(
         folder.mkdirs()
         partDir.mkdirs()
         val listed = ModelIndex.readInstalled(indexFile, folder, catalogue)
-        // A file that is gone or not whole any more is not offered.
-        val present = listed.filter { File(it.path).length() == it.sizeBytes }
-        // A catalogue file is moved to its place only after its checksum matched: one found there but not listed was
-        // checked, and the process ended before the list was written.
-        val adopted = catalogue.filter { entry -> present.none { it.id == entry.id } && File(folder, entry.fileName).length() == entry.sizeBytes }
-            .map { entry ->
-                InstalledLocalModel(
-                    id = entry.id, title = entry.title, fileName = entry.fileName, path = File(folder, entry.fileName).absolutePath,
-                    sizeBytes = entry.sizeBytes, sha256 = entry.sha256, origin = LocalModelOrigin.CATALOGUE, settings = entry.settings,
-                    scoredByUs = entry.scoredByUs, licenceName = entry.licenceName, installedAt = now(),
-                )
-            }
+        // A model with a file that is gone or not whole any more is not offered.
+        val present = listed.filter { model ->
+            val sizes = listOf(model.sizeBytes) + model.moreFiles.map { it.sizeBytes }
+            model.paths.zip(sizes).all { (path, size) -> File(path).length() == size }
+        }
+        // A catalogue file is moved to its place only after its checksum matched: a model whose files are all found there
+        // but is not listed was checked, and the process ended before the list was written.
+        val adopted = catalogue.filter { entry -> present.none { it.id == entry.id } && entry.files.all(::fileArrived) }
+            .map { entry -> installedOf(entry, now()) }
         val installed = present + adopted
         if (installed.size != listed.size || adopted.isNotEmpty()) runCatching { ModelIndex.writeInstalled(indexFile, installed) }
         installedState.value = installed
@@ -610,25 +670,66 @@ class AndroidLocalModelStore(
                 continue
             }
             known += record.id.value
-            val have = partFile(record.id).length().coerceAtMost(entry.sizeBytes)
+            val have = arrived(entry)
             if (record.running) {
                 launchTransfer(entry, record.allowMobileData, have)
             } else {
-                set(LocalModelDownload.Paused(record.id, have, entry.sizeBytes))
+                set(LocalModelDownload.Paused(record.id, have, entry.totalBytes))
             }
+        }
+        // Files of a model made of several that matched, with no record of the transfer (an earlier version deleted the
+        // record when a later file failed its check): listed as paused, so the owner sees them and can go on or cancel.
+        for (entry in catalogue) {
+            if (entry.id.value in known || installed.any { it.id == entry.id } || entry.files.none(::fileArrived)) continue
+            known += entry.id.value
+            runCatching { ModelIndex.PartRecord(entry.id, entry.totalBytes, running = false, allowMobileData = false).write(recordFile(entry.id)) }
+            set(LocalModelDownload.Paused(entry.id, arrived(entry), entry.totalBytes))
         }
         // Leftover pieces without a record.
         partDir.listFiles { f -> f.name.endsWith(ModelIndex.PART_SUFFIX) }.orEmpty()
-            .filter { it.name.removeSuffix(ModelIndex.PART_SUFFIX) !in known }
+            .filter { it.name.removeSuffix(ModelIndex.PART_SUFFIX).substringBefore(PART_INDEX_MARK) !in known }
             .forEach { it.delete() }
     }
 
+    /** Deletes what is half-fetched of [id] and the record of its transfer. */
     private fun deletePartial(id: LocalModelId) {
-        partFile(id).delete()
+        partFiles(id).forEach { it.delete() }
         recordFile(id).delete()
     }
 
-    private fun partFile(id: LocalModelId): File = File(partDir, id.value + ModelIndex.PART_SUFFIX)
+    /** [deletePartial], and the files of a model made of several that matched while it is not installed. */
+    private fun deleteArrived(id: LocalModelId) {
+        deletePartial(id)
+        val entry = catalogue.firstOrNull { it.id == id } ?: return
+        if (installedState.value.orEmpty().any { it.id == id }) return
+        entry.files.forEach { File(folder, it.fileName).delete() }
+    }
+
+    /** Something of [id] that is not installed is on the phone: half-fetched bytes, a record, or a file that matched. */
+    private fun leftOnDisk(id: LocalModelId): Boolean {
+        if (partFiles(id).isNotEmpty() || recordFile(id).exists()) return true
+        if (installedState.value.orEmpty().any { it.id == id }) return false
+        return catalogue.firstOrNull { it.id == id }?.files?.any(::fileArrived) == true
+    }
+
+    /** A file of a catalogue model that is in its place, whole: it matched its checksum before it was moved there. */
+    private fun fileArrived(file: LocalModelFile): Boolean = File(folder, file.fileName).length() == file.sizeBytes
+
+    /** The bytes of [entry] on the phone: its files in place and what arrived of the others. */
+    private fun arrived(entry: LocalModelCatalogEntry): Long = entry.files.withIndex().sumOf { (index, file) ->
+        if (fileArrived(file)) file.sizeBytes else partFile(entry.id, index).length().coerceAtMost(file.sizeBytes)
+    }
+
+    /**
+     * Where file [index] of model [id] is fetched into: `<id>.part` for the first (or only) file, `<id>+2.part` for the
+     * second. The mark cannot be part of an id.
+     */
+    private fun partFile(id: LocalModelId, index: Int): File =
+        File(partDir, id.value + (if (index == 0) "" else "$PART_INDEX_MARK${index + 1}") + ModelIndex.PART_SUFFIX)
+
+    private fun partFiles(id: LocalModelId): List<File> = partDir.listFiles { f ->
+        f.name.endsWith(ModelIndex.PART_SUFFIX) && f.name.removeSuffix(ModelIndex.PART_SUFFIX).substringBefore(PART_INDEX_MARK) == id.value
+    }.orEmpty().toList()
 
     private fun recordFile(id: LocalModelId): File = File(partDir, id.value + ModelIndex.RECORD_SUFFIX)
 
@@ -652,6 +753,14 @@ class AndroidLocalModelStore(
     private companion object {
         const val BUFFER_BYTES = 256 * 1024
         const val LOW_SPACE_BYTES = 8L * 1024 * 1024
+        const val PART_INDEX_MARK = '+'
+
+        const val ONE_OF_SEVERAL = "This file is one part of a model made of several files. Only a model in a single file can be added from this phone."
+
+        /** "name-00001-of-00002.gguf": one file of a model split in several, which the engine can load only beside the others. */
+        private val SPLIT_NAME = Regex("""-(\d{5})-of-(\d{5})\.gguf$""", RegexOption.IGNORE_CASE)
+
+        fun isOneOfSeveral(name: String): Boolean = SPLIT_NAME.find(name)?.groupValues?.get(2)?.toIntOrNull()?.let { it > 1 } == true
 
         fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 

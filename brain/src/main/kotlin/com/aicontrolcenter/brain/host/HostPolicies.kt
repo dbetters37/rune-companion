@@ -1,5 +1,6 @@
 package com.aicontrolcenter.brain.host
 
+import com.aicontrolcenter.core.localbrain.BrainSpec
 import com.aicontrolcenter.core.localbrain.BrainStop
 import com.aicontrolcenter.core.localbrain.BrainStopped
 import com.aicontrolcenter.core.localbrain.LocalModelId
@@ -48,11 +49,16 @@ internal enum class LoadDecision {
 }
 
 /**
- * D9: before a model is loaded beside another, the phone's free memory is checked; when it is short,
- * the idle engine is stopped first. The numbers are ESTIMATES made on a build machine, not on a
- * phone: how much of a model file a phone keeps in memory of its own is not known yet ("Test this
- * model" reports it). So the rule leans towards trying: a load that does not fit ends only the
- * engine's own process, which the host reports in plain words.
+ * D9: before a model is loaded beside another, two things are checked. First, whether the two fit side by side at
+ * all: together they may take at most [PAIR_SHARE] of the phone's memory, by each model's stated estimate
+ * ([BrainSpec.residentBytes]) or, without one, by its file and window ([needed]). A model that needs most of the phone's
+ * memory (Qwen4 35B-A3B, about 9.5 GB) therefore never shares it with the checker (about 5.5 GB): the idle one is
+ * stopped first, and the two take turns. Second, the phone's free memory now; when it is short, the idle engine is
+ * stopped first as well.
+ *
+ * The numbers are ESTIMATES made on a build machine, not on a phone: how much of a model file a phone keeps in memory of
+ * its own is not known yet ("Test this model" reports it). So the rule for a model alone leans towards trying: a load
+ * that does not fit ends only the engine's own process, which the host reports in plain words.
  */
 internal object MemoryPolicy {
     /** What an engine needs beyond its model file and its window. */
@@ -67,17 +73,38 @@ internal object MemoryPolicy {
      */
     const val TRY_SHARE: Double = 0.5
 
+    /**
+     * Two loaded models may together take at most this share of the phone's memory: 10 GB of the owner's 16 GB, the
+     * rest is Android's, the app's and other apps'. Qwen3.5 4B (about 3.3 GB) and Gemma 4 E4B (about 5.5 GB) fit side
+     * by side; Qwen4 35B-A3B (about 9.5 GB) and either of them do not.
+     */
+    const val PAIR_SHARE: Double = 0.625
+
+    /** The phone's memory when it cannot be read: the owner's phone has 16 GB. */
+    const val ASSUMED_TOTAL_BYTES: Long = 16_000_000_000L
+
     /** What loading a model file of [fileBytes] with a window of [contextWindow] tokens is taken to need. */
     fun needed(fileBytes: Long, contextWindow: Int): Long = fileBytes + contextWindow.toLong() * BYTES_PER_WINDOW_TOKEN + OVERHEAD_BYTES
 
+    /** What [spec] is taken to need: its stated estimate, or [needed] from its first file's size. */
+    fun needed(spec: BrainSpec, fileBytes: Long): Long = spec.residentBytes ?: needed(fileBytes, spec.contextWindow)
+
+    /** True when models that need [neededBytes] and [othersBytes] may be loaded side by side on a phone of [totalBytes]. */
+    fun fitsBeside(neededBytes: Long, othersBytes: Long, totalBytes: Long?): Boolean {
+        val total = totalBytes?.takeIf { it > 0 } ?: ASSUMED_TOTAL_BYTES
+        return neededBytes + othersBytes <= (total * PAIR_SHARE).toLong()
+    }
+
     /**
      * @param reading the phone's memory now; null when it cannot be read (then the model is loaded, alone when
-     *   [oneAtATime]).
+     *   [oneAtATime] or when it does not fit beside the other by the estimates).
      * @param otherLoaded another engine is loaded (it is idle: only one answers at a time).
      * @param oneAtATime the phone stopped an engine twice in a row: only one model is kept loaded.
+     * @param othersBytes what the loaded engines are taken to need ([needed]); 0 when none is loaded.
      */
-    fun decide(neededBytes: Long, reading: MemoryReading?, otherLoaded: Boolean, oneAtATime: Boolean): LoadDecision {
+    fun decide(neededBytes: Long, reading: MemoryReading?, otherLoaded: Boolean, oneAtATime: Boolean, othersBytes: Long = 0): LoadDecision {
         if (otherLoaded && oneAtATime) return LoadDecision.STOP_OTHER_FIRST
+        if (otherLoaded && !fitsBeside(neededBytes, othersBytes, reading?.totalBytes)) return LoadDecision.STOP_OTHER_FIRST
         if (reading == null) return LoadDecision.LOAD
         if (reading.totalBytes in 1 until neededBytes) return if (otherLoaded) LoadDecision.STOP_OTHER_FIRST else LoadDecision.REFUSE
         val room = reading.availableBytes - reading.thresholdBytes

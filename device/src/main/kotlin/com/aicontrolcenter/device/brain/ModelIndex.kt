@@ -2,6 +2,7 @@ package com.aicontrolcenter.device.brain
 
 import com.aicontrolcenter.core.localbrain.InstalledLocalModel
 import com.aicontrolcenter.core.localbrain.LocalModelCatalogEntry
+import com.aicontrolcenter.core.localbrain.LocalModelFile
 import com.aicontrolcenter.core.localbrain.LocalModelId
 import com.aicontrolcenter.core.localbrain.LocalModelOrigin
 import com.aicontrolcenter.core.localbrain.LocalModelSettings
@@ -54,6 +55,7 @@ internal object ModelIndex {
                     scoredByUs = entry?.scoredByUs ?: o.optBoolean("scoredByUs", false),
                     licenceName = entry?.licenceName ?: o.optString("licenceName").takeIf { it.isNotEmpty() },
                     installedAt = o.optLong("installedAt", 0),
+                    moreFiles = moreFilesOf(o.optJSONArray("moreFiles")) ?: return@mapNotNull null,
                 )
             } catch (e: Exception) {
                 null
@@ -75,10 +77,27 @@ internal object ModelIndex {
                     .put("settings", settingsJson(model.settings))
                     .put("scoredByUs", model.scoredByUs)
                     .put("licenceName", model.licenceName ?: "")
-                    .put("installedAt", model.installedAt),
+                    .put("installedAt", model.installedAt)
+                    .put(
+                        "moreFiles",
+                        JSONArray().apply {
+                            model.moreFiles.forEach { put(JSONObject().put("fileName", it.fileName).put("sizeBytes", it.sizeBytes).put("sha256", it.sha256 ?: "")) }
+                        },
+                    ),
             )
         }
         writeAtomically(index, JSONObject().put("version", 1).put("installed", array).toString())
+    }
+
+    /** The other files of a model made of several; null when one of them is unreadable (the entry is then skipped). */
+    private fun moreFilesOf(array: JSONArray?): List<LocalModelFile>? {
+        if (array == null) return emptyList()
+        return (0 until array.length()).map { at ->
+            val o = array.getJSONObject(at)
+            val fileName = o.getString("fileName")
+            if (fileName.contains('/') || fileName.startsWith(".")) return null
+            LocalModelFile(fileName, o.getLong("sizeBytes"), o.optString("sha256").takeIf { it.length == 64 })
+        }
     }
 
     private fun settingsJson(settings: LocalModelSettings): JSONObject = JSONObject()
@@ -87,6 +106,7 @@ internal object ModelIndex {
         .put("windowMarginPercent", settings.windowMarginPercent)
         .put("thinkingBudget", settings.thinkingBudget ?: -1)
         .put("toolCalling", settings.toolCalling)
+        .put("residentBytes", settings.residentBytes ?: -1)
 
     private fun settingsOf(o: JSONObject?): LocalModelSettings {
         if (o == null) return LocalModelSettings()
@@ -97,6 +117,7 @@ internal object ModelIndex {
                 windowMarginPercent = o.optInt("windowMarginPercent", LocalModelSettings.DEFAULT_WINDOW_MARGIN_PERCENT),
                 thinkingBudget = o.optInt("thinkingBudget", -1).takeIf { it >= 0 },
                 toolCalling = o.optBoolean("toolCalling", true),
+                residentBytes = o.optLong("residentBytes", -1).takeIf { it > 0 },
             )
         } catch (e: IllegalArgumentException) {
             LocalModelSettings()

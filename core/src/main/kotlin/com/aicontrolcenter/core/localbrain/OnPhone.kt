@@ -94,7 +94,7 @@ object OnPhoneModels {
         capabilities = capabilities(installed.settings),
         source = ModelSource.IMPORTED_FILE,
         localPath = installed.path,
-        sizeBytes = installed.sizeBytes,
+        sizeBytes = installed.totalBytes,
         enabled = existing?.enabled ?: true,
         status = ModelStatus.AVAILABLE,
         notes = existing?.notes ?: "",
@@ -112,7 +112,7 @@ object OnPhoneModels {
         displayName = installed.title,
         capabilities = capabilities(installed.settings),
         ownedBy = PROVIDER_NAME,
-        sizeBytes = installed.sizeBytes,
+        sizeBytes = installed.totalBytes,
     )
 }
 
