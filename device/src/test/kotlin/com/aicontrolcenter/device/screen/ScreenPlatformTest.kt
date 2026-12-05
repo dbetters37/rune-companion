@@ -80,6 +80,11 @@ class ScreenPlatformTest {
         assertEquals(setOf("com.oem.installer", "com.oem.permissions", "com.vault.passwords"), protected.resolved)
         assertFalse(protected.isProtected("com.oem.settings"))
         assertFalse(protected.isProtected("com.oem.appinfo"))
+        // But they count as Android's Settings, so their dangerous pages ask and this app's own page there is refused.
+        assertTrue(protected.isSettings("com.oem.settings"), protected.settings.toString())
+        assertTrue(protected.isSettings("com.oem.appinfo"), protected.settings.toString())
+        assertFalse(protected.isSettings("com.example.notes"))
+        assertFalse(protected.isSettings("com.oem.installer"))
         assertTrue(protected.isProtected("com.oem.installer"))
         assertTrue(protected.isProtected(device.ownPackage), "this app is always protected")
         assertTrue(protected.isProtected("com.android.systemui"), "the static floor stays")

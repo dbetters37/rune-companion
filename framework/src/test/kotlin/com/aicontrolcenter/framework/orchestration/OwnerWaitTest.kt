@@ -154,13 +154,14 @@ class OwnerWaitTest {
         team.settle(MINUTE_MS)
         app.cancel() // the app is killed: nothing records that the work stopped
         team.settle(MINUTE_MS)
-        // As the store was when it died: the task waiting for the owner, the question open.
+        // As the store was when it died: the task waiting for the owner, the question open. It is a shell command under
+        // the owner's "ask me before each shell command", one of the approvals start-up withdraws rather than allows.
         val work = team.work(objective.id).single()
         team.tasks.update(work.id) { it.copy(status = TaskStatus.WAITING_FOR_OWNER) }
         val now = team.world.clock.now()
         val open = OwnerRequest(
-            id = RequestId("req_open"), kind = OwnerRequestKind.APPROVAL, agentId = team.researcher.id, toolId = ToolId("test.guarded"),
-            capability = guarded, risk = RiskLevel.CONSEQUENTIAL, summary = "Use the guarded tool", taskId = work.id, rootId = objective.id,
+            id = RequestId("req_open"), kind = OwnerRequestKind.APPROVAL, agentId = team.researcher.id, toolId = ToolId("scripts.run_shell"),
+            capability = guarded, risk = RiskLevel.CONSEQUENTIAL, summary = "Run the shell command \"ls\"", taskId = work.id, rootId = objective.id,
             createdAt = now, expiresAt = now + 30 * MINUTE_MS,
         )
         team.world.requests.create(open)

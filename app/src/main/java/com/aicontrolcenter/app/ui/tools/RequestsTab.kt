@@ -114,7 +114,7 @@ fun RequestsTab(state: RequestsUiState, actions: RequestsActions) {
                     EmptyState(
                         icon = AppIcons.History,
                         title = "No requests yet",
-                        message = "When an agent needs a permission, or your approval for something hard to undo, the request and your answer are kept here.",
+                        message = "When an agent asks before a message to someone, buying or paying, or a dangerous setting, the request and your answer are kept here.",
                     )
                 }
             }

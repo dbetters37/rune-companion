@@ -140,8 +140,8 @@ class RoutinesSettingsViewModel(
 
         const val CONFIRM_ROUTINES: String =
             "Routines then start their objectives at their times by themselves, also while you are not looking at the phone. " +
-                "They use your models and count towards today's limits. Every permission and every action that is hard to " +
-                "undo is still asked for."
+                "They use your models and count towards today's limits. Agents ask you only before a message to someone, " +
+                "buying or paying, or a dangerous setting."
 
         const val CONFIRM_PICK_UP: String =
             "New text files in the folders you chose are then saved into memory by themselves, about once a day, while nobody " +

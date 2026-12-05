@@ -172,7 +172,7 @@ class WorkspaceViewModel(
             is DocResult.Ok -> {
                 activity.record(
                     ActivityType.USER_ACTION, "File imported into the workspace: ${target.value}",
-                    "${formatBytes(result.value.sizeBytes ?: 0)}. Agents can read it; changing it needs their workspace permission.",
+                    "${formatBytes(result.value.sizeBytes ?: 0)}. Agents can read and change it.",
                 )
                 "Imported as “${target.name}”."
             }

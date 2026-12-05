@@ -38,8 +38,9 @@ waiting for you when this version started is closed as allowed and logged.
 or tool calls per task, questions to teammates, revision rounds, attempts, delegation depth, or
 time, for any team, in the cloud or on this phone. Older settings that held such numbers still
 load and are not used. What stops work: your Stop, Pause and Cancel; today's limits for cloud
-models; and the stuck-loop guards: an agent that makes the same tool call with the same arguments
-and gets the same answer 3 times in a row is stopped ("going round in circles"); a step that fails
+models; and the stuck-loop guards: an agent that makes the same tool call, or the same short cycle
+of up to 5 calls (read the screen, tap Next, nothing changes, again), with the same arguments and
+the same answers 3 times in a row is stopped ("going round in circles"); a step that fails
 the same way 3 times in a row is not tried again; a reviewer that asks for the same changes, or
 rejects for the same reasons, twice in a row hands the result to the Director. The objective
 screen shows that the team is working and for how long. When Local-only mode blocks the team's
@@ -67,7 +68,7 @@ A normal app cannot do these. The app does not attempt them.
 | Use Android's built-in "computer control" for AI assistants | Reserved for pre-installed assistants | Accessibility service on the real screen |
 | Read another app's private files, databases or tokens | Blocked by the app sandbox, also for all-files access | That app's own export or share feature, or what is visible on screen |
 | Read password fields, secure windows (banking, DRM), or views an app marks as sensitive | Hidden from accessibility services that are not assistive tools. On Android 16+ gestures onto such views are dropped | None. The agent hands back to you |
-| Grant itself permissions or special access | Only you can toggle these in system settings | Tools > All tools shows whether Android allows photo access, "Install unknown apps" and Termux commands, and opens Android's own permission dialog or the exact settings page; you decide there. The operator is forbidden from driving Settings, the permission dialog or the installer |
+| Grant itself permissions or special access | Only you can toggle these in system settings | Tools > All tools shows whether Android allows photo access, "Install unknown apps" and Termux commands, and opens Android's own permission dialog or the exact settings page; you decide there. The operator never drives Android's permission dialog or the installer; it may use the Settings app, and its dangerous pages ask you first |
 | Install or uninstall apps silently | Every first-time install and every uninstall shows a system confirmation | The system dialog, after the app's own confirmation |
 | Complete purchases | No API | The agent can navigate to the purchase; the final confirmation is yours |
 | Run downloaded or generated native programs | Blocked for apps targeting Android 10+ on Android 10 and later. On Android 9 a program saved in the workspace can still be run by a shell command | An embedded JavaScript sandbox, shell scripts with system tools inside the app sandbox, or Termux through its official `RUN_COMMAND` intent |
@@ -207,8 +208,9 @@ do it.
 - **Shell commands.** Three things hold for every command, however it is written, (1) to (3),
   and two more hold in the form that is stated with them, (4) and (5).
   (1) Each command is written to the activity log with its exact text. Since 5 December 2026
-  (the owner's choice) you are not asked before each command: it runs once the agent has the
-  permission "Run shell commands". Turn on Settings › Phone operator › "Ask me before each shell
+  (the owner's choice) you are not asked before each command: an agent with the shell tool
+  switched on runs it. A command that sends a text, places a call or sends an email (for example
+  `termux-sms-send`, `termux-telephony-call`, `mail`) always asks. Turn on Settings › Phone operator › "Ask me before each shell
   command" to be asked every time again, with the exact text of the command (Termux commands
   follow the same switch). Local-only mode, Phone operator off and Stop still stop commands.
   Android's system commands (`am`, `pm`, `cmd`, `monkey`, `input`, `settings`, `svc`, `wm`,

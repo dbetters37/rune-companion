@@ -321,12 +321,13 @@ interface OwnerRequestQueue {
     suspend fun closeOverdue(at: Long, note: String?): List<OwnerRequest>
 
     /**
-     * Closes every PENDING PERMISSION request as APPROVED with [note] and no scope (no grant is stored or implied):
-     * since 5 December 2026 agents have every permission their tools need, so such a question is no longer needed and
-     * is closed as allowed. Returns those it closed, oldest first. Used once at start-up for requests an earlier
-     * version of the app raised.
+     * Closes every PENDING PERMISSION request, and every PENDING APPROVAL that [approvalNoLongerNeeded] accepts, as
+     * APPROVED with [note] and no scope (no grant is stored or implied): since 5 December 2026 agents have every
+     * permission their tools need and are asked only before messages, payments and dangerous settings, so such a
+     * question is no longer needed and is closed as allowed. Returns those it closed, oldest first. Used once at
+     * start-up for requests an earlier version of the app raised.
      */
-    suspend fun closePermissionsNoLongerNeeded(at: Long, note: String): List<OwnerRequest>
+    suspend fun closePermissionsNoLongerNeeded(at: Long, note: String, approvalNoLongerNeeded: (OwnerRequest) -> Boolean = { false }): List<OwnerRequest>
 
     /**
      * Closes every PENDING request as CANCELLED. Returns those it closed, oldest first. The app's

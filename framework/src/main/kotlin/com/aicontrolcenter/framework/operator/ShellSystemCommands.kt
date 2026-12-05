@@ -52,9 +52,9 @@ internal object ShellSystemCommands {
     private const val SCREEN = "To read, tap, type or scroll in another app use the screen tools: screen_read first, then screen_tap, " +
         "screen_type or screen_scroll."
     private const val PICTURE = "To take a picture of an app's screen use screen_screenshot."
-    // The Settings app is a protected app (ConsequentialControls.PROTECTED_PACKAGES): no agent may operate its screen.
-    private const val SYSTEM_STATE = "No tool changes Android's system settings, and agents cannot operate the Settings app. " +
-        "Tell the owner which setting to change."
+    // Since 5 December 2026 the Settings app is operated like any app the owner authorised; its dangerous pages ask the owner.
+    private const val SYSTEM_STATE = "To change one of Android's settings, open the Settings app with apps_open and use the screen tools " +
+        "(screen_read, then screen_tap). Dangerous pages (reset, screen lock, accounts, special powers for apps) ask the owner first."
     private const val CALLS = "To call or text someone use apps_dial or apps_compose_sms."
 
     /** Each system command and the tool to use instead. */

@@ -11,6 +11,7 @@ import com.aicontrolcenter.app.ui.approvals.RequestChoice
 import com.aicontrolcenter.core.AgentId
 import com.aicontrolcenter.core.RequestId
 import com.aicontrolcenter.core.TaskId
+import com.aicontrolcenter.core.ToolId
 import com.aicontrolcenter.core.activity.ActivityType
 import com.aicontrolcenter.core.llm.ToolCallRequest
 import com.aicontrolcenter.core.operator.OperatorCapabilities
@@ -55,7 +56,12 @@ class AppGraphOperatorTest {
     @Test
     fun `requests left open when the app stopped are withdrawn at start-up, before anything runs`() = runTest(mainRule.dispatcher) {
         val app = started()
-        app.raise(sampleApproval(AgentId("agt_gone"), createdAt = app.clock.current, minutes = 240), waiting = false)
+        // A shell command under the owner's "ask me before each shell command": still one of the owner's cases, so withdrawn.
+        val shell = sampleApproval(AgentId("agt_gone"), createdAt = app.clock.current, minutes = 240)
+            .copy(toolId = ToolId("scripts.run_shell"), summary = "Run the shell command \"ls\"")
+        app.raise(shell, waiting = false)
+        // Deleting files is no longer asked: an earlier version's approval for it is closed as allowed.
+        app.raise(sampleApproval(AgentId("agt_gone"), id = "req_delete", createdAt = app.clock.current, minutes = 240), waiting = false)
         // Raised by work the owner restarted before start-up finished: a live call waits for it (INT-4).
         app.raise(samplePermission(AgentId("agt_gone"), createdAt = app.clock.current, minutes = 240))
 
@@ -64,6 +70,9 @@ class AppGraphOperatorTest {
         val request = assertNotNull(app.ownerRequestStore.get(RequestId("req_approval")))
         assertEquals(OwnerRequestStatus.CANCELLED, request.status)
         assertEquals(OperatorTaskHooks.STOPPED_NOTE, request.decisionNote)
+        val delete = assertNotNull(app.ownerRequestStore.get(RequestId("req_delete")))
+        assertEquals(OwnerRequestStatus.APPROVED, delete.status)
+        assertEquals(OperatorTaskHooks.NO_LONGER_NEEDED_NOTE, delete.decisionNote)
         // A permission question (no longer asked since 5 December 2026) is closed as allowed, whoever waits for it.
         val permission = assertNotNull(app.ownerRequestStore.get(RequestId("req_permission")))
         assertEquals(OwnerRequestStatus.APPROVED, permission.status)

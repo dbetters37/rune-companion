@@ -579,6 +579,34 @@ What the review found and what was fixed:
 
 - Shell and Termux commands now run without asking you each time; turn on Settings › Phone operator › "Ask me before each shell command" to be asked again (checked with unit tests only, not yet on a phone).
 
+## 0.6.0-preview7: no questions except the list, no work limits
+
+- **What asks you.** Agents ask you only before: sending a text, an email or a chat message, or
+  making a call; buying or paying anything; and dangerous Settings pages (factory reset, screen
+  lock and fingerprint, removing an account, giving other apps special powers such as device
+  admin, accessibility, notification access, installing unknown apps or default apps). Shell
+  commands ask only while you keep "Ask me before each shell command" on.
+- **What no longer asks.** No permission questions per agent or per task, and no "Allow just
+  this once": agents simply have every tool you switched on for them. Files, scripts,
+  JavaScript, opening apps, taps in ordinary apps, web pages and the rest run without asking;
+  each is still in the activity log, and what used to ask is logged as "Done without asking".
+- **Still never done:** typing into password fields, using the lock screen, operating this app.
+  Android's own dialogs (permissions, installing apps) stay Android's.
+- **No work limits.** No count of tasks, messages, model calls or tool calls and no time limit
+  stops an objective or a chat, and an agent's own "delegation depth" is no longer read. What
+  stops work: your Stop, Pause and Cancel, Phone operator off, today's money limit for cloud
+  models, and the loop guard, which now also stops a short cycle of calls that keeps getting the
+  same answers (for example read the screen, tap Next, nothing changes, again and again).
+- **Old data.** Permission questions and approvals left waiting by an earlier version that are no
+  longer needed are closed as allowed at start-up and logged; old permissions and backups still
+  load.
+- **How it was checked:** unit and screen tests on the build machine only (word lists, Settings
+  pages and phone apps on made-up screens). Not checked on a phone or emulator: whether real
+  apps' buttons and Settings pages are read as expected, so a question may still be missing or
+  extra on some phones. Measured on the build machine: 4,330 unit and screen tests, 0 failed
+  (1 skipped), every module run again from scratch; the debug and the signed release build
+  succeeded.
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and

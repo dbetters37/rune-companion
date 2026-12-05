@@ -211,7 +211,7 @@ fun WorkspaceScreen(state: WorkspaceUiState, navigation: WorkspaceNavigation, ac
                     Crumbs(state.crumbs, navigation.onOpenCrumb)
                     if (state.path.isRoot) {
                         Text(
-                            "The agents' own folder inside this app. Every agent may read it; changing it needs your permission. " +
+                            "The agents' own folder inside this app. Every agent may read and change it without asking. " +
                                 "Nothing here leaves the phone unless you share it.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -443,7 +443,7 @@ fun WorkspaceTrashScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     Text(
                         "What you or agents moved to the trash, newest first. Restoring puts an item back where it was. Emptying deletes " +
-                            "everything here for good; an agent can only ask you to do that.",
+                            "everything here for good. Agents can empty it too, without asking; the activity log shows when.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

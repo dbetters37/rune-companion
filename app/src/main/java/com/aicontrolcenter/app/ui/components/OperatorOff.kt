@@ -40,7 +40,8 @@ object OperatorOffTexts {
     const val REFUSED: String = "Refused because Phone operator is off. Turn it on, then ask again."
     const val TURN_ON: String = "Turn on"
     const val OPEN_SETTINGS: String = "Open Settings"
-    const val TURNED_ON: String = "Phone operator is on. Agents still ask your permission for each phone tool."
+    const val TURNED_ON: String = "Phone operator is on. Agents use their phone tools without asking, except before a message to " +
+        "someone, buying or paying, or a dangerous setting."
 
     /**
      * True when [code], the refusal code of a tool call (stored with its result and in its log line), says the app refused

@@ -54,14 +54,21 @@ class RequestLifecycleTest {
     /** A call that waits for the owner's yes (it would send a message to a person). */
     private val asking = RiskLevel.CONSEQUENTIAL
 
-    /** A request as an earlier run of the app left it: pending in the store, with no waiter in this process. */
-    private suspend fun BrokerFixture.leftByEarlierRun(kind: OwnerRequestKind = OwnerRequestKind.APPROVAL): OwnerRequest {
+    /**
+     * A request as an earlier run of the app left it: pending in the store, with no waiter in this process. With
+     * [stillAsked], an approval for a call that is still one of the owner's cases (a tap on "Send"), which start-up
+     * withdraws rather than closing as allowed.
+     */
+    private suspend fun BrokerFixture.leftByEarlierRun(kind: OwnerRequestKind = OwnerRequestKind.APPROVAL, stillAsked: Boolean = false): OwnerRequest {
         val now = clock.now()
         val request = OwnerRequest(
             id = RequestId("req_dead"), kind = kind, agentId = agent.id, toolId = deleteInFolder.id, capability = OperatorCapabilities.FOLDERS_WRITE,
             constraint = inFolder, risk = RiskLevel.CONSEQUENTIAL, summary = "Delete \"old.txt\" in Reports", createdAt = now - MINUTE,
             expiresAt = now + 4 * 60 * MINUTE, agentName = agent.name, toolTitle = deleteInFolder.title, taskId = TaskId("tsk_work"),
-        )
+        ).let {
+            if (!stillAsked) it
+            else it.copy(toolId = tap.id, capability = OperatorCapabilities.SCREEN_OPERATE, constraint = CapabilityConstraint.None, summary = "Tap \"Send\" in \"Messages\"", toolTitle = tap.title)
+        }
         requests.create(request)
         return request
     }
@@ -106,7 +113,7 @@ class RequestLifecycleTest {
     @Test
     fun `start-up withdraws the requests of an earlier run, never one a live call raised before start-up finished`() = runTest {
         val f = fixture()
-        val dead = f.leftByEarlierRun()
+        val dead = f.leftByEarlierRun(stillAsked = true)
         val fresh = f.start(f.writeFolder, f.assessment(asking))
         val live = f.requests.observePending().first().single { it.id != dead.id }
         val hooks = OperatorTaskHooks(f.requests, f.grants, f.waiters, f.activity, f.clock)

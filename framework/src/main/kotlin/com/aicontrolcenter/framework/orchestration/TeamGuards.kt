@@ -13,9 +13,9 @@ import com.aicontrolcenter.core.tasks.Participant
  * result the calling model reads and the STATUS message recorded for the owner.
  *
  *  - Depth: the objective sets no delegation depth any more ([ObjectiveLimits.NO_COUNT_LIMIT]); an
- *    older limit is still honoured if one is given. Delegating respects every agent's own
- *    [com.aicontrolcenter.core.agents.DelegationPolicy.maxDepth]: the new task may not be more levels below
- *    an agent of the chain than that agent allows.
+ *    older limit is still honoured if one is given. An agent's own stored
+ *    [com.aicontrolcenter.core.agents.DelegationPolicy.maxDepth] is not read since 5 December 2026: the
+ *    cycle guard keeps every agent at most once in a chain, which bounds it by the size of the team.
  *  - Cycles: no agent that is already in the chain (or is the caller) may be asked or handed work.
  *  - Size: the objective's task and message limits, when the owner set them (none by default).
  *  - Repetition: the same sender asking the same recipient a near-identical question (or
@@ -34,18 +34,6 @@ internal object TeamGuards {
         return if (hop > limits.maxDelegationDepth) {
             "this would be hop $hop of agent-to-agent work, and the limit for this objective is ${limits.maxDelegationDepth}. Finish the task with what you have."
         } else null
-    }
-
-    /** [newChain] is the chain of the task to be created, ending with the caller; [profiles] are the current profiles of its agents. */
-    fun policyDepth(newChain: List<AgentId>, profiles: Map<AgentId, AgentProfile>): String? {
-        newChain.forEachIndexed { index, id ->
-            val levelsBelow = newChain.size - index
-            val profile = profiles[id] ?: return@forEachIndexed
-            if (levelsBelow > profile.delegation.maxDepth) {
-                return "${profile.name} allows delegation only ${profile.delegation.maxDepth} level(s) below it, and this would be $levelsBelow."
-            }
-        }
-        return null
     }
 
     fun cycle(callerChain: List<AgentId>, caller: AgentId, target: AgentProfile): String? = when (target.id) {

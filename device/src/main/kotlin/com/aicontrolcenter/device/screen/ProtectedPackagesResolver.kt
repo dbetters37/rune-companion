@@ -37,11 +37,14 @@ object ProtectedPackagesResolver {
         }
         defaultAutofillService(app)?.let(found::add)
         // The Settings app is operated like any authorised app since 5 December 2026; its dangerous pages ask the owner.
+        // Every package that handles one of its screens counts as Settings (an OEM may serve security or app info apart).
         val settings = sortedSetOf<String>()
-        try {
-            pm.activitiesFor(QueriedIntent.SETTINGS.intent()).mapNotNullTo(settings) { it.activityInfo?.packageName }
-        } catch (_: RuntimeException) {
-            // The static list of Settings packages still applies.
+        for (query in QueriedIntent.settingsScreens) {
+            try {
+                pm.activitiesFor(query.intent()).mapNotNullTo(settings) { it.activityInfo?.packageName }
+            } catch (_: RuntimeException) {
+                // The static list of Settings packages still applies.
+            }
         }
         return ProtectedPackages(ownPackage = app.packageName, resolved = found, settings = settings - found)
     }

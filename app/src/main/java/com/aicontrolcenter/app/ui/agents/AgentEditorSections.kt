@@ -223,7 +223,7 @@ internal fun ToolsEditor(state: AgentEditorUiState, actions: AgentEditorActions)
                     }
                 } else {
                     Text(
-                        "Once the agent exists, its permissions are listed in Tools › Allowed.",
+                        "Agents need no permissions: every tool switched on can be used. Older permissions are listed in Tools › Allowed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.sm),
@@ -455,14 +455,6 @@ internal fun DelegationEditor(state: AgentEditorUiState, actions: AgentEditorAct
                     onCheckedChange = { on ->
                         actions.onEdit { it.copy(delegation = it.delegation.copy(canRequestAssistance = on)) }
                     },
-                )
-                RowDivider()
-                StepperRow(
-                    title = "Delegation depth",
-                    description = "How many levels of delegation are allowed below this agent.",
-                    value = delegation.maxDepth,
-                    onValueChange = { depth -> actions.onEdit { it.copy(delegation = it.delegation.copy(maxDepth = depth)) } },
-                    range = 0..10,
                 )
                 state.issue(AgentField.DELEGATION)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

@@ -443,7 +443,7 @@ class ScreenControlViewModel(
         applyAccess(grants, agentId, CapabilityConstraint.App(packageName), KIND, level) ?: when (level) {
             AccessLevel.NONE -> "No access any more. Its permissions for this app were removed."
             AccessLevel.READ -> "May now see this app's screen."
-            AccessLevel.CHANGE -> "May now see and use this app's screen. Its actions still ask you as set for this app."
+            AccessLevel.CHANGE -> "May now see and use this app's screen. Its actions run without asking, except a message to someone, buying or paying, or a dangerous setting."
         }
     }
 

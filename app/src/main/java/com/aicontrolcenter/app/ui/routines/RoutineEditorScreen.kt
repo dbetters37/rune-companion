@@ -396,7 +396,7 @@ private fun WhileItRunsSection(state: RoutineEditorUiState, actions: RoutineEdit
             }
             RowDivider()
             Text(
-                "Every permission and every action that is hard to undo is still asked for, and today's limits apply.",
+                "Agents ask you only before a message to someone, buying or paying, or a dangerous setting, and today's money limits apply.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = Spacing.sm),
@@ -492,9 +492,10 @@ internal const val SCREENS_ON: String =
     "On: during this routine agents may read and tap the screens of apps you authorised, also while you may not be looking."
 
 internal const val SCREENS_WARNING: String =
-    "Screen actions work only while the phone's screen is on and unlocked, and every tap that is hard to undo still asks you."
+    "Screen actions work only while the phone's screen is on and unlocked. A tap that sends a message, buys or pays, or changes " +
+        "a dangerous setting asks you first."
 
 internal const val SCREENS_CONFIRM: String =
-    "While it runs, agents may then read and tap other apps' screens, also while you may not be looking. Each app still needs " +
-        "your permission, every tap that is hard to undo still asks you, and screen actions work only while the screen is on " +
-        "and unlocked."
+    "While it runs, agents may then read and tap the screens of apps you authorised, also while you may not be looking. A tap " +
+        "that sends a message, buys or pays, or changes a dangerous setting asks you first, and screen actions work only while " +
+        "the screen is on and unlocked."

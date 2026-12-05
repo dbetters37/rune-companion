@@ -1,5 +1,7 @@
 package com.aicontrolcenter.framework.operator
 
+import com.aicontrolcenter.core.operator.OwnerAskRules
+import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.operator.TermuxAvailability
 import com.aicontrolcenter.core.tools.ActionAssessment
 import com.aicontrolcenter.core.tools.OwnerAsk
@@ -13,7 +15,8 @@ import kotlinx.serialization.json.JsonObject
 internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool(
     "termux.run", "Run a Termux command",
     "Runs one command in the Termux app (bash, in Termux's home folder) and returns its output. Needs Termux installed and set up " +
-        "by the owner. It runs without asking the owner, unless the owner turned asking on. The command can use the internet, so it " +
+        "by the owner. It runs without asking the owner, unless the owner turned asking on or it sends a text, calls or emails " +
+        "(termux-sms-send, termux-telephony-call, mail programs): that waits for the owner's yes. The command can use the internet, so it " +
         "is blocked in local-only mode. A command that failed is refused if repeated unchanged in the same task.",
     objectSchema("command") {
         stringProp("command", "The command, e.g. \"python3 --version\".")
@@ -30,9 +33,14 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         val failedScope = "termux|$task"
         d.failedCommands.refusal(failedScope, command, d.failedCommands.runCount(failedScope), limits.timeoutMs, d.clock.now(), "no other Termux command has run")
             ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
-        // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
+        // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on,
+        // or the command sends a text, places a call or sends an email (Termux:API helpers, mail programs): those always ask.
         val ownerAsks = d.settings().askBeforeEachShellCommand
-        val risk = if (ownerAsks) RiskLevel.CONSEQUENTIAL else spec.risk
+        val programs = runCatching { ShellCommands.read(command, ShellCommands.Places(emptyList(), RelativePath.ROOT), everyWord = false).programs.map { it.name } }
+            .getOrDefault(emptyList())
+        val message = OwnerAskRules.forCommand(programs, command)
+        val ask = message?.ask ?: if (ownerAsks) OwnerAsk.OWNER_SETTING else null
+        val risk = if (ask != null) RiskLevel.CONSEQUENTIAL else spec.risk
         val summary = "Run the command ${q(command)} in Termux"
         val details = listOf(
             "Command: ${q(command)}",
@@ -40,7 +48,7 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
                 "started in the background, until they end.",
             "It runs with everything Termux can reach: its own files, its installed programs, and shared storage if you allowed Termux that.",
             "It can use the internet: whatever it can read, it can send anywhere.",
-        )
+        ) + listOfNotNull(message?.let { "Asked because ${it.reason}." })
         val availability = d.termux.availability()
         val problem = when (availability) {
             TermuxAvailability.NOT_INSTALLED -> "Termux is not installed."
@@ -51,7 +59,7 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         return assessment(
             summary,
             risk = risk,
-            ask = if (ownerAsks) OwnerAsk.OWNER_SETTING else null,
+            ask = ask,
             prepared = prepared(check = { if (d.termux.availability() == TermuxAvailability.READY) null else "Termux is no longer available" }) { ctx ->
                 d.egress.handedOver(
                     ctx, "Command handed to Termux (it can use the internet)",

@@ -146,9 +146,11 @@ abstract class OperatorTool(
         dataGoesTo: String? = null,
         leadsTo: String? = null,
         ask: OwnerAsk? = null,
+        wouldHaveAsked: String? = null,
     ) = ActionAssessment(
         risk = maxOf(risk, spec.risk), summary = summary, details = details, constraint = constraint,
         dataGoesTo = dataGoesTo, prepared = prepared, leadsTo = leadsTo, ask = ask,
+        wouldHaveAsked = wouldHaveAsked.takeIf { ask == null },
     )
 
     /** A prepared call of this tool; [afterOwner] replaces [check] right after the owner answered a request for it. */

@@ -126,6 +126,12 @@ data class ActionAssessment(
      * rule ([OwnerAsk]) and the owner's own shell setting set it.
      */
     val ask: OwnerAsk? = null,
+    /**
+     * Why an earlier version of the app would have asked the owner before this call, when it no longer does (a tap on
+     * "Delete", any action in an app left on "ask before every action"). The call runs without asking; the broker logs
+     * it as "Done without asking" with this reason. Null: it would not have asked, or it still asks ([ask]).
+     */
+    val wouldHaveAsked: String? = null,
 )
 
 /**

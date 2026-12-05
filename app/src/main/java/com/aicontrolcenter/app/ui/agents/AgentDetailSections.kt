@@ -207,8 +207,9 @@ internal fun ToolsSection(agent: AgentDetailUi, onOpenPermissions: () -> Unit, o
                 }
             }
             Text(
-                "Switch tools on or off in the editor. A tool switched on still needs its permission, which the agent asks you " +
-                    "for. Memory tools only reach what the memory policy below allows.",
+                "Switch tools on or off in the editor. A tool switched on can be used without asking you, except before a " +
+                    "message to someone, buying or paying, or a dangerous setting. Memory tools only reach what the memory policy " +
+                    "below allows.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = Spacing.sm),
@@ -259,7 +260,6 @@ internal fun PolicySections(agent: AgentDetailUi, onOpenMemories: () -> Unit) {
         AppCard {
             KeyValueRow("May delegate", if (profile.delegation.canDelegate) "Yes" else "No")
             KeyValueRow("May ask for assistance", if (profile.delegation.canRequestAssistance) "Yes" else "No")
-            KeyValueRow("Delegation depth", profile.delegation.maxDepth.toString())
         }
     }
 }

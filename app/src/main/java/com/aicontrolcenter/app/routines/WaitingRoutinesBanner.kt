@@ -154,7 +154,7 @@ class WaitingRoutinesViewModel(
             if (run.objectiveText.trim().length > MAX_OBJECTIVE_SHOWN) append("…")
             append("\"\n\nIt uses your models and counts towards today's limits. ")
             append(if (run.allowScreenActions) "It may use other apps' screens." else "It may not use other apps' screens.")
-            append(" Every permission and every action that is hard to undo is still asked for.")
+            append(" Agents ask you only before a message to someone, buying or paying, or a dangerous setting.")
         }
 
         private const val MAX_OBJECTIVE_SHOWN = 400

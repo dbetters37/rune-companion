@@ -3,6 +3,7 @@ package com.aicontrolcenter.framework.operator
 import com.aicontrolcenter.core.operator.CommandOutcome
 import com.aicontrolcenter.core.operator.CommandTurn
 import com.aicontrolcenter.core.operator.DocResult
+import com.aicontrolcenter.core.operator.OwnerAskRules
 import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.tools.ActionAssessment
 import com.aicontrolcenter.core.tools.OwnerAsk
@@ -61,7 +62,6 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
             ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
         // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
         val ownerAsks = d.settings().askBeforeEachShellCommand
-        val risk = if (ownerAsks) RiskLevel.CONSEQUENTIAL else spec.risk
         // Read before anything of the workspace is looked at: the command runs only if nothing changed the workspace
         // through this app from here until it has ended (G1), however the command names what it runs.
         val seen = d.workspace.changeCount()
@@ -85,10 +85,13 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
         // nothing of other commands); the executor gives it back when the call ends. A command assessed while another
         // one waits or runs is refused there, before anyone is asked.
         val slot = ShellSlot(d)
+        // A command that sends a text, places a call or sends an email (mail programs, Termux:API helpers) always asks.
+        val message = OwnerAskRules.forCommand(found.programs, command)
+        val ask = message?.ask ?: if (ownerAsks) OwnerAsk.OWNER_SETTING else null
         return assessment(
             summary,
-            risk = risk,
-            ask = if (ownerAsks) OwnerAsk.OWNER_SETTING else null,
+            risk = if (ask != null) RiskLevel.CONSEQUENTIAL else spec.risk,
+            ask = ask,
             prepared = prepared(beforeAsked = { slot.take() }, ended = { slot.giveBack() }, check = {
                 val now = WorkspaceStates.of(d.workspace, dir)
                 // First the counter: any change through this app since the question was put, to a file the command names or not.
@@ -130,7 +133,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
                     is CommandTurn.Ran -> ScriptTools.deniedFirst(ran, turn.overLimit?.let { turn.result.copy(content = turn.result.content + "\nNote: $it") } ?: turn.result)
                 }
             },
-            details = details + preview(found, plain),
+            details = details + preview(found, plain) + listOfNotNull(message?.let { "Asked because ${it.reason}." }),
             dataGoesTo = GOES_TO,
         )
     }
@@ -154,7 +157,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
     )
 
     /** What was found for one command: the entries, further checks that must still hold when it runs, and notes for the owner. */
-    private class Found(val named: List<Named>, val pins: List<suspend () -> String?>, val notes: List<String>)
+    private class Found(val named: List<Named>, val pins: List<suspend () -> String?>, val notes: List<String>, val programs: List<String> = emptyList())
 
     /**
      * One text that was read: the command line ([file] null) or a script it runs, with what
@@ -224,6 +227,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
         val pins = ArrayList<suspend () -> String?>()
         val notes = ArrayList<String>()
         val texts = ArrayList<Text>()
+        val programs = ArrayList<String>()
         // R3: a name reference in one text and a shell started in another (the command and a script it runs) count together.
         var nameReference = false
         var startsShell = false
@@ -238,6 +242,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
             reading.doubts.firstOrNull()?.let { throw ToolCallRejected(doubtRefusal(it, node.file)) }
             node.changes = reading.unsettledBy != null
             texts += node
+            programs += reading.programs.map { it.name }
             nameReference = nameReference || reading.nameReference
             startsShell = startsShell || reading.startsShell
             return reading
@@ -348,7 +353,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
             if (node.relativeScripts.isNotEmpty() && node.unsettled()) throw ToolCallRejected(unsettledRefusal(node.relativeScripts.first(), node.file))
         }
         if (nameReference && startsShell) throw ToolCallRejected(doubtRefusal(ShellCommands.DOUBT_NAME_REFERENCE, null))
-        return Found(named.values.toList(), pins, notes)
+        return Found(named.values.toList(), pins, notes, programs.distinct())
     }
 
     private suspend fun isFolder(path: RelativePath): Boolean = path.isRoot || (d.workspace.stat(path) as? DocResult.Ok)?.value?.isFolder == true

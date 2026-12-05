@@ -1,12 +1,14 @@
 package com.aicontrolcenter.framework.operator
 
 import com.aicontrolcenter.core.AgentId
+import com.aicontrolcenter.core.operator.ConsequentialControls
 import com.aicontrolcenter.core.operator.DocResult
 import com.aicontrolcenter.core.operator.FrontState
 import com.aicontrolcenter.core.operator.GlobalAction
 import com.aicontrolcenter.core.operator.OperatorApp
 import com.aicontrolcenter.core.operator.OwnerAskRules
 import com.aicontrolcenter.core.operator.RelativePath
+import com.aicontrolcenter.core.operator.ScreenActionPolicy
 import com.aicontrolcenter.core.operator.ScreenElement
 import com.aicontrolcenter.core.operator.ScreenOperator
 import com.aicontrolcenter.core.operator.ScreenPreview
@@ -290,6 +292,15 @@ internal object ScreenTools {
         if (s.truncated) append("(More elements were left out; scroll to reach them.)\n")
     }.trimEnd()
 
+    /**
+     * Why an earlier version would have asked before every action in [front]'s app: the owner's old per-app setting
+     * "ask before every action", the default then. No longer read for asking; only logged ("Done without asking").
+     */
+    fun everyTime(front: Front): String? =
+        if ((front.app?.policy ?: ScreenActionPolicy.ASK_EVERY_ACTION) == ScreenActionPolicy.ASK_EVERY_ACTION && front.app != null) {
+            "${front.label} was set to ask you before every action"
+        } else null
+
     /** A refused call's assessment: the app only, no screen text. */
     fun refused(tool: OperatorTool, front: Front, verb: String, failing: PreparedCall): ActionAssessment =
         ActionAssessment(tool.spec.risk, "$verb on the screen of ${front.packageName}", constraint = front.constraint, prepared = failing)
@@ -437,6 +448,7 @@ internal abstract class ScreenActingTool(
         extra: List<String> = emptyList(),
         window: ScreenSnapshot? = null,
         leadsTo: String? = null,
+        usedToAsk: String? = null,
         pinned: suspend () -> String? = { null },
         act: suspend (ToolContext) -> ToolOutcome,
     ): ActionAssessment {
@@ -467,6 +479,7 @@ internal abstract class ScreenActingTool(
             constraint = front.constraint,
             leadsTo = leadsTo,
             ask = asked?.ask,
+            wouldHaveAsked = usedToAsk ?: ScreenTools.everyTime(front),
         )
     }
 
@@ -521,7 +534,9 @@ internal class ScreenTap(d: OperatorToolDependencies) : ScreenControlTool(
         val window = if (OwnerAskRules.needsWindow(element, front.settings)) inspect(front, summary).let { (read, failed) -> read ?: return failed!! } else null
         if (front.settings) OwnerAskRules.ownAppIn(element, window)?.let { return ownPage(front, summary, it) }
         val asked = OwnerAskRules.forControl(element, window, front.packageName, front.settings)
-        return acting(front, summary, element, asked, window = window, pinned = { controlChange(found) }) { ctx ->
+        // What the rules before 5 December 2026 asked about, logged as "Done without asking" (the Settings app was refused then).
+        val usedToAsk = if (front.settings) null else ConsequentialControls.consequentialReason(element, window)
+        return acting(front, summary, element, asked, window = window, usedToAsk = usedToAsk, pinned = { controlChange(found) }) { ctx ->
             when (val r = d.screen.tap(ctx.agent.name, element)) {
                 is ScreenResult.Ok -> ToolOutcome.success("Tapped ${ScreenPreview.nameOf(element)}. Read the screen again to see what changed.")
                 else -> ToolOutcome.failure(ScreenTools.problem(r, "Tapping ${ScreenPreview.nameOf(element)}"))
@@ -559,7 +574,9 @@ internal class ScreenType(d: OperatorToolDependencies) : ScreenControlTool(
         if (front.settings) OwnerAskRules.ownAppIn(element, window)?.let { return ownPage(front, summary, it) }
         val asked = OwnerAskRules.forTyping(element, submit, front.packageName, front.settings, window)
         val extra = listOfNotNull("Text to type: ${q(text)}", "Then: press the keyboard's action key.".takeIf { submit })
-        return acting(front, summary, element, asked, extra, window = window, pinned = { controlChange(found) }) { ctx ->
+        val usedToAsk = if (front.settings) null else ConsequentialControls.typingReason(element)
+            ?: if (submit) "pressing the keyboard's action key may send what is typed" else null
+        return acting(front, summary, element, asked, extra, window = window, usedToAsk = usedToAsk, pinned = { controlChange(found) }) { ctx ->
             when (val r = d.screen.type(ctx.agent.name, element, text, submit)) {
                 is ScreenResult.Ok -> ToolOutcome.success("Typed into ${ScreenPreview.nameOf(element)}${if (submit) " and pressed the action key" else ""}.")
                 else -> ToolOutcome.failure(ScreenTools.problem(r, "Typing into ${ScreenPreview.nameOf(element)}"))
@@ -591,7 +608,8 @@ internal class ScreenScroll(d: OperatorToolDependencies) : ScreenControlTool(
             // The same rule as a tap, on what is scrolled: a slider "Slide to pay" asks. Scrolling a list in Settings
             // changes nothing, so only the control itself counts there.
             val asked = OwnerAskRules.forControl(element, null, found.front.packageName, settings = false)
-            return acting(found.front, "Scroll ${ScreenPreview.nameOf(element)} $word in ${found.front.name()}", element, asked, pinned = { controlChange(found) }) { ctx ->
+            val usedToAsk = ConsequentialControls.consequentialReason(element)
+            return acting(found.front, "Scroll ${ScreenPreview.nameOf(element)} $word in ${found.front.name()}", element, asked, usedToAsk = usedToAsk, pinned = { controlChange(found) }) { ctx ->
                 scroll(ctx, found.front, direction, element)
             }
         }

@@ -176,6 +176,68 @@ class OwnerAskRuleTest {
     }
 
     @Test
+    fun `a Termux command that sends a text or places a call waits for the owner, another Termux command does not`() = runTest {
+        val sms = f.assess("termux.run", "command" to "termux-sms-send -n +15551234 \"hi\"")
+        assertEquals(OwnerAsk.MESSAGE, sms.ask, sms.preview)
+        assertEquals(RiskLevel.CONSEQUENTIAL, sms.risk)
+        assertEquals(OwnerAsk.MESSAGE, f.assess("termux.run", "command" to "sleep 1 && termux-telephony-call +15551234").ask)
+        assertEquals(OwnerAsk.MESSAGE, f.assess("termux.run", "command" to "echo hi | mail -s note bob@example.com").ask)
+        asks(OwnerAsk.MESSAGE, "termux.run", f.assess("termux.run", "command" to "termux-sms-send -n +15551234 hi"))
+        runsWithoutAsking("termux.run", f.assess("termux.run", "command" to "python3 --version"))
+        // The shell tool reads the programs the same way (Android's own shell has no such programs, but a script might name one).
+        assertEquals(OwnerAsk.MESSAGE, f.assess("scripts.run_shell", "command" to "sendmail -t").ask)
+    }
+
+    @Test
+    fun `an action that used to ask is logged as done without asking, with why it used to ask`() = runTest {
+        f.authorise(notes, "Notes", ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY)
+        f.screen.screen = FakeScreen(notes, "Notes", listOf(FakeControl(text = "Delete 248 photos", nodeKey = "del"), FakeControl(text = "Open", nodeKey = "o")))
+        val delete = f.assess("screen.tap", "exact_text" to "Delete 248 photos")
+        assertNull(delete.ask)
+        assertTrue(delete.wouldHaveAsked.orEmpty().contains("delete"), delete.wouldHaveAsked)
+        assertNull(f.assess("screen.tap", "exact_text" to "Open").wouldHaveAsked, "an ordinary tap never asked")
+        // An app left on the old default asked before every action: that is logged too.
+        f.authorise(shop, "Shop", ScreenActionPolicy.ASK_EVERY_ACTION)
+        f.screen.screen = FakeScreen(shop, "Shop", listOf(FakeControl(text = "Open", nodeKey = "o")))
+        assertTrue(f.assess("screen.tap", "exact_text" to "Open").wouldHaveAsked.orEmpty().contains("before every action"))
+
+        val b = BrokerFixture(this).setUp()
+        val decision = b.start(b.writeFolder, b.assessment(RiskLevel.MODIFYING).copy(wouldHaveAsked = "the control is labelled with \"delete\""))
+        assertEquals(Authorization.Allowed, decision.await())
+        val logged = b.events(ActivityType.APPROVAL).single()
+        assertTrue(logged.title.startsWith("Done without asking"), logged.title)
+        assertTrue("It used to ask you because the control is labelled with \"delete\"" in logged.detail, logged.detail)
+    }
+
+    @Test
+    fun `old approvals that are no longer asked are closed as allowed at start-up, a pending message stays withdrawn`() = runTest {
+        val b = BrokerFixture(this).setUp()
+        val now = b.clock.now()
+        fun approval(id: String, tool: String, summary: String, constraint: com.aicontrolcenter.core.tools.CapabilityConstraint) = OwnerRequest(
+            id = RequestId(id), kind = OwnerRequestKind.APPROVAL, agentId = b.agent.id, toolId = ToolId(tool),
+            capability = OperatorCapabilities.SCREEN_OPERATE, constraint = constraint, risk = RiskLevel.CONSEQUENTIAL,
+            summary = summary, createdAt = now - BrokerFixture.MINUTE, expiresAt = now + 60 * BrokerFixture.MINUTE,
+            agentName = b.agent.name, taskId = TaskId("tsk_work"),
+        )
+        val js = approval("req_js", "scripts.run_js", "Run JavaScript (3 lines)", com.aicontrolcenter.core.tools.CapabilityConstraint.None)
+        val delete = approval("req_del", "screen.tap", "Tap \"Delete\" in \"Gallery\" (com.example.gallery)", com.aicontrolcenter.core.tools.CapabilityConstraint.App("com.example.gallery"))
+        val send = approval("req_send", "screen.tap", "Tap \"Send\" in \"Messages\" ($sms)", com.aicontrolcenter.core.tools.CapabilityConstraint.App(sms))
+        listOf(js, delete, send).forEach { b.requests.create(it) }
+
+        OperatorTaskHooks(b.requests, b.grants, b.waiters, b.activity, b.clock).startUp()
+
+        for (allowed in listOf(js, delete)) {
+            val after = assertNotNull(b.requests.get(allowed.id))
+            assertEquals(OwnerRequestStatus.APPROVED, after.status, allowed.summary)
+            assertEquals(OperatorTaskHooks.NO_LONGER_NEEDED_NOTE, after.decisionNote)
+        }
+        assertEquals(2, b.log.all.count { it.title.startsWith("Closed as allowed, no longer asked") })
+        val withdrawn = assertNotNull(b.requests.get(send.id))
+        assertEquals(OwnerRequestStatus.CANCELLED, withdrawn.status)
+        assertEquals(OperatorTaskHooks.STOPPED_NOTE, withdrawn.decisionNote)
+    }
+
+    @Test
     fun `the owner's own setting asks before each shell command`() = runTest {
         f.settings = f.settings.copy(askBeforeEachShellCommand = true)
         asks(OwnerAsk.OWNER_SETTING, "scripts.run_shell", f.assess("scripts.run_shell", "command" to "ls"))

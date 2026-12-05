@@ -73,8 +73,8 @@ fun ApprovalsScreen(state: ApprovalsUiState, onBack: (() -> Unit)?, onOpenReques
                 EmptyState(
                     icon = AppIcons.Approval,
                     title = "Nothing is waiting for you",
-                    message = "When an agent needs a permission, your approval for something hard to undo, or an answer to a question, " +
-                        "it waits here, in the chat or task that asked, and in a notification while notifications are allowed.",
+                    message = "When an agent wants to send a message to someone, buy or pay, or change a dangerous setting, or has a " +
+                        "question for you, it waits here, in the chat or task that asked, and in a notification while notifications are allowed.",
                 )
             }
             else -> LazyColumn(

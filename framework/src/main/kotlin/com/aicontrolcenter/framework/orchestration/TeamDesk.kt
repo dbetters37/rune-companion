@@ -132,10 +132,10 @@ internal class TeamDesk(private val ctx: OrchestrationContext, private val work:
         val target = find(agentName) ?: return unknownAgent(agentName)
         val chain = caller.task.delegationChain
         val newChain = chain + caller.agent.id
-        val profiles = newChain.mapNotNull { ctx.agents.get(it) }.associateBy { it.id }
+        // No per-agent delegation depth since 5 December 2026 (DelegationPolicy.maxDepth is kept in storage, not read):
+        // a cycle is refused, so a chain never holds an agent twice and is bounded by the size of the team.
         guard(caller, TeamGuards.cycle(chain, caller.agent.id, target))?.let { return it }
         guard(caller, TeamGuards.depth(chain, caller.limits))?.let { return it }
-        guard(caller, TeamGuards.policyDepth(newChain, profiles))?.let { return it }
         guard(caller, TeamGuards.taskLimit(ctx.committedTasks(ctx.tasks.getTree(caller.objective.id)), caller.limits))?.let { return it }
         guard(caller, TeamGuards.messageLimit(ctx.countedMessages(caller.objective.id, caller.limits.maxMessages - 1), 2, caller.limits))?.let { return it }
         val body = "$name\n$what"

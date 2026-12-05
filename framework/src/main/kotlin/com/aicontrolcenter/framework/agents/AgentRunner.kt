@@ -104,8 +104,8 @@ import kotlinx.coroutines.withContext
  *    gateway counts its tokens and cost against them (Phase 6, K8, K11).
  *  - No run has a count of model or tool calls or a time limit of the framework's, for any model
  *    (the owner's decision of 5 December 2026). The stuck-loop guard ends a run whose model makes
- *    the same tool call with the same arguments and gets the same answer [Repeats.SAME_CALL_IN_A_ROW]
- *    times in a row ([RunEnd.STUCK]); the owner's Stop ends any run.
+ *    the same tool call, or the same short cycle of calls, with the same arguments and gets the same
+ *    answers [Repeats.SAME_CALL_IN_A_ROW] times in a row ([RunEnd.STUCK]); the owner's Stop ends any run.
  *  - A model on this phone ([AgentRunRequest.onPhone]): what would not fit its window is cut in the copy it reads
  *    ([WindowFit]): oldest tool results first, each with a note; the stored transcript stays whole.
  *  - A tool call the output limit cut short ([ToolCallRequest.wasCutOff]) is answered with what
@@ -274,9 +274,8 @@ class AgentRunner(
         /** Model calls in a row whose tool call was cut short by the output limit ([ToolCallRequest.wasCutOff]). */
         private var cutCallsInARow = 0
 
-        /** The last tool call with its result, and how many times in a row it came back the same (the stuck-loop guard). */
-        private var lastCallAndResult: String? = null
-        private var sameInARow = 0
+        /** The last tool calls with their results, newest last (the stuck-loop guard, [Repeats]). */
+        private val recentCalls = ArrayDeque<String>()
 
         suspend fun loop(): Ending {
             while (true) {
@@ -464,12 +463,12 @@ class AgentRunner(
                 val stored = references.storedForm(execution)?.let { ChatMessage.toolResult(call.id, call.name, it, isError = false) } ?: result
                 append(result, null, null, stored)
                 listener.onToolFinished(execution)
-                // The stuck-loop guard, for every model (no count or time limit ends a run any more): the same call with the same
-                // arguments, answered the same way, several times in a row is a loop, and the run ends with it.
-                val key = call.name + '\u0000' + call.arguments.toString() + '\u0000' + execution.outcome.content
-                sameInARow = if (key == lastCallAndResult) sameInARow + 1 else 1
-                lastCallAndResult = key
-                if (sameInARow >= Repeats.SAME_CALL_IN_A_ROW) return Ending(RunEnd.STUCK, Repeats.NOTICE)
+                // The stuck-loop guard, for every model (no count or time limit ends a run any more): the same call, or the
+                // same short cycle of calls, with the same arguments and answered the same way, again and again is a loop,
+                // and the run ends with it ([Repeats]).
+                recentCalls.addLast(Repeats.key(call.name, call.arguments.toString(), execution.outcome.content))
+                while (recentCalls.size > Repeats.WINDOW) recentCalls.removeFirst()
+                Repeats.cycle(recentCalls)?.let { length -> return Ending(RunEnd.STUCK, Repeats.notice(length)) }
             }
             return null
         }
@@ -604,9 +603,47 @@ class AgentRunner(
     }
 
     /** The repeat guard of a run on a model on this phone (no time limit holds there). */
+    /**
+     * The stuck-loop guard. A run ends ([RunEnd.STUCK]) when its last calls are one block of 1 to [MAX_CYCLE] calls
+     * repeated [SAME_CALL_IN_A_ROW] times, each call with the same arguments and the same answer as the one it repeats:
+     * the same call 3 times in a row, or a cycle such as read, tap "Next" (nothing changes), read, tap "Next"… A
+     * series that moves on (each page read differently) is not a cycle. The number a screen read gives its snapshot
+     * ("snapshot 41", "snapshot": 41) changes with every read even when nothing else does, so it is left out of the key.
+     */
     internal object Repeats {
-        /** The same tool call, answered the same way, this many times in a row ends the run. */
+        /** The same block of calls, answered the same way, this many times in a row ends the run. */
         const val SAME_CALL_IN_A_ROW = 3
+
+        /** The longest cycle looked for, in calls. */
+        const val MAX_CYCLE = 5
+
+        /** How many calls are remembered: enough for the longest cycle, repeated. */
+        const val WINDOW = SAME_CALL_IN_A_ROW * MAX_CYCLE
+
+        /** Kept for the one-call case, as before. */
         const val NOTICE = "Stopped because it was going round in circles: it made the same tool call $SAME_CALL_IN_A_ROW times in a row and got the same answer each time."
+
+        private val SNAPSHOT = Regex("(\"?snapshot\"?\\s*[:=]?\\s*)\\d+", RegexOption.IGNORE_CASE)
+
+        /** The key of one call: its name, arguments and answer, without the snapshot numbers of screen reads. */
+        fun key(name: String, arguments: String, answer: String): String =
+            name + '\u0000' + SNAPSHOT.replace(arguments, "$1#") + '\u0000' + SNAPSHOT.replace(answer, "$1#")
+
+        /** The length of the block the end of [calls] repeats [SAME_CALL_IN_A_ROW] times, or null when there is none. */
+        fun cycle(calls: List<String>): Int? {
+            for (length in 1..MAX_CYCLE) {
+                val needed = length * SAME_CALL_IN_A_ROW
+                if (calls.size < needed) return null
+                val tail = calls.subList(calls.size - needed, calls.size)
+                if (tail.indices.all { tail[it] == tail[it % length] }) return length
+            }
+            return null
+        }
+
+        /** What the owner and the model are told when a cycle of [length] calls ended the run. */
+        fun notice(length: Int): String =
+            if (length == 1) NOTICE
+            else "Stopped because it was going round in circles: it repeated the same $length tool calls $SAME_CALL_IN_A_ROW times in a row " +
+                "and got the same answers each time."
     }
 }

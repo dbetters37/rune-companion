@@ -86,7 +86,8 @@ fun PermissionsTab(state: PermissionsUiState, actions: PermissionsActions) {
                 EmptyState(
                     icon = AppIcons.Key,
                     title = "No permissions given",
-                    message = "When an agent needs a permission, it asks you and waits. What you allow for longer than one time is listed here.",
+                    message = "Agents need no permissions any more: they use their tools without asking, except before a message to " +
+                        "someone, buying or paying, or a dangerous setting. Permissions you gave before are listed here.",
                 )
             }
         }

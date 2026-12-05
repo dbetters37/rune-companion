@@ -337,12 +337,12 @@ class ShellNoApprovalTest {
     }
 
     @Test
-    fun `the refusal of a system settings command does not send the agent to the Settings app`() = runBlocking<Unit> {
+    fun `the refusal of a system settings command sends the agent to the Settings app's screen, whose dangerous pages ask`() = runBlocking<Unit> {
         val f = OperatorFixture()
         for (command in listOf("settings put global wifi_on 1", "cmd wifi set-wifi-enabled enabled", "svc data enable", "dumpsys battery")) {
             val text = f.rejected("scripts.run_shell", "command" to command)
-            assertFalse("apps_open" in text || "screen_" in text || "open it" in text, "$command: $text")
-            assertTrue("agents cannot operate the Settings app" in text && "Tell the owner which setting to change" in text, text)
+            assertTrue("apps_open" in text && "screen_tap" in text && "ask the owner first" in text, "$command: $text")
+            assertFalse("cannot operate the Settings app" in text, text)
         }
     }
 

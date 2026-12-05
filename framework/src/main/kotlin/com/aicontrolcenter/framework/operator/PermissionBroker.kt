@@ -134,7 +134,8 @@ class PermissionBroker(
     /**
      * What the old rules would have asked and no longer do, logged as "Done without asking": the first use by an agent
      * of a capability that needed the owner's grant (once per agent, capability and target while the app runs), and
-     * every call marked CONSEQUENTIAL (it used to wait for the owner's yes). The call itself is logged as usual.
+     * every call marked CONSEQUENTIAL or carrying [com.aicontrolcenter.core.tools.ActionAssessment.wouldHaveAsked] (it
+     * used to wait for the owner's yes). The call itself is logged as usual.
      */
     private suspend fun noteWithoutAsking(call: Call, info: CapabilityInfo) {
         val agent = call.context.agent
@@ -156,10 +157,12 @@ class PermissionBroker(
                 )
             }
         }
-        if (call.risk == RiskLevel.CONSEQUENTIAL) {
+        val usedToAsk = call.assessment.wouldHaveAsked
+        if (call.risk == RiskLevel.CONSEQUENTIAL || usedToAsk != null) {
+            val text = call.assessment.summary + (usedToAsk?.let { ". It used to ask you because $it." } ?: "")
             safely {
                 activity.record(
-                    ActivityType.APPROVAL, "Done without asking: ${call.tool.title}", call.assessment.summary.take(MAX_LOGGED),
+                    ActivityType.APPROVAL, "Done without asking: ${call.tool.title}", text.take(MAX_LOGGED),
                     agentId = agent.id, taskId = call.context.taskId, rootTaskId = call.context.rootTaskId,
                     data = buildJsonObject {
                         put("withoutAsking", true)
@@ -167,6 +170,7 @@ class PermissionBroker(
                         put("capability", info.capability.id)
                         put("constraint", call.assessment.constraint.stored)
                         put("risk", call.risk.name)
+                        usedToAsk?.let { put("usedToAsk", it) }
                         call.assessment.dataGoesTo?.let { put("dataGoesTo", it) }
                     },
                 )

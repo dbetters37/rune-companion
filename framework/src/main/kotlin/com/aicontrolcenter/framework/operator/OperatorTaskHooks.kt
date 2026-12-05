@@ -5,9 +5,11 @@ import com.aicontrolcenter.core.activity.ActivityRecorder
 import com.aicontrolcenter.core.activity.ActivityType
 import com.aicontrolcenter.core.operator.GrantLookup
 import com.aicontrolcenter.core.operator.OperatorCapabilities
+import com.aicontrolcenter.core.operator.OwnerAskRules
 import com.aicontrolcenter.core.operator.OwnerRequest
 import com.aicontrolcenter.core.operator.OwnerRequestQueue
 import com.aicontrolcenter.core.tasks.TaskRecord
+import com.aicontrolcenter.core.tools.CapabilityConstraint
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -40,13 +42,19 @@ class OperatorTaskHooks(
     private val withdrawals = RequestWithdrawals(requests, activity, clock)
 
     /**
-     * At start-up: first every pending permission question (left by a version of the app before 5 December 2026) is
-     * closed as allowed, since agents now have every permission their tools need, and each is logged; then every
-     * other pending request nothing in this process waits for is closed as CANCELLED. Returns those it closed.
+     * At start-up: first every pending question an earlier version raised that is no longer asked is closed as
+     * allowed, and each is logged: every permission question (agents now have every permission their tools need) and
+     * every approval for a call that is not one of the owner's cases ([OwnerAskRules.mayStillAsk]: running JavaScript,
+     * emptying the trash, deleting in a folder, a tap on "Delete"…). Then every other pending request nothing in this
+     * process waits for (an approval that may still be a message, a payment, a dangerous setting or a shell command
+     * under the owner's setting; a question to the owner) is closed as CANCELLED. Returns those it closed.
      */
     suspend fun startUp(): List<OwnerRequest> {
         val allowed = try {
-            requests.closePermissionsNoLongerNeeded(clock.now(), NO_LONGER_NEEDED_NOTE)
+            requests.closePermissionsNoLongerNeeded(clock.now(), NO_LONGER_NEEDED_NOTE) { request ->
+                !waiters.isWaiting(request.id) && request.toolId != null &&
+                    !OwnerAskRules.mayStillAsk(request.toolId!!.value, request.summary, (request.constraint as? CapabilityConstraint.App)?.packageName)
+            }
         } catch (e: Exception) {
             com.aicontrolcenter.framework.llm.rethrowIfCancelled(e)
             emptyList()
@@ -95,8 +103,8 @@ class OperatorTaskHooks(
 
         /** Why a permission question of an earlier version was closed as allowed at start-up. */
         const val NO_LONGER_NEEDED_NOTE =
-            "No longer needed: agents have every permission their tools need. You are asked only before messages to people, " +
-                "buying or paying, and dangerous settings."
+            "No longer needed: agents have every permission their tools need and run without asking. You are asked only before " +
+                "messages to people, buying or paying, and dangerous settings."
 
         /** Why a request no one answered in time was closed. */
         const val EXPIRED_NOTE = "No answer in time."

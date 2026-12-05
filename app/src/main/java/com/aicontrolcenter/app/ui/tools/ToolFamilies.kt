@@ -12,7 +12,7 @@ import com.aicontrolcenter.core.tools.ToolSpec
  * the agent editor use the same families, so a tool is found in the same place in both.
  */
 enum class ToolFamily(val title: String, val description: String) {
-    INFORMATION("Information", "Facts about the app and the clock, and asking you for a permission."),
+    INFORMATION("Information", "Facts about the app and the clock, and what stands in the way of a tool."),
     TEAM("Teamwork", "Asking a teammate a question and handing work to a teammate."),
     MEMORY("Memory", "Searching, saving and sharing what agents remember."),
     WORKSPACE("Workspace", "Files in the agents' own folder inside this app. Nothing outside it is reachable."),

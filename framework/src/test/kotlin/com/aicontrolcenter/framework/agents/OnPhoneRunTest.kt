@@ -82,6 +82,49 @@ class OnPhoneRunTest {
     }
 
     @Test
+    fun `two calls taking turns, read then tap Next with nothing changing, are a loop too, though each read has a new snapshot number`() = runTest {
+        var snapshot = 40
+        world.register(LambdaTool("look") { ToolOutcome.success("Screen of \"Shop\", snapshot ${snapshot++}. 1 Button \"Next\"") })
+        world.register(LambdaTool("next") { ToolOutcome.success("Tapped \"Next\". Read the screen again to see what changed.") })
+        var turn = 0
+        val alternating = ScriptedLlmClient { _, _ -> ScriptStep.Calls(listOf(call("a${turn}", if (turn++ % 2 == 0) "test_look" else "test_next"))) }
+        val looped = world.runner.run(onPhone(alternating, tools = setOf(ToolId("test.look"), ToolId("test.next"))))
+        assertEquals(RunEnd.STUCK, looped.end, looped.notice)
+        assertEquals(6, looped.toolCalls, "A, B, A, B, A, B: the cycle of two seen three times")
+        assertTrue("same 2 tool calls 3 times in a row" in looped.notice.orEmpty(), looped.notice)
+    }
+
+    @Test
+    fun `a wizard read page by page, tapping Next each time, moves on and is not a loop`() = runTest {
+        var page = 1
+        world.register(LambdaTool("look") { ToolOutcome.success("Screen of \"Setup\", snapshot ${page * 7}. Page $page of 12") })
+        world.register(LambdaTool("next") { page++; ToolOutcome.success("Tapped \"Next\". Read the screen again to see what changed.") })
+        var turn = 0
+        val wizard = ScriptedLlmClient { _, _ ->
+            if (turn >= 24) ScriptStep.Reply("All 12 pages done.") else ScriptStep.Calls(listOf(call("w${turn}", if (turn++ % 2 == 0) "test_look" else "test_next")))
+        }
+        val done = world.runner.run(onPhone(wizard, tools = setOf(ToolId("test.look"), ToolId("test.next"))))
+        assertEquals(RunEnd.COMPLETED, done.end, done.notice)
+        assertEquals(24, done.toolCalls)
+    }
+
+    @Test
+    fun `the repeat guard finds cycles of up to five calls and leaves the snapshot number out of the key`() {
+        val r = AgentRunner.Repeats
+        assertEquals(1, r.cycle(listOf("x", "a", "a", "a")))
+        assertEquals(2, r.cycle(listOf("a", "b", "a", "b", "a", "b")))
+        assertEquals(3, r.cycle(listOf("a", "b", "c", "a", "b", "c", "a", "b", "c")))
+        assertEquals(null, r.cycle(listOf("a", "b", "a", "b", "a", "c")))
+        assertEquals(null, r.cycle(listOf("a", "b", "a", "b")))
+        assertEquals(null, r.cycle((1..15).map { "call $it" }))
+        assertEquals(
+            r.key("screen_tap", "{\"snapshot\":41,\"element\":5}", "Screen of X, snapshot 41."),
+            r.key("screen_tap", "{\"snapshot\":42,\"element\":5}", "Screen of X, snapshot 42."),
+        )
+        assertFalse(r.key("screen_tap", "{\"snapshot\":41,\"element\":5}", "ok") == r.key("screen_tap", "{\"snapshot\":41,\"element\":6}", "ok"))
+    }
+
+    @Test
     fun `the same call with a new answer each time is not a loop, and there is no count of model calls of the framework's`() = runTest {
         var tick = 0
         world.register(LambdaTool("ticker") { ToolOutcome.success("Tick ${tick++}") })

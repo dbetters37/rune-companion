@@ -40,8 +40,8 @@ internal enum class QueriedIntent(
     /** The Settings app: its dangerous pages ask the owner (OwnerAskRules); it is no longer protected. */
     SETTINGS("android.settings.SETTINGS"),
 
-    // Settings screens, kept queried (the manifest declares them). Since 5 December 2026 they are not protected:
-    // they belong to the Settings app, whose dangerous pages ask the owner.
+    // Settings screens, kept queried (the manifest declares them). Since 5 December 2026 they are not protected: their
+    // handlers count as the Settings app ([settingsScreens]), whose dangerous pages ask the owner.
     ACCESSIBILITY_SETTINGS("android.settings.ACCESSIBILITY_SETTINGS"),
     SECURITY_SETTINGS("android.settings.SECURITY_SETTINGS"),
     APPLICATION_DETAILS_SETTINGS("android.settings.APPLICATION_DETAILS_SETTINGS", exampleData = "package:com.example"),
@@ -83,5 +83,12 @@ internal enum class QueriedIntent(
         /** One entry per [ConsequentialControls.PROTECTED_HANDLER_ACTIONS], in that order. */
         val protectedHandlers: List<QueriedIntent>
             get() = ConsequentialControls.PROTECTED_HANDLER_ACTIONS.map { action -> entries.single { it.action == action } }
+
+        /**
+         * The Settings app and the screens of it that were protected before 5 December 2026. Their handlers are Android's
+         * Settings on this phone, whatever package an OEM gives them, so the dangerous-page and own-app checks apply there.
+         */
+        val settingsScreens: List<QueriedIntent>
+            get() = listOf(SETTINGS, ACCESSIBILITY_SETTINGS, SECURITY_SETTINGS, APPLICATION_DETAILS_SETTINGS, MANAGE_UNKNOWN_APP_SOURCES, ADD_DEVICE_ADMIN, SET_NEW_PASSWORD)
     }
 }

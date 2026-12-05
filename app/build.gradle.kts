@@ -32,8 +32,8 @@ android {
         applicationId = "com.aicontrolcenter.hq"
         minSdk = 28
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.6.0-preview6"
+        versionCode = 15
+        versionName = "0.6.0-preview7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
