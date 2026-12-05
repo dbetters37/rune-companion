@@ -291,9 +291,105 @@ class ShellNoApprovalTest {
     fun `the remembered failures stay bounded`() {
         val failed = FailedCommands(maxEntries = 3)
         val outcome = CommandOutcome.Finished(1, "", "", false, 1)
-        for (n in 1..5) failed.ended("s", "cmd $n", outcome, mark = 0)
-        assertEquals(null, failed.refusal("s", "cmd 1", 0, "x"), "the oldest is forgotten")
-        assertTrue(failed.refusal("s", "cmd 5", 0, "x") != null)
-        assertEquals(null, failed.refusal("s", "cmd 5", 1, "x"), "something changed since")
+        for (n in 1..5) failed.ended("s", "cmd $n", outcome, mark = 0, timeoutMs = 30_000, now = 0)
+        assertEquals(null, failed.refusal("s", "cmd 1", 0, 30_000, 0, "x"), "the oldest is forgotten")
+        assertTrue(failed.refusal("s", "cmd 5", 0, 30_000, 0, "x") != null)
+        assertEquals(null, failed.refusal("s", "cmd 5", 1, 30_000, 0, "x"), "something changed since")
+    }
+
+    // --- Review of 5 December 2026 ---
+
+    @Test
+    fun `a command stopped at its time limit may be tried again with a longer limit, not with the same one`() = runBlocking<Unit> {
+        val f = OperatorFixture()
+        f.put("build.sh", "echo building")
+        f.shell.respond = { _, _ -> CommandOutcome.TimedOut("", "", 30_000) }
+        f.fails("scripts.run_shell", "command" to "sh build.sh")
+        val same = f.rejected("scripts.run_shell", "command" to "sh build.sh")
+        assertTrue("stopped at its time limit of 30 s" in same, same)
+        assertTrue("stopped at its time limit" in f.rejected("scripts.run_shell", "command" to "sh build.sh", "timeout_ms" to 20_000))
+        f.shell.respond = { _, _ -> CommandOutcome.Finished(0, "built", "", false, 40_000) }
+        f.ok("scripts.run_shell", "command" to "sh build.sh", "timeout_ms" to 55_000)
+        assertEquals(2, f.shell.runs.size)
+    }
+
+    @Test
+    fun `a failure is held for two minutes only - the network may have come back - while Android's refusal stays`() = runBlocking<Unit> {
+        val f = OperatorFixture()
+        f.shell.respond = { _, _ -> CommandOutcome.Finished(6, "", "curl: (6) Could not resolve host: example.com", false, 5) }
+        f.fails("scripts.run_shell", "command" to "curl https://example.com")
+        f.clock.advance(FailedCommands.HOLD_MS - 1)
+        f.rejected("scripts.run_shell", "command" to "curl https://example.com")
+        f.clock.advance(1)
+        f.shell.respond = { _, _ -> CommandOutcome.Finished(0, "<html>", "", false, 5) }
+        f.ok("scripts.run_shell", "command" to "curl https://example.com")
+        assertEquals(2, f.shell.runs.size)
+        // Android's "Permission Denial" does not wear off.
+        f.shell.respond = { _, _ -> CommandOutcome.Finished(255, "", "java.lang.SecurityException: Permission Denial: not allowed", false, 5) }
+        f.fails("scripts.run_shell", "command" to "open-app x")
+        f.clock.advance(10 * FailedCommands.HOLD_MS)
+        assertTrue("Permission Denial" in f.rejected("scripts.run_shell", "command" to "open-app x"))
+        // Termux the same.
+        f.termux.respond = { CommandOutcome.Finished(1, "", "network down", false, 5) }
+        f.fails("termux.run", "command" to "pkg update")
+        f.rejected("termux.run", "command" to "pkg update")
+        f.clock.advance(FailedCommands.HOLD_MS)
+        f.fails("termux.run", "command" to "pkg update")
+    }
+
+    @Test
+    fun `the refusal of a system settings command does not send the agent to the Settings app`() = runBlocking<Unit> {
+        val f = OperatorFixture()
+        for (command in listOf("settings put global wifi_on 1", "cmd wifi set-wifi-enabled enabled", "svc data enable", "dumpsys battery")) {
+            val text = f.rejected("scripts.run_shell", "command" to command)
+            assertFalse("apps_open" in text || "screen_" in text || "open it" in text, "$command: $text")
+            assertTrue("agents cannot operate the Settings app" in text && "Tell the owner which setting to change" in text, text)
+        }
+    }
+
+    @Test
+    fun `system commands behind watch, flock, taskset with a mask, and app_process are refused up front`() = runBlocking<Unit> {
+        val f = OperatorFixture()
+        for ((command, program) in listOf(
+            "taskset 0f am start -a android.intent.action.VIEW -d https://x" to "am",
+            "watch -n 1 am start -n com.example/.Main" to "am",
+            "flock lk pm list packages" to "pm",
+            "app_process /system/bin com.android.commands.am.Am start x" to "app_process",
+            "/system/bin/app_process64 /system/bin com.android.commands.am.Am start x" to "app_process64",
+        )) {
+            val error = kotlin.runCatching { f.assess("scripts.run_shell", "command" to command) }.exceptionOrNull()
+            assertIs<CommandRefused>(error, command)
+            assertEquals(ShellSystemCommands.SYSTEM_COMMAND_CODE, error.refusal)
+            assertTrue(error.message!!.startsWith("Not run: \"$program\""), "$command: ${error.message}")
+        }
+        assertTrue(f.shell.runs.isEmpty())
+    }
+
+    @Test
+    fun `only Android's own refusal in the error output counts as Permission Denial, not a mention in the output`() {
+        fun finished(stdout: String, stderr: String) = CommandOutcome.Finished(1, stdout, stderr, false, 5)
+        // Logs or source code that mention the words, on the ordinary output.
+        assertFalse(ShellSystemCommands.deniedByAndroid(finished("E/App: java.lang.SecurityException: Permission Denial: x", "")))
+        assertFalse(ShellSystemCommands.deniedByAndroid(finished("throw SecurityException(\"requires android.permission.CAMERA\")", "")))
+        // A program's own error that merely names a SecurityException is no refusal by Android.
+        assertFalse(ShellSystemCommands.deniedByAndroid(finished("", "test failed: expected SecurityException")))
+        // Android's shapes.
+        assertTrue(ShellSystemCommands.deniedByAndroid(finished("", "java.lang.SecurityException: Permission Denial: starting Intent")))
+        assertTrue(ShellSystemCommands.deniedByAndroid(finished("", "Exception occurred while executing 'list':\njava.lang.SecurityException: Shell does not have permission")))
+        assertTrue(ShellSystemCommands.deniedByAndroid(finished("", "Security exception: Neither user 10123 nor current process has android.permission.WRITE_SECURE_SETTINGS.")))
+        assertFalse(ShellSystemCommands.deniedByAndroid(CommandOutcome.Finished(0, "", "java.lang.SecurityException: Permission Denial", false, 5)))
+    }
+
+    @Test
+    fun `a command that only prints such words is an ordinary failure, held only while nothing changed`() = runBlocking<Unit> {
+        val f = OperatorFixture()
+        f.put("crash.txt", "java.lang.SecurityException: Permission Denial: requires android.permission.X")
+        f.shell.respond = { _, _ -> CommandOutcome.Finished(1, "java.lang.SecurityException: Permission Denial: requires android.permission.X", "", false, 5) }
+        val failed = f.fails("scripts.run_shell", "command" to "cat crash.txt; exit 1")
+        assertFalse(failed.content.startsWith(ShellSystemCommands.DENIED_NOTE), failed.content)
+        val again = f.rejected("scripts.run_shell", "command" to "cat crash.txt; exit 1")
+        assertTrue("nothing in the workspace has changed" in again, again)
+        f.ok("workspace.write", "path" to "other.txt", "content" to "changed")
+        f.fails("scripts.run_shell", "command" to "cat crash.txt; exit 1")
     }
 }

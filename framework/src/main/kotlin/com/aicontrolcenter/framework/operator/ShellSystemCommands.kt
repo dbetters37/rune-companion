@@ -29,6 +29,7 @@ import java.util.Locale
  *    system or shell rights, or are not reachable from an app's SELinux domain.
  *  - `dumpsys`: needs DUMP, which Android grants only to the system and the shell user.
  *  - `run-as`: works only for the shell user.
+ *  - `app_process`: starts the Java code of the commands above (how `/system/bin/am` itself runs), with the same limits.
  *
  * Left allowed, because they work for an app (read-only, about this app or the phone in
  * general): `getprop` (most properties are readable), `logcat` (this app's own lines only),
@@ -51,13 +52,15 @@ internal object ShellSystemCommands {
     private const val SCREEN = "To read, tap, type or scroll in another app use the screen tools: screen_read first, then screen_tap, " +
         "screen_type or screen_scroll."
     private const val PICTURE = "To take a picture of an app's screen use screen_screenshot."
-    private const val SYSTEM_STATE = "No tool changes Android's system settings directly. To use the Settings app, open it with " +
-        "apps_open and use the screen tools (screen_read, screen_tap); its dangerous pages ask the owner first."
+    // The Settings app is a protected app (ConsequentialControls.PROTECTED_PACKAGES): no agent may operate its screen.
+    private const val SYSTEM_STATE = "No tool changes Android's system settings, and agents cannot operate the Settings app. " +
+        "Tell the owner which setting to change."
     private const val CALLS = "To call or text someone use apps_dial or apps_compose_sms."
 
     /** Each system command and the tool to use instead. */
     private val SYSTEM: Map<String, String> = mapOf(
-        "am" to OPEN, "monkey" to OPEN,
+        // app_process is how /system/bin/am and the other system commands themselves start their Java code.
+        "am" to OPEN, "monkey" to OPEN, "app_process" to OPEN, "app_process32" to OPEN, "app_process64" to OPEN,
         "pm" to APPS,
         "input" to SCREEN, "uiautomator" to SCREEN,
         "screencap" to PICTURE, "screenrecord" to PICTURE,
@@ -88,18 +91,27 @@ internal object ShellSystemCommands {
             "such as this one, so it fails with \"Permission Denial\"; retrying will not help. $instead Nothing was asked and nothing was run."
     }
 
-    /** True when [outcome] failed because Android refused the app a right ("Permission Denial", a SecurityException). */
+    /**
+     * True when [outcome] failed because Android refused the app a right: in the error output (never the ordinary output, which
+     * may print logs or source code that mention such words), in the shape Android's system commands write it, e.g.
+     * "Exception occurred while executing …" or "Security exception: …", or "java.lang.SecurityException: Permission Denial".
+     */
     fun deniedByAndroid(outcome: CommandOutcome): Boolean {
-        val text = when (outcome) {
-            is CommandOutcome.Finished -> if (outcome.exitCode == 0) return false else outcome.stderr + "\n" + outcome.stdout
-            is CommandOutcome.TimedOut -> outcome.stderr + "\n" + outcome.stdout
+        val errors = when (outcome) {
+            is CommandOutcome.Finished -> if (outcome.exitCode == 0) return false else outcome.stderr
+            is CommandOutcome.TimedOut -> outcome.stderr
             is CommandOutcome.Failed -> outcome.reason
             is CommandOutcome.Unavailable -> return false
         }
-        return DENIAL_MARKS.any { text.contains(it, ignoreCase = true) }
+        if (errors.contains(PERMISSION_DENIAL_EXCEPTION, ignoreCase = true)) return true
+        val lines = errors.lineSequence().map { it.trimStart() }
+        return lines.any { line -> DENIAL_LINE_STARTS.any { line.startsWith(it, ignoreCase = true) } } &&
+            DENIAL_MARKS.any { errors.contains(it, ignoreCase = true) }
     }
 
-    private val DENIAL_MARKS = listOf("Permission Denial", "SecurityException", "requires android.permission.")
+    private const val PERMISSION_DENIAL_EXCEPTION = "java.lang.SecurityException: Permission Denial"
+    private val DENIAL_LINE_STARTS = listOf("Exception occurred", "Security exception:")
+    private val DENIAL_MARKS = listOf("Permission Denial", "SecurityException", "Security exception", "requires android.permission.")
 
     /** Put before the output of a command [deniedByAndroid]: what the model must know first. */
     const val DENIED_NOTE = "Android refused this: the command asked for something Android lets only the system do (\"Permission Denial\"). " +
@@ -113,13 +125,17 @@ internal class CommandRefused(message: String, override val refusal: String) : T
 /**
  * The commands that failed, per task (owner's report of 5 December 2026: an agent repeated the
  * same failing command). A command text that already failed in the same task is refused the next
- * time, for every model, unless something changed since that could make it work: the call's
- * [mark] (the workspace's change counter for a shell command, the number of Termux commands the
- * task ran for Termux) moved. A command Android refused ([ShellSystemCommands.deniedByAndroid])
- * is refused again whatever changed. In memory only, bounded, and forgotten when the app stops.
+ * time, for every model, unless something changed since that could make it work:
+ *  - the call's mark moved (the workspace's change counter for a shell command, the number of
+ *    Termux commands the task ran for Termux);
+ *  - a command stopped at its time limit is tried with a longer limit;
+ *  - [HOLD_MS] passed since it failed (the phone's network, another app or the owner may have
+ *    changed something this app cannot see; a chat counts as one task and never ends).
+ * A command Android refused ([ShellSystemCommands.deniedByAndroid]) is refused again whatever
+ * changed. In memory only, bounded, and forgotten when the app stops.
  */
 class FailedCommands(private val maxEntries: Int = 500) {
-    private class Failure(val deniedByAndroid: Boolean, val mark: Long, val how: String)
+    private class Failure(val deniedByAndroid: Boolean, val mark: Long, val how: String, val timedOutAtMs: Long?, val at: Long)
 
     private val failures = object : LinkedHashMap<String, Failure>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Failure>?): Boolean = size > maxEntries
@@ -129,14 +145,19 @@ class FailedCommands(private val maxEntries: Int = 500) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > maxEntries
     }
 
-    /** Why [command] in [scope] is refused now, or null to let it run. [unchanged] says what did not change, for the model. */
+    /**
+     * Why [command] in [scope] is refused now, or null to let it run. [timeoutMs] is the new call's time limit, [now] the time
+     * in epoch milliseconds. [unchanged] says what did not change, for the model.
+     */
     @Synchronized
-    fun refusal(scope: String, command: String, mark: Long, unchanged: String): String? {
+    fun refusal(scope: String, command: String, mark: Long, timeoutMs: Long, now: Long, unchanged: String): String? {
         val failure = failures[key(scope, command)] ?: return null
         return when {
             failure.deniedByAndroid ->
                 "Not run: this exact command already failed in this task because Android does not let this app do that " +
                     "(\"Permission Denial\"). Retrying will not help. Use another tool or tell the owner what you could not do."
+            failure.timedOutAtMs != null && timeoutMs > failure.timedOutAtMs -> null
+            now - failure.at >= HOLD_MS || now < failure.at -> null
             failure.mark == mark ->
                 "Not run: this exact command already failed in this task (${failure.how}), and $unchanged since, so it would fail " +
                     "the same way. Do not repeat it: read the error it gave, change the command or what it uses, or tell the owner what is blocking you."
@@ -144,18 +165,23 @@ class FailedCommands(private val maxEntries: Int = 500) {
         }
     }
 
-    /** Notes how [command] in [scope] ended; [mark] as it is now that it has ended. */
+    /** Notes how [command] in [scope] ended, run with the time limit [timeoutMs]; [mark] as it is now that it has ended, at [now]. */
     @Synchronized
-    fun ended(scope: String, command: String, outcome: CommandOutcome, mark: Long) {
+    fun ended(scope: String, command: String, outcome: CommandOutcome, mark: Long, timeoutMs: Long, now: Long) {
         val key = key(scope, command)
         val how = when (outcome) {
             is CommandOutcome.Finished -> if (outcome.exitCode == 0) null else "exit code ${outcome.exitCode}"
-            is CommandOutcome.TimedOut -> "it was stopped at its time limit"
+            is CommandOutcome.TimedOut -> "it was stopped at its time limit of ${timeoutMs / 1000} s"
             is CommandOutcome.Failed -> "it could not run"
             // Not available (Termux missing, no permission yet): the owner can change that, so it is not held against the command.
             is CommandOutcome.Unavailable -> null
         }
-        if (how == null) failures.remove(key) else failures[key] = Failure(ShellSystemCommands.deniedByAndroid(outcome), mark, how)
+        if (how == null) {
+            failures.remove(key)
+        } else {
+            val timedOut = if (outcome is CommandOutcome.TimedOut) timeoutMs else null
+            failures[key] = Failure(ShellSystemCommands.deniedByAndroid(outcome), mark, how, timedOut, now)
+        }
     }
 
     /** Counts one more command run in [scope]; returns the new count. */
@@ -169,6 +195,9 @@ class FailedCommands(private val maxEntries: Int = 500) {
     private fun key(scope: String, command: String) = scope + "\u0000" + command
 
     companion object {
+        /** How long a failure (other than Android's refusal) is held against the same command text: long enough to stop a loop. */
+        const val HOLD_MS: Long = 2 * 60_000L
+
         /** The task a call belongs to; a chat's calls, or an agent's outside both, count together. */
         fun taskOf(context: ToolContext): String =
             context.taskId?.let { "task:" + it.value } ?: context.conversationId?.let { "chat:" + it.value } ?: ("agent:" + context.agent.id.value)

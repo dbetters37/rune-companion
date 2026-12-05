@@ -965,7 +965,10 @@ internal object ShellCommands {
                     if (j in used) continue
                     val name = words[j].plain?.let { programName(words[j], variables, depth) } ?: continue
                     // Not ".": as an argument it is the folder, far more often than the command.
-                    if (name in SHELLS || name in PROGRAM_FILE || name == "eval" || name == "source" || name == "env") out += Call(name, words[j], words.subList(j + 1, words.size))
+                    // Android's system commands too, so that they are refused up front behind "watch -n 1 am …" or "flock f pm …".
+                    if (name in SHELLS || name in PROGRAM_FILE || name == "eval" || name == "source" || name == "env" || name in ShellSystemCommands.names) {
+                        out += Call(name, words[j], words.subList(j + 1, words.size))
+                    }
                 }
             }
             return out

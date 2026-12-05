@@ -267,7 +267,7 @@ internal fun ToolsEditor(state: AgentEditorUiState, actions: AgentEditorActions)
                         tools.forEach { tool ->
                             SwitchRow(
                                 title = tool.title,
-                                description = "${tool.risk.label}. ${tool.description}" + if (tool.sendsDataOffDevice) " ${offPhoneMark(tool.id)}." else "",
+                                description = "${tool.riskLabel(state.askBeforeEachShellCommand)}. ${tool.description}" + if (tool.sendsDataOffDevice) " ${offPhoneMark(tool.id)}." else "",
                                 checked = tool.id in state.draft.toolIds,
                                 onCheckedChange = { on -> actions.onSetTool(tool.id, on) },
                                 modifier = Modifier.padding(start = Spacing.xl),
@@ -283,6 +283,17 @@ internal fun ToolsEditor(state: AgentEditorUiState, actions: AgentEditorActions)
 /** How much a tool can do, in the app's one set of risk words ([toRiskLabel]). */
 internal val RiskLevel.label: String
     get() = toRiskLabel().text + if (this == RiskLevel.CONSEQUENTIAL) ": asks you every time" else ""
+
+/** The tools that ask before each command only while the owner's setting "Ask me before each shell command" is on. */
+internal val ASK_PER_COMMAND_TOOLS = setOf("scripts.run_shell", "termux.run")
+
+/** [ToolOptionUi.risk]'s words, saying that the tool asks every time while [askBeforeEachShellCommand] makes it. */
+internal fun ToolOptionUi.riskLabel(askBeforeEachShellCommand: Boolean): String =
+    if (askBeforeEachShellCommand && id.value in ASK_PER_COMMAND_TOOLS && risk != RiskLevel.CONSEQUENTIAL) {
+        risk.toRiskLabel().text + ": asks you every time"
+    } else {
+        risk.label
+    }
 
 @Composable
 internal fun GenerationEditor(state: AgentEditorUiState, fields: AgentTextFields, actions: AgentEditorActions) {

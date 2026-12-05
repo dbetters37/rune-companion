@@ -27,7 +27,7 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         // Owner's report of 5 December 2026: the same failing command is not run again while no other Termux command ran in the task.
         val task = FailedCommands.taskOf(context)
         val failedScope = "termux|$task"
-        d.failedCommands.refusal(failedScope, command, d.failedCommands.runCount(failedScope), "no other Termux command has run")
+        d.failedCommands.refusal(failedScope, command, d.failedCommands.runCount(failedScope), limits.timeoutMs, d.clock.now(), "no other Termux command has run")
             ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
         // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
         val risk = if (d.settings().askBeforeEachShellCommand) RiskLevel.CONSEQUENTIAL else spec.risk
@@ -56,7 +56,7 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
                     OperatorEgress.toApp(TERMUX_PACKAGE, "a command run in Termux, which can use the network"),
                 )
                 val outcome = d.termux.run(command, limits)
-                d.failedCommands.ended(failedScope, command, outcome, d.failedCommands.countRun(failedScope))
+                d.failedCommands.ended(failedScope, command, outcome, d.failedCommands.countRun(failedScope), limits.timeoutMs, d.clock.now())
                 ScriptTools.deniedFirst(outcome, ScriptTools.answer(outcome))
             },
             details = details,

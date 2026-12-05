@@ -575,6 +575,10 @@ What the review found and what was fixed:
 - The full report of a model test is kept only until the app closes; after that only whether it
   worked is shown.
 
+## 0.6.0-preview6: shell commands no longer ask
+
+- Shell and Termux commands now run without asking you each time; turn on Settings › Phone operator › "Ask me before each shell command" to be asked again (checked with unit tests only, not yet on a phone).
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and

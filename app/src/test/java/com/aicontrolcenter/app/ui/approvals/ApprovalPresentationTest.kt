@@ -125,6 +125,28 @@ class ApprovalPresentationTest {
     }
 
     @Test
+    fun `a shell permission says the commands then run without a further question`() {
+        val shell = samplePermission(operator).copy(
+            toolId = ToolId("scripts.run_shell"),
+            capability = OperatorCapabilities.SCRIPTS_SHELL,
+            risk = com.aicontrolcenter.core.tools.RiskLevel.MODIFYING,
+            summary = "Run the shell command “ls” in the workspace",
+            details = listOf("Command: “ls”"),
+            dataGoesTo = null,
+            toolTitle = "Run a shell command",
+        )
+        val shown = ui(shell)
+        assertEquals("Always let Operator run shell commands in the workspace (Android's system commands are refused)?", shown.always.title)
+        assertTrue(shown.always.message.startsWith("Operator may then run shell commands in the workspace"), shown.always.message)
+        assertFalse("ask to run" in shown.always.title + shown.always.message, shown.always.message)
+        assertEquals(
+            "Operator may run shell commands in the workspace (Android's system commands are refused) until this task ends.",
+            shown.consequences[RequestChoice.ALLOW_FOR_TASK],
+        )
+        assertEquals("run Termux commands", breadthOf(OperatorCapabilities.SCRIPTS_TERMUX, "Run Termux commands", null))
+    }
+
+    @Test
     fun `a hidden direction change is explained, with how the name can look and how it really ends`() {
         val warning = ui(sampleApproval(operator)).hiddenWarning
         assertEquals(

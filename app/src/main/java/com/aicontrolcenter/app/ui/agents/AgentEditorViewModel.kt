@@ -129,6 +129,8 @@ data class AgentEditorUiState(
     val message: UserMessage? = null,
     /** About how many tokens the switched-on tools' descriptions add to every request (WP15's estimate). */
     val toolTokens: Int = 0,
+    /** The owner's setting "Ask me before each shell command": then the shell and Termux tools ask every time. */
+    val askBeforeEachShellCommand: Boolean = false,
 ) {
     /**
      * What the switched-on tools cost in every request, in plain words; above the menu threshold the agent is offered
@@ -234,6 +236,8 @@ class AgentEditorViewModel(
     private val draftStore: DraftStore = DraftStore.None,
     tools: List<ToolSpec> = emptyList(),
     spaces: Flow<List<KnowledgeSpace>> = flowOf(emptyList()),
+    /** The owner's setting "Ask me before each shell command", as it changes. */
+    askBeforeEachShellCommand: Flow<Boolean> = flowOf(false),
 ) : ViewModel() {
 
     private val state = MutableStateFlow(
@@ -264,6 +268,9 @@ class AgentEditorViewModel(
         viewModelScope.launch { snapshotFlow { fields.read() }.collect { edit { it } } }
         viewModelScope.launch {
             directory.observe().collect { snapshot -> state.update { it.copy(models = snapshot.modelOptions()) } }
+        }
+        viewModelScope.launch {
+            askBeforeEachShellCommand.collect { ask -> state.update { it.copy(askBeforeEachShellCommand = ask) } }
         }
         viewModelScope.launch {
             spaces.collect { list -> state.update { it.copy(spaces = list.sortedBy { s -> s.name.lowercase() }.map { s -> SpaceOptionUi(s.id, s.name) }) } }

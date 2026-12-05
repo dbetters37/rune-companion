@@ -41,6 +41,8 @@ import com.aicontrolcenter.core.ModelId
 import com.aicontrolcenter.core.SpaceId
 import com.aicontrolcenter.core.ToolId
 import com.aicontrolcenter.core.agents.AgentDraft
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** Everything the editor screen can ask for. Bundled so the screen's signature stays readable. */
 class AgentEditorActions(
@@ -93,6 +95,7 @@ fun AgentEditorRoute(
             draftStore = SavedStateDraftStore(createSavedStateHandle()),
             tools = graph.toolRegistry.all().map { it.spec },
             spaces = graph.memoryService.observeSpaces(),
+            askBeforeEachShellCommand = graph.settings.settings.map { it.askBeforeEachShellCommand }.distinctUntilChanged(),
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()

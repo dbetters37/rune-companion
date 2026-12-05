@@ -295,6 +295,27 @@ class AgentEditorViewModelTest {
     }
 
     @Test
+    fun `the shell and Termux tools say they ask every time only while the owner's asking setting is on`() = runTest(mainRule.dispatcher) {
+        val app = TestApp(backgroundScope)
+        app.graph.agentManager.ensureDefaults()
+        val ask = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val operator = app.agentNamed("Operator").profile
+        val viewModel = AgentEditorViewModel(
+            app.graph.agentManager, app.graph.registryDirectory, operator.id, null,
+            tools = app.graph.toolRegistry.all().map { it.spec }, askBeforeEachShellCommand = ask,
+        )
+        fun label(id: String): String = viewModel.uiState.value.let { s -> s.tools.first { it.id.value == id }.riskLabel(s.askBeforeEachShellCommand) }
+        testScheduler.advanceUntilIdle()
+        assertFalse("asks you every time" in label("scripts.run_shell"), label("scripts.run_shell"))
+        ask.value = true
+        testScheduler.advanceUntilIdle()
+        assertTrue(label("scripts.run_shell").endsWith(": asks you every time"), label("scripts.run_shell"))
+        if (viewModel.uiState.value.tools.any { it.id.value == "termux.run" }) assertTrue(label("termux.run").endsWith(": asks you every time"))
+        // Other tools keep their own words.
+        assertFalse("asks you every time" in label("web.read_page"))
+    }
+
+    @Test
     fun `the tools say about how much they add to every request, and that many tools are offered in groups`() = runTest(mainRule.dispatcher) {
         val app = TestApp(backgroundScope)
         app.graph.agentManager.ensureDefaults()

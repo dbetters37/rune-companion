@@ -21,7 +21,10 @@ enum class ToolFamily(val title: String, val description: String) {
     APPS("Apps and messages", "Opening apps and links, preparing messages you send yourself, installing and removing apps."),
     WEB("Web", "Reading web pages and opening them in the browser. Blocked in local-only mode."),
     SCREEN("Screen control", "Reading and using the screen of apps you authorised, through Android's accessibility service."),
-    SCRIPTS("Scripts", "Running JavaScript in a sealed sandbox, and commands you approve one by one."),
+    SCRIPTS(
+        "Scripts",
+        "Running JavaScript in a sealed sandbox, and shell or Termux commands (they run without asking unless you turn asking on in Settings).",
+    ),
     ;
 
     companion object {

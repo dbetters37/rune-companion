@@ -28,7 +28,7 @@ A normal app cannot do these. The app does not attempt them.
 | Grant itself permissions or special access | Only you can toggle these in system settings | Tools > All tools shows whether Android allows photo access, "Install unknown apps" and Termux commands, and opens Android's own permission dialog or the exact settings page; you decide there. The operator is forbidden from driving Settings, the permission dialog or the installer |
 | Install or uninstall apps silently | Every first-time install and every uninstall shows a system confirmation | The system dialog, after the app's own confirmation |
 | Complete purchases | No API | The agent can navigate to the purchase; the final confirmation is yours |
-| Run downloaded or generated native programs | Blocked for apps targeting Android 10+ on Android 10 and later. On Android 9 a program saved in the workspace can still be run by a shell command you approve | An embedded JavaScript sandbox, shell scripts with system tools inside the app sandbox, or Termux through its official `RUN_COMMAND` intent |
+| Run downloaded or generated native programs | Blocked for apps targeting Android 10+ on Android 10 and later. On Android 9 a program saved in the workspace can still be run by a shell command | An embedded JavaScript sandbox, shell scripts with system tools inside the app sandbox, or Termux through its official `RUN_COMMAND` intent |
 | Read notifications, SMS, call log, contacts, calendar without permission | Each needs its own permission or special access | Could be added later as separate, individually granted capabilities |
 | Capture the screen without consent | Blocked | Screenshots of an authorised app through the enabled accessibility service (Android 11+), saved to the workspace |
 | Unlock the phone or answer a biometric prompt | Blocked, and out of bounds | The run pauses while the phone is locked |
@@ -174,20 +174,23 @@ do it.
   follow the same switch). Local-only mode, Phone operator off and Stop still stop commands.
   Android's system commands (`am`, `pm`, `cmd`, `monkey`, `input`, `settings`, `svc`, `wm`,
   `dumpsys`, `content`, `screencap` and a few more) are refused before they run, also behind
-  `env`, `toybox`, `sh -c` or in a script the command runs, because Android does not let an
-  ordinary app use them; the agent is told which tool to use instead. Read-only ones that do
+  `env`, `toybox`, `watch`, `sh -c`, or in the scripts the command runs that the app reads (two
+  levels down), because Android does not let an ordinary app use them; the agent is told which
+  tool to use instead. One the app misses fails with "Permission Denial", and the agent is told
+  first that retrying will not help. Read-only ones that do
   work for an app (`getprop`, `logcat` for this app's own lines, `ps`) stay allowed. A command
-  that failed is refused if the agent repeats it unchanged in the same task while nothing in
-  the workspace changed; one that Android refused ("Permission Denial") is refused again in
+  that failed is refused if the agent repeats it unchanged in the same task within two minutes
+  while nothing in the workspace changed (a command stopped at its time limit may be tried again
+  with a longer limit); one that Android refused ("Permission Denial") is refused again in
   that task whatever changed.
   (2) Nothing else changes the workspace between the moment the command is checked (or you
   are asked, when asking is on) and the end of the command. The workspace counts every change made through this app (a file tool, a script, a
   copy or a screenshot saved into it, your own file manager, another shell command). A command
   runs only if that count is still what it was when you were asked, and while it runs every
-  other change waits; one shell command runs at a time. So a script cannot be swapped after you
-  approved, whether the approval showed that script or not. The price: if you or an agent
-  change any workspace file while a command waits for your answer, the command is not run and
-  the agent has to ask again. The same holds when the app puts the trash right after it was
+  other change waits; one shell command runs at a time. So a script cannot be swapped after the
+  command was checked or, when asking is on, after you approved, whether the approval showed
+  that script or not. The price, when asking is on: if you or an agent change any workspace file
+  while a command waits for your answer, the command is not run and the agent has to ask again. The same holds when the app puts the trash right after it was
   stopped in the middle of a change (see "The workspace trash"). And while a command runs
   (about a minute at most), what you do in the Workspace screens waits for it to end: the
   screen says that a shell command is running, and its buttons are switched off meanwhile. A
@@ -205,8 +208,8 @@ do it.
   So a profile an agent wrote into the workspace does not run on its own. A command can still
   set `HOME` or `ENV` itself; the app refuses the usual spellings of that before you are asked,
   not every possible one, and the "Command:" line you approve always shows it.
-  (5) For a command of the plain form `sh file`, the approval shows that file as the script the
-  command runs ("Script …, all of it"), and it is the file the shell reads, by (2) with exactly
+  (5) When asking is on, for a command of the plain form `sh file`, the approval shows that file
+  as the script the command runs ("Script …, all of it"), and it is the file the shell reads, by (2) with exactly
   the text you were shown (of a long file the first part is shown, and the approval says so).
   What that script starts in turn is not covered. The plain form is narrow on purpose: the
   word `sh`, then a file in the workspace named by a plain relative path, then arguments, with
@@ -214,7 +217,7 @@ do it.
   `>`, `*`, braces, `..`, line breaks or options of the shell, and the file is not a link.
 
   For every other command, and for the scripts a script starts in turn, the app cannot know
-  which files will run, and the approval says so: "This is not a plain "sh file" command, so
+  which files will run, and the approval (when asking is on) says so: "This is not a plain "sh file" command, so
   the app cannot be sure which files it runs. What follows is its best reading." The app reads
   the command for scripts named in the usual ways (`sh file` with options or among other
   commands, `. ./file`, `awk -f file`, a file redirected or piped into a shell) and for the
@@ -223,7 +226,7 @@ do it.
   text is listed with the other names, not shown as a script. Such a reading can be wrong or
   incomplete: a command can run a file that is not shown, and not run one that is. What holds
   all the same is (2): whichever file runs is as it was in the workspace when you were asked.
-  Every approval also says: "A shell command can run any file in the workspace. Only the
+  Every such approval also says: "A shell command can run any file in the workspace. Only the
   scripts found in the command are shown here."
 
   The app often refuses a command it cannot read well, before you are asked, and tells the

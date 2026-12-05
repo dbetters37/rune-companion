@@ -433,8 +433,9 @@ fun breadthOf(capability: Capability, title: String, target: String?): String {
         OperatorCapabilities.SCREEN_READ -> "see the screen of $app, and no other app"
         OperatorCapabilities.SCREEN_OPERATE -> "tap and type in $app, and no other app"
         OperatorCapabilities.SCRIPTS_JS -> "run any JavaScript in the sandbox"
-        OperatorCapabilities.SCRIPTS_SHELL -> "ask to run shell commands"
-        OperatorCapabilities.SCRIPTS_TERMUX -> "ask to run Termux commands"
+        // The owner's decision of 5 December 2026: a command runs without a further question, unless asking is turned on.
+        OperatorCapabilities.SCRIPTS_SHELL -> "run shell commands in the workspace (Android's system commands are refused)"
+        OperatorCapabilities.SCRIPTS_TERMUX -> "run Termux commands"
         else -> "use “${title.replaceFirstChar(Char::lowercaseChar)}”" + (target?.let { " for $it only" } ?: "")
     }
 }

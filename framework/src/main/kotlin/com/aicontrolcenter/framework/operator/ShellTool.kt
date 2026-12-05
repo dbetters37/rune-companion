@@ -56,7 +56,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
         val limits = ScriptTools.limits(d, args)
         // Owner's report of 5 December 2026: the same failing command, again and again. Refused before anything else is done.
         val failedScope = "shell|" + FailedCommands.taskOf(context) + "|" + dir.value
-        d.failedCommands.refusal(failedScope, command, d.workspace.changeCount(), "nothing in the workspace has changed")
+        d.failedCommands.refusal(failedScope, command, d.workspace.changeCount(), limits.timeoutMs, d.clock.now(), "nothing in the workspace has changed")
             ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
         // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
         val risk = if (d.settings().askBeforeEachShellCommand) RiskLevel.CONSEQUENTIAL else spec.risk
@@ -121,7 +121,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
                     if (tookHere) slot.giveBack()
                 }
                 // Noted once the command has ended, with the workspace's counter as it is now: the same text is refused while it stays.
-                ran?.let { d.failedCommands.ended(failedScope, command, it, d.workspace.changeCount()) }
+                ran?.let { d.failedCommands.ended(failedScope, command, it, d.workspace.changeCount(), limits.timeoutMs, d.clock.now()) }
                 when (turn) {
                     is CommandTurn.Changed -> ToolOutcome.changedSinceApproved(WORKSPACE_CHANGED)
                     is CommandTurn.Ran -> ScriptTools.deniedFirst(ran, turn.overLimit?.let { turn.result.copy(content = turn.result.content + "\nNote: $it") } ?: turn.result)
