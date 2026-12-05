@@ -410,8 +410,13 @@ class AndroidLocalModelStoreTest {
         assertTrue(entries.all { it.scoredByUs })
         // The card says what the owner must know, in plain words.
         val note = qwen4.note.orEmpty()
-        listOf("21.3 GB", "two files", "most of the phone's memory", "take turns", "slower", "other apps").forEach { assertTrue(it in note, it) }
-        assertTrue("newest" in qwen4.description && "smartest" in qwen4.description)
+        listOf("A 21.3 GB download", "two files", "most of the phone's memory", "take turns", "slower", "other apps").forEach { assertTrue(it in note, it) }
+        // The room it names is the room the download asks for: every file and the spare room.
+        val needed = qwen4.totalBytes + LocalModelStore.SPARE_BYTES
+        assertEquals(22_346_076_448L, needed)
+        assertTrue("about 22.3 GB of free room" in note, note)
+        assertTrue("newest" in qwen4.description && "Not tried on a phone yet" in qwen4.description && "repeat itself" in qwen4.description)
+        assertFalse("smartest" in qwen4.description)
         assertTrue("Quicker to download" in OnPhoneCatalogue.SMALL_WORKER.note.orEmpty())
     }
 
@@ -524,9 +529,10 @@ class AndroidLocalModelStoreTest {
         val failed = assertIs<LocalModelDownload.Failed>(store.untilSplit(::ended))
         assertEquals(LocalModelFailure.WRONG_FILE, failed.why)
         assertFalse(failed.resumable)
+        assertEquals(first.size.toLong(), failed.bytesDone, "the first file is counted as here")
         assertTrue(store.installed().isEmpty())
         assertFalse(File(folder, "split-00002-of-00002.gguf").exists())
-        assertTrue(File(folder, "partial").listFiles().orEmpty().isEmpty())
+        assertEquals(listOf("test-split.json"), File(folder, "partial").list().orEmpty().toList(), "only the record of the transfer")
         assertTrue(File(folder, "split-00001-of-00002.gguf").exists(), "the first file matched and stays")
 
         // The catalogue's checksum is right again (an update of the app): only the second file is fetched.
@@ -535,6 +541,62 @@ class AndroidLocalModelStoreTest {
         assertIs<LocalModelDownload.Done>(fixed.untilSplit(::ended))
         assertEquals(1, server.requests.count { it.path == "/file" })
         assertEquals(2, server.requests.count { it.path == "/file2" })
+    }
+
+    @Test
+    fun `after a second file failed its check, Cancel removes the first, now and after a restart`() = run {
+        val wrong = splitEntry(secondSha = "ab".repeat(32))
+        val store = splitStore(wrong)
+        store.startDownload(splitId)
+        val failed = assertIs<LocalModelDownload.Failed>(store.untilSplit(::ended))
+        assertEquals(LocalModelFailure.WRONG_FILE, failed.why)
+        assertTrue(File(folder, "split-00001-of-00002.gguf").exists())
+        store.cancelDownload(splitId)
+        assertIs<LocalModelDownload.Cancelled>(store.downloads.value[splitId])
+        assertFalse(File(folder, "split-00001-of-00002.gguf").exists(), "the first file is gone")
+        assertTrue(File(folder, "partial").listFiles().orEmpty().isEmpty())
+        assertEquals(0L, store.storage().usedBytes)
+
+        // The same failure, then the app is started again: the model shows as paused with what is here, and Cancel works.
+        val again = splitStore(wrong)
+        again.startDownload(splitId)
+        assertIs<LocalModelDownload.Failed>(again.untilSplit { it is LocalModelDownload.Failed })
+        val next = splitStore(wrong)
+        next.start()
+        val paused = assertIs<LocalModelDownload.Paused>(next.untilSplit { it != null })
+        assertEquals(first.size.toLong(), paused.bytesDone)
+        next.cancelDownload(splitId)
+        assertFalse(File(folder, "split-00001-of-00002.gguf").exists())
+        assertEquals(0L, next.storage().usedBytes)
+    }
+
+    @Test
+    fun `a first file left without a record by an earlier version shows as paused and can be removed`() = run {
+        File(folder, "split-00001-of-00002.gguf").writeBytes(first)
+        val store = splitStore()
+        store.start()
+        val paused = assertIs<LocalModelDownload.Paused>(store.untilSplit { it != null })
+        assertEquals(first.size.toLong(), paused.bytesDone)
+        assertEquals((first.size + second.size).toLong(), paused.bytesTotal)
+        assertTrue(store.installed().isEmpty())
+        // Cancel with no transfer listed any more still removes it.
+        store.dismiss(splitId)
+        assertEquals(null, store.downloads.value[splitId])
+        store.cancelDownload(splitId)
+        assertIs<LocalModelDownload.Cancelled>(store.downloads.value[splitId])
+        assertFalse(File(folder, "split-00001-of-00002.gguf").exists())
+        assertTrue(File(folder, "partial").listFiles().orEmpty().isEmpty())
+        assertEquals(0L, store.storage().usedBytes)
+
+        // And Delete says it removed something.
+        File(folder, "split-00001-of-00002.gguf").writeBytes(first)
+        val other = splitStore()
+        other.start()
+        other.untilSplit { it != null }
+        other.dismiss(splitId)
+        File(folder, "partial/test-split.json").delete()
+        assertTrue(other.delete(splitId))
+        assertFalse(File(folder, "split-00001-of-00002.gguf").exists())
     }
 
     @Test
@@ -580,6 +642,22 @@ class AndroidLocalModelStoreTest {
         }
         val refused = assertIs<LocalModelStart.Refused>(store(picked = picked).importFile("content://picker/1"))
         assertTrue("several files" in refused.sentence)
+    }
+
+    @Test
+    fun `a renamed first part of a split model is found by its header and refused, a whole model is added`() = run {
+        val split = GgufHeaderTest.gguf(splitCount = 2, tokens = 20_000)
+        val whole = GgufHeaderTest.gguf(splitCount = null, tokens = 20_000)
+        val picked = object : PickedFiles {
+            override fun describe(contentUri: String): Pair<String, Long?> = "qwen4.gguf" to (if (contentUri.endsWith("split")) split else whole).size.toLong()
+            override fun open(contentUri: String): InputStream = ByteArrayInputStream(if (contentUri.endsWith("split")) split else whole)
+        }
+        val store = store(picked = picked)
+        val refused = assertIs<LocalModelStart.Refused>(store.importFile("content://picker/split"))
+        assertTrue("several files" in refused.sentence)
+        assertTrue(folder.listFiles { f -> f.name.endsWith(".gguf") }.orEmpty().isEmpty(), "nothing was copied")
+        val started = assertIs<LocalModelStart.Started>(store.importFile("content://picker/whole"))
+        assertIs<LocalModelDownload.Done>(store.downloads.first { it[started.id] is LocalModelDownload.Done || it[started.id] is LocalModelDownload.Failed }[started.id])
     }
 
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

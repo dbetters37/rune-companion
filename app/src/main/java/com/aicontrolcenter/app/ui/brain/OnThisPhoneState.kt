@@ -379,8 +379,15 @@ private fun cardOf(id: LocalModelId, entry: LocalModelCatalogEntry?, installed: 
                 actions += ModelAction.CANCEL_DOWNLOAD
             } else if (entry != null) {
                 actions += ModelAction.DOWNLOAD_AGAIN
+                // A model made of several files: a file that arrived whole before the one that failed is kept.
+                if (download.bytesDone > 0) actions += ModelAction.CANCEL_DOWNLOAD
             }
-            val keep = if (download.resumable && download.bytesDone > 0) " What arrived is kept: Try again goes on from there." else ""
+            val keep = when {
+                download.bytesDone <= 0 -> ""
+                download.resumable -> " What arrived is kept: Try again goes on from there."
+                else -> " What arrived before it and passed its check (${sizeText(download.bytesDone)}) is kept: Download again " +
+                    "fetches only the rest. Cancel deletes it."
+            }
             "The download stopped. ${download.why.sentence}$keep" to StatusTone.ATTENTION
         }
         entry != null && id in facts.registered -> {

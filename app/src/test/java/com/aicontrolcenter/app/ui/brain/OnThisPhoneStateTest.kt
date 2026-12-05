@@ -108,6 +108,19 @@ class OnThisPhoneStateTest {
         )
         assertEquals(listOf(ModelAction.DOWNLOAD_AGAIN), wrong.card(workerEntry.id).actions)
 
+        // A model made of several files: the first file matched, the second failed its check. The first is kept and
+        // Cancel stays offered, so the owner can get the room back.
+        val wrongSecond = onThisPhoneStateOf(
+            facts(
+                downloads = mapOf(
+                    workerEntry.id to LocalModelDownload.Failed(workerEntry.id, LocalModelFailure.WRONG_FILE, 9_752_076_384, 21_272_334_624, resumable = false),
+                ),
+            ),
+        )
+        val second = wrongSecond.card(workerEntry.id)
+        assertEquals(listOf(ModelAction.DOWNLOAD_AGAIN, ModelAction.CANCEL_DOWNLOAD), second.actions)
+        assertTrue(second.status.contains("passed its check (9.8 GB) is kept") && second.status.contains("Cancel deletes it."), second.status)
+
         val full = onThisPhoneStateOf(
             facts(downloads = mapOf(workerEntry.id to LocalModelDownload.Failed(workerEntry.id, LocalModelFailure.NO_SPACE, 5, 100))),
         )

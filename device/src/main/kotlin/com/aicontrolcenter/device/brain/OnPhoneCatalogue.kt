@@ -4,7 +4,9 @@ import com.aicontrolcenter.core.localbrain.LocalModelCatalogEntry
 import com.aicontrolcenter.core.localbrain.LocalModelFile
 import com.aicontrolcenter.core.localbrain.LocalModelId
 import com.aicontrolcenter.core.localbrain.LocalModelSettings
+import com.aicontrolcenter.core.localbrain.LocalModelStore
 import com.aicontrolcenter.core.localbrain.OnPhoneRole
+import java.util.Locale
 
 /**
  * The model files the app offers on "On this phone": two workers (the newest Qwen first, the smaller and quicker one
@@ -21,26 +23,36 @@ import com.aicontrolcenter.core.localbrain.OnPhoneRole
  * Qwen4 and the checker cannot be loaded together, so the host stops one before it loads the other.
  */
 object OnPhoneCatalogue {
+    private const val QWEN4_FIRST_BYTES = 9_752_076_384L
+    private const val QWEN4_SECOND_BYTES = 11_520_258_240L
+
+    /** "21.3 GB", in the phone's storage units (1 GB = 1,000,000,000 bytes), as the screen states sizes. */
+    private fun gb(bytes: Long): String = String.format(Locale.ROOT, "%.1f GB", bytes / 1_000_000_000.0)
+
     /** The newest Qwen: two files, the second a large table the engine reads from storage in pieces. */
     val WORKER: LocalModelCatalogEntry = LocalModelCatalogEntry(
         id = LocalModelId("qwen4-35b-a3b-iq1s"),
         title = "Qwen4 35B-A3B (newest Qwen)",
-        description = "The newest and smartest worker: reads, writes and uses the app's tools. Made by Alibaba's Qwen team.",
+        description = "The newest Qwen: reads, writes and uses the app's tools. Made by Alibaba's Qwen team. Not tried on a " +
+            "phone yet. It is shrunk a lot to fit on a phone, so it can sometimes repeat itself.",
         suggestedRole = OnPhoneRole.WORKER,
         fileName = "Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf",
-        sizeBytes = 9_752_076_384,
+        sizeBytes = QWEN4_FIRST_BYTES,
         sha256 = "83f6df72874c45d9340bb44a4de493a20484422035cb1c9b25cbf36d807a9a96",
         url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf",
         licenceName = "Apache 2.0",
         settings = LocalModelSettings(contextWindow = 16_384, answerCap = 2_048, windowMarginPercent = 20, residentBytes = 9_500_000_000),
-        note = "A 21.3 GB download in two files, so it needs about 21.3 GB of free room on the phone. It needs most of " +
+        // The room asked for is what the download checks: every file and the spare room left free.
+        note = "A ${gb(QWEN4_FIRST_BYTES + QWEN4_SECOND_BYTES)} download in two files, so it needs about " +
+            "${gb(QWEN4_FIRST_BYTES + QWEN4_SECOND_BYTES + LocalModelStore.SPARE_BYTES)} of free room on the phone " +
+            "(the download and about 1 GB to spare). It needs most of " +
             "the phone's memory, so the worker and the checker take turns: when the checker looks at a result, the worker " +
             "is stopped and started again afterwards, which makes reviews slower. It slows down a lot when other apps use " +
             "much memory.",
         moreFiles = listOf(
             LocalModelFile(
                 fileName = "Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf",
-                sizeBytes = 11_520_258_240,
+                sizeBytes = QWEN4_SECOND_BYTES,
                 sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
                 url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf",
             ),
