@@ -153,7 +153,7 @@ class AppMediaWebToolsTest {
         assertEquals("example.com", assessment.dataGoesTo)
         assertRisk(RiskLevel.SAFE, assessment)
         assertTrue(outcome.ok, outcome.content)
-        assertTrue("Title: News & more" in outcome.content && "# Today" in outcome.content && "First item" in outcome.content, outcome.content)
+        assertTrue("│ Title: News &amp; more" in outcome.content && "# Today" in outcome.content && "First item" in outcome.content, outcome.content)
         assertTrue("track()" !in outcome.content && "p{}" !in outcome.content)
         assertTrue("1. More — https://example.com/more" in outcome.content, outcome.content)
         assertEquals(listOf("example.com"), outcome.data!!.jsonObject.getValue("hostsContacted").jsonArray.map { it.jsonPrimitive.content })

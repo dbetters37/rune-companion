@@ -109,9 +109,12 @@ object Wikipedia {
  */
 class WikipediaSearch(
     private val reader: WebReader,
-    private val limits: WebReadLimits = WebReadLimits(maxBytes = 300_000, timeoutMs = 15_000),
+    limits: WebReadLimits = WebReadLimits(maxBytes = 300_000, timeoutMs = 15_000),
     private val lang: String = "en",
 ) : WebSearcher {
+    /** Both requests of a search are logged as a search ([WebSearchEgress]), not as page reads. */
+    private val limits = limits.copy(purpose = com.aicontrolcenter.core.operator.WebSearchEgress.PURPOSE)
+
     override suspend fun search(query: String, maxResults: Int): WebSearchResult {
         val url = "https://$lang.wikipedia.org/w/rest.php/v1/search/page?q=${Wikipedia.encode(query)}&limit=${maxResults.coerceIn(1, 10)}"
         val page = when (val r = reader.read(url, limits)) {

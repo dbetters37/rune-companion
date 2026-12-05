@@ -356,9 +356,10 @@ class DefaultAgentManager(
         }
         if (updated > 0) {
             activity.record(
-                ActivityType.SYSTEM, "Web tools switched on for the Researcher",
-                "The Researcher now looks facts up on the web itself, which uses fewer tokens than asking a teammate to. " +
-                    "You can switch the tools off in the agent's settings. Local-only mode blocks them.",
+                ActivityType.SYSTEM, "Web tools switched on for the Researcher and the Reviewer",
+                "The Researcher now looks facts up on the web itself, which uses fewer tokens than asking a teammate to, and " +
+                    "the Reviewer can search the web to check facts before a fact check. They work only while Phone operator is " +
+                    "on. You can switch the tools off in each agent's settings. Local-only mode blocks them.",
             )
         }
     }
@@ -417,7 +418,7 @@ class DefaultAgentManager(
         /** The starter-content version that gave the Operator its phone tools and every template agent `permissions.request`. */
         private const val OPERATOR_TOOLS_SEED_VERSION = 4
 
-        /** The starter content version that switched the web tools on for the Researcher. */
+        /** The starter content version that switched the web tools on for the Researcher, and web search for the Reviewer. */
         private const val WEB_TOOLS_SEED_VERSION = 5
     }
 }

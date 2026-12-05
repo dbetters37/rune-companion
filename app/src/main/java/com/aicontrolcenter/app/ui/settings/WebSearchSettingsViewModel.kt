@@ -23,6 +23,8 @@ data class WebSearchSettingsUiState(
     val lookupOn: Boolean = true,
     /** Local-only mode is on: no search leaves the phone, whatever is set here. */
     val localOnly: Boolean = false,
+    /** Phone operator is off: the web tools need it, so nothing is searched. */
+    val operatorOff: Boolean = false,
     /** A Brave Search key is saved. */
     val braveKeySet: Boolean = false,
     /** Which search engine is used now, in words. */
@@ -57,6 +59,7 @@ class WebSearchSettingsViewModel(
             isLoading = false,
             lookupOn = current.factLookup,
             localOnly = current.localOnlyMode,
+            operatorOff = !current.operatorEnabled,
             braveKeySet = set,
             engine = if (set) WebSearchSettingsUiState.BRAVE else WebSearchSettingsUiState.WIKIPEDIA,
             message = said,

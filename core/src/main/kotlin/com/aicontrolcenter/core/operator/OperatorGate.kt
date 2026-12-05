@@ -61,13 +61,11 @@ object OperatorGate {
     const val OPERATOR_OFF_CODE: String = "operator_off"
 
     /**
-     * Reading public web pages and searching the web (5 December 2026). They touch nothing on the phone, so they do not need
-     * [FrameworkSettings.operatorEnabled]; local-only mode still blocks them, and every request is logged.
+     * Capabilities that need [FrameworkSettings.operatorEnabled]: everything outside the agents' own workspace, the web
+     * tools included (reading a page and searching send the owner's words and addresses off the phone, so they stay behind
+     * the owner's switch; local-only mode blocks them as well).
      */
-    val webCapabilities: Set<Capability> = setOf(OperatorCapabilities.WEB_READ, OperatorCapabilities.WEB_SEARCH)
-
-    /** Capabilities that need [FrameworkSettings.operatorEnabled]: everything outside the agents' own workspace and the web. */
-    val operatorCapabilities: Set<Capability> = OperatorCapabilities.all.map { it.capability }.toSet() - workspaceCapabilities - webCapabilities
+    val operatorCapabilities: Set<Capability> = OperatorCapabilities.all.map { it.capability }.toSet() - workspaceCapabilities
 
     /** A refusal: [text] for the model and the owner; [code] names why for the owner's screens ([OPERATOR_OFF_CODE]), or null. */
     data class Refusal(val text: String, val code: String? = null)

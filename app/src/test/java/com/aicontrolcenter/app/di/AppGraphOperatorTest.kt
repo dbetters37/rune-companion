@@ -156,9 +156,16 @@ class AppGraphOperatorTest {
     }
 
     @Test
-    fun `web search works with Phone operator off, through Wikipedia without a key and Brave with the owner's key, and local-only blocks it`() = runTest(mainRule.dispatcher) {
+    fun `web search needs Phone operator, goes through Wikipedia without a key and Brave with the owner's key, and local-only blocks it`() = runTest(mainRule.dispatcher) {
         val app = started(FrameworkSettings(operatorEnabled = false))
         app.graph.start().join()
+        // Phone operator off: the search is refused before anything is sent, with the code the owner's "Turn on" uses.
+        val off = app.call("web_search", buildJsonObject { put("query", "Eiffel Tower") })
+        assertEquals(ToolCallEnd.DENIED, off.end, off.outcome.content)
+        assertEquals(com.aicontrolcenter.core.operator.OperatorGate.OPERATOR_OFF_CODE, off.outcome.refusal)
+        assertTrue(app.web.requests.isEmpty(), "nothing left the phone")
+        app.settings.update { it.copy(operatorEnabled = true) }
+
         app.web.page(
             "https://en.wikipedia.org/w/rest.php/v1/search/page?q=Eiffel%20Tower&limit=3",
             """{"pages":[{"title":"Eiffel Tower","description":"Tower in Paris"}]}""", contentType = "application/json",
@@ -169,7 +176,10 @@ class AppGraphOperatorTest {
         assertTrue("Wikipedia results for \"Eiffel Tower\"" in wikipedia.outcome.content, wikipedia.outcome.content)
         val logged = app.activityLog.recent().first { it.type == ActivityType.TOOL_CALL && it.title == "Tool used: Search the web" }
         assertTrue("Eiffel Tower" in logged.detail && "example.com" !in logged.detail, "the log has the words that left: ${logged.detail}")
-        assertTrue(app.activityLog.recent().any { it.type == ActivityType.DATA_EGRESS && it.egress?.destinationHost == "en.wikipedia.org" })
+        val sent = app.activityLog.recent().filter { it.type == ActivityType.DATA_EGRESS && it.egress?.destinationHost == "en.wikipedia.org" }
+        assertTrue(sent.isNotEmpty())
+        // Logged as a search, not as a page read, with where the words are.
+        assertTrue(sent.all { it.title == "Web search sent to en.wikipedia.org" && "searched the web with Wikipedia" in it.detail }, sent.map { it.title + " / " + it.detail }.toString())
         assertTrue(app.braveSearches.isEmpty(), "no key: no Brave")
 
         app.graph.ownerWebSearchKey.save("owner-brave-key")

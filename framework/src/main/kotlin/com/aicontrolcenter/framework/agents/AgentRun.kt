@@ -184,6 +184,11 @@ data class AgentRunResult(
      * [text] is that answer, a partial result to use (never to throw away and redo from scratch).
      */
     val handedIn: Boolean = false,
+    /**
+     * Automatic recall gave this run memories the owner wrote or brought in (a share, a folder pick-up): its answer may
+     * carry the owner's private material ([com.aicontrolcenter.framework.orchestration.PrivateWork]).
+     */
+    val recalledOwnerMemories: Boolean = false,
 )
 
 /**

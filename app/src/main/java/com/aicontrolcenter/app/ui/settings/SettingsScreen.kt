@@ -336,10 +336,10 @@ private fun PhoneOperatorSection(
             SwitchRow(
                 title = "Phone operator",
                 description = "On: agents may use the phone tools switched on for them: folders you share, photos you allow, " +
-                    "apps and links, web pages and scripts, without asking you. They ask you first only before sending a message " +
+                    "apps and links, web pages, web searches and scripts, without asking you. They ask you first only before sending a message " +
                     "to someone, buying or paying, and dangerous settings. Shell commands also ask while you turn on asking below. " +
                     "Off: agents can still read and save files in their own workspace (a folder inside this app), but cannot " +
-                    "touch anything else on the phone.",
+                    "use anything else: not your files, photos or apps, and not the web (no pages read, nothing searched).",
                 checked = settings.operatorEnabled,
                 onCheckedChange = actions.onOperatorEnabledChange,
             )

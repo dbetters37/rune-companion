@@ -18,6 +18,16 @@ class SearchWordsTest {
     }
 
     @Test
+    fun `long numbers are taken out whatever separates their digits`() {
+        assertEquals("card", SearchWords.clean("card 4111  1111  1111  1111"), "double spaces")
+        assertEquals("card", SearchWords.clean("card 4111\t1111\n1111 1111"), "tabs and line breaks")
+        assertEquals("phone", SearchWords.clean("phone 555.123.4567"), "dots")
+        assertEquals("card", SearchWords.clean("card 4111/1111/1111/1111"), "slashes")
+        assertEquals("router at", SearchWords.clean("router at 192.168.1.20"), "a network address")
+        assertEquals("Eiffel Tower 330.75 metres 1889", SearchWords.clean("Eiffel Tower 330.75 metres 1889"), "short numbers stay")
+    }
+
+    @Test
     fun `long words are cut at a word boundary`() {
         val cleaned = SearchWords.clean("word ".repeat(60))
         assertTrue(cleaned.length <= SearchWords.MAX_CHARS && cleaned.endsWith("word"), cleaned)

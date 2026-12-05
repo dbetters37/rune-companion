@@ -300,10 +300,10 @@ class AgentRunnerTest {
     }
 
     @Test
-    fun `a run stopped early hands in what it has with one closing call without tools, and the work is not thrown away`() = runTest {
+    fun `a run stopped early hands in what it has with one closing call that allows no tool call, and the work is not thrown away`() = runTest {
         val client = ScriptedLlmClient { request, index ->
             when {
-                request.tools.isEmpty() -> ScriptStep.Reply("Partial: the time is noon; the date is not checked.")
+                request.toolChoice == com.aicontrolcenter.core.llm.ToolChoice.NONE -> ScriptStep.Reply("Partial: the time is noon; the date is not checked.")
                 else -> ScriptStep.Calls(listOf(call("call_$index")), text = "Once more.")
             }
         }
@@ -314,7 +314,8 @@ class AgentRunnerTest {
         assertEquals("Partial: the time is noon; the date is not checked.", result.text)
         assertEquals(4, client.requests.size, "three calls of work and one closing call")
         val closing = client.requests.last()
-        assertEquals(emptyList(), closing.tools, "the closing call offers no tools")
+        assertEquals(client.requests.first().tools, closing.tools, "the closing call keeps the same tool definitions (the cached start)")
+        assertEquals(com.aicontrolcenter.core.llm.ToolChoice.NONE, closing.toolChoice, "and allows no tool call")
         val brief = closing.messages.last()
         assertEquals(ChatRole.USER, brief.role)
         assertTrue(brief.text.startsWith(OrchestrationProtocol.CLOSE) && "Do not start over" in brief.text, brief.text)

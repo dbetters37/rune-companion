@@ -13,9 +13,9 @@ import com.aicontrolcenter.core.registry.Locality
 object WebEgress {
     const val PURPOSE = "web page request (the page address and standard headers)"
 
-    /** One request sent to [host], [approxBytes] long when known. */
-    fun of(host: String, approxBytes: Long? = null): EgressInfo =
-        EgressInfo(destinationHost = host, locality = Locality.CLOUD, purpose = PURPOSE, approxBytes = approxBytes)
+    /** One request sent to [host], [approxBytes] long when known; [purpose] null for a page read. */
+    fun of(host: String, approxBytes: Long? = null, purpose: String? = null): EgressInfo =
+        EgressInfo(destinationHost = host, locality = Locality.CLOUD, purpose = purpose ?: PURPOSE, approxBytes = approxBytes)
 
     /** One record per host a successful read contacted ([WebReadResult.Page.hostsContacted]), in order. */
     fun forPage(page: WebReadResult.Page): List<EgressInfo> = page.hostsContacted.map { of(it) }

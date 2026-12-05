@@ -141,6 +141,23 @@ internal class RequestBodyTest : MockApiTest() {
     }
 
     @Test
+    fun `a closing call after tool results keeps the tools declared and forbids calling them`() {
+        // The app's hand-in call: the conversation holds a tool call and its result; the model may not call another.
+        val messages = listOf(
+            ChatMessage.user("What time is it?"),
+            ChatMessage.assistant("", listOf(ToolCallRequest("toolu_1", "get_time", JsonObject(emptyMap())))),
+            ChatMessage.toolResult("toolu_1", "get_time", "12:00"),
+            ChatMessage.user("Answer now with what you have."),
+        )
+        val body = bodyOf(ChatRequest("claude-opus-5-5", messages, tools, toolChoice = ToolChoice.NONE))
+        assertEquals(2, body.array("tools").size, "a request with tool calls in it keeps its tools")
+        assertEquals(buildJsonObject { put("type", "none") }, body.obj("tool_choice"))
+        val sent = body.array("messages").map { it.jsonObject }
+        assertTrue(sent[1].array("content").any { it.jsonObject["type"]?.jsonPrimitive?.content == "tool_use" })
+        assertTrue(sent[2].array("content").any { it.jsonObject["type"]?.jsonPrimitive?.content == "tool_result" })
+    }
+
+    @Test
     fun `without a system prompt the last tool carries the cache breakpoint`() {
         val body = bodyOf(ChatRequest("claude-opus-5-5", listOf(ChatMessage.user("Hi")), tools))
 

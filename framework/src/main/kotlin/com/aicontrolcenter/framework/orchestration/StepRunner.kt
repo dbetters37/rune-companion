@@ -109,6 +109,9 @@ internal class StepRunner(
     private val transcripts: TaskTranscripts,
     private val journal: ObjectiveJournal,
 ) {
+    /** The objectives whose runs were given the owner's memories by automatic recall ([PrivateWork]). */
+    val recalledOwnerMemories = RecalledOwnerMemories()
+
     suspend fun prepare(agentId: AgentId): Readiness {
         val snapshot = directory.snapshot()
         val entry = snapshot.agentsById[agentId] ?: return Readiness.NotReady("the agent no longer exists")
@@ -198,6 +201,7 @@ internal class StepRunner(
             override suspend fun onToolFinished(execution: ToolExecution) = onTool(execution)
         }
         val run = runner.run(request, listener)
+        if (run.recalledOwnerMemories) recalledOwnerMemories.add(task.rootId)
         val usage = TaskUsage(run.modelCalls, run.toolCalls, run.usage.inputTokens, run.usage.outputTokens)
         val text = run.text.trim()
         fun failed(end: StepEnd, why: String, limit: String? = null) =
@@ -230,17 +234,16 @@ internal class StepRunner(
 
     /**
      * One tool call the app makes for [ready]'s agent in [task] (the look-up before a fact check), through the same
-     * executor and broker as the agent's own calls ([AgentRunner.runFrameworkCall]). [toolId] counts as switched on.
-     * The call's result goes into the task's transcript like any other.
+     * executor and broker as the agent's own calls ([AgentRunner.runFrameworkCall]). Nothing is switched on for it: the
+     * agent's own tool list, as the owner set it, decides. The call's result goes into the task's transcript like any other.
      */
     suspend fun frameworkCall(
         ready: Readiness.Ready,
         task: TaskRecord,
         conversationId: ConversationId?,
-        toolId: ToolId,
         call: com.aicontrolcenter.core.llm.ToolCallRequest,
     ): ToolExecution {
-        val execution = runner.runFrameworkCall(ready.agent, ready.modelId, call, task.id, task.rootId, conversationId, setOf(toolId))
+        val execution = runner.runFrameworkCall(ready.agent, ready.modelId, call, task.id, task.rootId, conversationId, emptySet())
         conversationId?.let(transcripts::recorder)?.let { recorder ->
             recorder.onMessage(ChatMessage.assistant("", listOf(call)), null, null)
             recorder.onMessage(ChatMessage.toolResult(call.id, call.name, execution.outcome.content, isError = !execution.outcome.ok), null, null)

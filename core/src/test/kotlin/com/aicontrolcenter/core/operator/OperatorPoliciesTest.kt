@@ -161,18 +161,20 @@ class OperatorPoliciesTest {
     )
 
     @Test
-    fun `the agents' own workspace and the web work with Phone operator off, and nothing else does`() {
+    fun `the agents' own workspace works with Phone operator off, and nothing else does, the web included`() {
         val off = on.copy(operatorEnabled = false, accessibilityOperatorEnabled = false)
         val writer = agent.copy(toolIds = agent.toolIds + ToolId("workspace.write_file") + ToolId("workspace.read_file") + ToolId("web.read_page"))
         assertNull(OperatorGate.refusal(facts(ToolId("workspace.write_file"), OperatorCapabilities.WORKSPACE_WRITE, CapabilityConstraint.None, settings = off, agent = writer)))
         assertNull(OperatorGate.refusal(facts(ToolId("workspace.read_file"), OperatorCapabilities.WORKSPACE_READ, CapabilityConstraint.None, settings = off, agent = writer)))
-        // Reading a page and searching the web are not phone control (5 December 2026); local-only mode still blocks them.
-        assertNull(OperatorGate.refusal(facts(ToolId("web.read_page"), OperatorCapabilities.WEB_READ, CapabilityConstraint.None, settings = off, agent = writer)))
+        // Reading a page and searching the web send words off the phone: they stay behind the owner's switch.
+        assertTrue(OperatorGate.refusal(facts(ToolId("web.read_page"), OperatorCapabilities.WEB_READ, CapabilityConstraint.None, settings = off, agent = writer))!!.startsWith("Phone operator is switched off"))
         val searcher = writer.copy(toolIds = writer.toolIds + ToolId("web.search"))
-        assertNull(OperatorGate.refusal(facts(ToolId("web.search"), OperatorCapabilities.WEB_SEARCH, CapabilityConstraint.None, sendsData = true, settings = off, agent = searcher)))
-        assertTrue(OperatorGate.refusal(facts(ToolId("web.search"), OperatorCapabilities.WEB_SEARCH, CapabilityConstraint.None, sendsData = true, settings = off.copy(localOnlyMode = true), agent = searcher))!!.isNotBlank())
+        val search = OperatorGate.refusalOf(facts(ToolId("web.search"), OperatorCapabilities.WEB_SEARCH, CapabilityConstraint.None, sendsData = true, settings = off, agent = searcher))!!
+        assertEquals(OperatorGate.OPERATOR_OFF_CODE, search.code, search.text)
+        assertNull(OperatorGate.refusal(facts(ToolId("web.search"), OperatorCapabilities.WEB_SEARCH, CapabilityConstraint.None, sendsData = true, settings = on, agent = searcher)))
+        assertTrue(OperatorGate.refusal(facts(ToolId("web.search"), OperatorCapabilities.WEB_SEARCH, CapabilityConstraint.None, sendsData = true, settings = on.copy(localOnlyMode = true), agent = searcher))!!.startsWith("Local-only mode is on"))
         assertTrue(OperatorGate.refusal(facts(ToolId("folders.read"), OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(folder.id), settings = off))!!.startsWith("Phone operator is switched off"))
-        assertEquals(OperatorCapabilities.all.map { it.capability }.toSet() - OperatorGate.workspaceCapabilities - OperatorGate.webCapabilities, OperatorGate.operatorCapabilities)
+        assertEquals(OperatorCapabilities.all.map { it.capability }.toSet() - OperatorGate.workspaceCapabilities, OperatorGate.operatorCapabilities)
     }
 
     @Test

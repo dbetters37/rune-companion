@@ -172,7 +172,9 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
     }
 
     /**
-     * The look-up before the fact check ([FactLookup]), when the owner has it on and local-only mode is off: the checker
+     * The look-up before the fact check ([FactLookup]), when the owner has it on, Phone operator is on, local-only mode is
+     * off, the reviewer has the web search tool switched on, and the objective used none of the owner's private material
+     * ([PrivateWork]; then the task says why it was not looked up): the checker
      * names what to search for in one JSON call without tools; the app runs each search as the reviewer through the
      * executor and the permission broker. What was found, as text for the fact-check brief, or null when nothing was
      * searched or found. Nothing that goes wrong here stops the review.
@@ -188,8 +190,16 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         screens: Boolean,
     ): String? {
         val settings = ctx.settings.get()
-        // Local-only mode would refuse every search: the call that names them is not made either.
-        if (!settings.factLookup || settings.localOnlyMode) return null
+        // Local-only mode, or Phone operator off, would refuse every search: the call that names them is not made either.
+        if (!settings.factLookup || settings.localOnlyMode || !settings.operatorEnabled) return null
+        // The reviewer searches with its own tool, as the owner set it in the agent's settings: switched off, no look-up.
+        if (FactLookup.SEARCH_TOOL !in (ctx.agents.get(ready.agent.id) ?: ready.agent).toolIds) return null
+        // Search words come from the result: work that used the owner's private material is not looked up (no question asked).
+        if (ctx.usedPrivateMaterial(review.rootId)) {
+            val noted = ctx.change(rt, review.id, setOf(TaskStatus.RUNNING)) { it.copy(statusDetail = PrivateWork.SKIPPED) } ?: review
+            ctx.journal.taskChanged(noted, "Fact look-up skipped")
+            return null
+        }
         ctx.runtimes.started(ready.agent.id, review.id)
         val result = try {
             ctx.steps.run(
@@ -207,7 +217,7 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         val found = ArrayList<FactLookup.Found>()
         for ((i, check) in checks.withIndex()) {
             if (ctx.tasks.get(review.id)?.status != TaskStatus.RUNNING) return null
-            val execution = ctx.steps.frameworkCall(ready, review, conversationId, FactLookup.SEARCH_TOOL, FactLookup.call(check, i + 1))
+            val execution = ctx.steps.frameworkCall(ready, review, conversationId, FactLookup.call(check, i + 1))
             found += FactLookup.found(check, execution.outcome.ok, execution.outcome.content, execution.outcome.data)
         }
         ctx.account(rt, review.id) { it.copy(usage = it.usage + com.aicontrolcenter.core.tasks.TaskUsage(toolCalls = found.size)) }

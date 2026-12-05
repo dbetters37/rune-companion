@@ -9,6 +9,11 @@ data class WebReadLimits(
     val maxBytes: Long = 2_000_000,
     val timeoutMs: Long = 20_000,
     val maxRedirects: Int = 5,
+    /**
+     * What the requests are for, in the activity log's words ([com.aicontrolcenter.core.activity.EgressInfo.purpose]);
+     * null: a page read. A search that goes through the reader (Wikipedia's) names [WebSearchEgress.PURPOSE].
+     */
+    val purpose: String? = null,
 ) {
     init {
         require(maxBytes > 0 && timeoutMs > 0 && maxRedirects >= 0) { "limits must be positive" }

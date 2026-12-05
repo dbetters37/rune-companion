@@ -15,6 +15,7 @@ import com.aicontrolcenter.framework.orchestration.TeamScript.Companion.verdict
 import com.aicontrolcenter.framework.tools.ToolCallEnd
 import com.aicontrolcenter.testkit.LocalBrainSamples
 import com.aicontrolcenter.testkit.ScriptStep
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
@@ -34,15 +35,24 @@ class FactLookupTest {
         WebSearchResult.Found("Wikipedia", listOf(WebSearchHit("Eiffel Tower", "https://en.wikipedia.org/wiki/Eiffel_Tower", "The Eiffel Tower is 330 metres tall.")))
     }
 
-    private fun TeamFixture.withSearch(result: String = "The Eiffel Tower is 330 metres tall and opened in 1889.") {
+    /** Phone operator on (the web tools need it) and the owner's other settings as [more] says. */
+    private fun TestScope.team(more: com.aicontrolcenter.core.settings.FrameworkSettings.() -> com.aicontrolcenter.core.settings.FrameworkSettings = { this }) =
+        TeamFixture(this) { copy(operatorEnabled = true).more() }
+
+    private suspend fun TeamFixture.withSearch(result: String = "The Eiffel Tower is 330 metres tall and opened in 1889.", reviewerSearches: Boolean = true) {
         world.register(WebSearchTool(OperatorFixture(searcher = searcher).dependencies))
+        // The look-up runs the Reviewer's own web search tool (seeded on its template).
+        if (reviewerSearches) {
+            reviewer = reviewer.copy(toolIds = reviewer.toolIds + FactLookup.SEARCH_TOOL)
+            world.agents.upsert(reviewer)
+        }
         script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("r", "How tall is the Eiffel Tower?", listOf("research"), needsReview = true, assignee = "Researcher")))) }
         script.work = { ScriptStep.Reply(result) }
     }
 
     @Test
     fun `the checker names what to look up, the app searches as the reviewer with cleaned words, and the fact check reads the results as data`() = runTest {
-        val team = TeamFixture(this).setUp()
+        val team = team().setUp()
         team.withSearch()
         team.script.lookup = {
             ScriptStep.Reply("""{"checks": [{"fact": "330 metres tall", "search": "Eiffel Tower height ann@example.com"}, {"fact": "opened in 1889", "search": "Eiffel Tower opening"}]}""")
@@ -76,7 +86,7 @@ class FactLookupTest {
 
     @Test
     fun `nothing to look up, the owner's switch off, or local-only mode, no search`() = runTest {
-        val none = TeamFixture(this).setUp()
+        val none = team().setUp()
         none.withSearch()
         none.start()
         none.settle()
@@ -84,7 +94,7 @@ class FactLookupTest {
         assertTrue(searched.isEmpty())
         assertFalse(BriefWriter.H_LOOKED_UP in none.script.seenBy(OrchestrationProtocol.FACT_CHECK).single().brief, "no empty section")
 
-        val off = TeamFixture(this) { copy(factLookup = false) }.setUp()
+        val off = team { copy(factLookup = false) }.setUp()
         off.withSearch()
         off.script.lookup = { ScriptStep.Reply("""{"checks": [{"fact": "x", "search": "Eiffel Tower"}]}""") }
         off.start()
@@ -96,11 +106,11 @@ class FactLookupTest {
 
     @Test
     fun `local-only mode blocks the search in the broker, and on the phone no look-up call is made`() = runTest {
-        val team = TeamFixture(this) { copy(localOnlyMode = true) }.setUp()
+        val team = team { copy(localOnlyMode = true) }.setUp()
         team.withSearch()
         // The broker refuses the search itself, with the reason in the log, whoever makes it.
         val execution = team.world.runner.runFrameworkCall(
-            team.reviewer, team.model.id, FactLookup.call(FactLookup.Check("x", "Eiffel Tower"), 1), null, null, null, setOf(FactLookup.SEARCH_TOOL),
+            team.reviewer, team.model.id, FactLookup.call(FactLookup.Check("x", "Eiffel Tower"), 1), null, null, null, emptySet(),
         )
         assertEquals(ToolCallEnd.DENIED, execution.end, execution.outcome.content)
         assertTrue(searched.isEmpty())
@@ -122,7 +132,7 @@ class FactLookupTest {
 
     @Test
     fun `on the phone the checker names the look-ups in a JSON call without tools, and the search runs`() = runTest {
-        val team = TeamFixture(this).setUp()
+        val team = team().setUp()
         team.withSearch()
         val worker = team.world.serveOnPhone(team.script.client, LocalBrainSamples.worker)
         val checker = team.world.serveOnPhone(team.script.client, LocalBrainSamples.checker)
@@ -140,6 +150,67 @@ class FactLookupTest {
         val reviewTask = team.tasks.getTree(objective.id).single { it.kind == com.aicontrolcenter.core.tasks.TaskKind.REVIEW }
         val record = team.world.conversations.getEntries(reviewTask.conversationId!!).map { it.message }
         assertTrue(record.any { it.role == ChatRole.TOOL && "330 metres tall" in (it.toolResult?.content ?: "") }, "the search is in the review's record")
+    }
+
+    @Test
+    fun `Phone operator off, or the Reviewer's web search switched off, no look-up`() = runTest {
+        val operatorOff = TeamFixture(this).setUp()
+        operatorOff.withSearch()
+        operatorOff.script.lookup = { ScriptStep.Reply("""{"checks": [{"fact": "x", "search": "Eiffel Tower"}]}""") }
+        operatorOff.start()
+        operatorOff.settle()
+        assertEquals(0, operatorOff.script.seenBy(OrchestrationProtocol.LOOKUP).size)
+        assertEquals(1, operatorOff.script.seenBy(OrchestrationProtocol.FACT_CHECK).size, "the fact check itself still runs")
+
+        val toolOff = team().setUp()
+        toolOff.withSearch(reviewerSearches = false)
+        toolOff.script.lookup = { ScriptStep.Reply("""{"checks": [{"fact": "x", "search": "Eiffel Tower"}]}""") }
+        toolOff.start()
+        toolOff.settle()
+        assertEquals(0, toolOff.script.seenBy(OrchestrationProtocol.LOOKUP).size)
+        assertEquals(1, toolOff.script.seenBy(OrchestrationProtocol.FACT_CHECK).size)
+        assertTrue(searched.isEmpty())
+    }
+
+    @Test
+    fun `work that read the owner's private files is not looked up, and the review says why`() = runTest {
+        val team = team().setUp()
+        team.withSearch("Dr Jane Holt at Leeds Oncology confirmed stage 2.")
+        // The Researcher read a file in the owner's shared folder (a tool with the folders.read capability).
+        val folders = com.aicontrolcenter.framework.LambdaTool("folder", capability = com.aicontrolcenter.core.operator.OperatorCapabilities.FOLDERS_READ) {
+            com.aicontrolcenter.core.tools.ToolOutcome.success("Letter from Dr Jane Holt, Leeds Oncology: stage 2.")
+        }
+        team.world.register(folders)
+        team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + folders.spec.id))
+        team.script.work = { s ->
+            if (!team.script.afterTools(s)) ScriptStep.Calls(listOf(com.aicontrolcenter.testkit.ScriptedLlmClient.call("f1", "test_folder")))
+            else ScriptStep.Reply("Dr Jane Holt at Leeds Oncology confirmed stage 2.")
+        }
+        team.script.lookup = { ScriptStep.Reply("""{"checks": [{"fact": "stage 2", "search": "Jane Holt Leeds Oncology stage 2"}]}""") }
+        val objective = team.start()
+        team.settle()
+
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+        assertEquals(0, team.script.seenBy(OrchestrationProtocol.LOOKUP).size, "no call names search words")
+        assertTrue(searched.isEmpty(), "nothing left the phone: $searched")
+        assertEquals(1, team.script.seenBy(OrchestrationProtocol.FACT_CHECK).size, "the fact check still runs from what the checker knows")
+        val skipped = team.world.log.all.single { it.title.startsWith("Fact look-up skipped") }
+        assertEquals(PrivateWork.SKIPPED, skipped.detail)
+        assertTrue(team.world.log.all.none { it.type == ActivityType.TOOL_CALL && it.title.endsWith("Search the web") })
+    }
+
+    @Test
+    fun `what counts as the owner's private material`() {
+        val world = com.aicontrolcenter.framework.TestWorld()
+        val call = { name: String, args: String -> com.aicontrolcenter.core.llm.ToolCallRequest("c", name, kotlinx.serialization.json.Json.parseToJsonElement(args) as kotlinx.serialization.json.JsonObject) }
+        val folder = com.aicontrolcenter.framework.LambdaTool("folder", capability = com.aicontrolcenter.core.operator.OperatorCapabilities.FOLDERS_READ) { com.aicontrolcenter.core.tools.ToolOutcome.success("") }
+        val plain = com.aicontrolcenter.framework.LambdaTool("plain") { com.aicontrolcenter.core.tools.ToolOutcome.success("") }
+        world.register(folder)
+        world.register(plain)
+        assertTrue(PrivateWork.reads(call("test_folder", "{}"), world.toolRegistry))
+        assertFalse(PrivateWork.reads(call("test_plain", "{}"), world.toolRegistry))
+        assertTrue(PrivateWork.reads(call("test_plain", """{"text": "${PrivateWork.SHARED_IN_FOLDER}/letter.txt"}"""), world.toolRegistry), "a file shared from another app")
+        for (capability in listOf("folders.read", "media.read", "screen.read", "memory.read")) assertTrue(capability in PrivateWork.CAPABILITIES)
     }
 
     @Test

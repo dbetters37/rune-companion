@@ -40,7 +40,13 @@ class TokenSaverTest {
         team.onePlan()
         // The same call with the same answer over and over: the stuck guard stops the run.
         team.script.work = { ScriptStep.Calls(listOf(call("c", "team_list_agents"))) }
-        team.script.close = { s -> ScriptStep.Reply("Notally and Joplin so far; the third app is not checked.").also { assertEquals(emptyList(), s.request.tools) } }
+        team.script.close = { s ->
+            ScriptStep.Reply("Notally and Joplin so far; the third app is not checked.").also {
+                // The same tool definitions as before (the cached start, and providers that want tools with tool calls), none allowed.
+                assertTrue(s.request.tools.isNotEmpty())
+                assertEquals(com.aicontrolcenter.core.llm.ToolChoice.NONE, s.request.toolChoice)
+            }
+        }
         val objective = team.start(options = ObjectiveOptions(reviewResults = false))
         team.settle()
 
@@ -87,55 +93,128 @@ class TokenSaverTest {
     }
 
     @Test
-    fun `older long tool results are shortened for a model elsewhere, the newest stays whole, and the cut copy is the same each time`() {
-        val long = "x".repeat(5_000)
-        val first = toolResult("a", long)
-        val second = toolResult("b", long)
-        val messages = listOf(
-            ChatMessage.system("You are an agent."), ChatMessage.user("Do it."),
-            assistantCall("a"), first, assistantCall("b"), second,
-        )
+    fun `older long results are shortened only past the room and outside the last rounds, the oldest first, and the cut copy is the same each time`() {
+        val long = "x".repeat(9_000)
+        val results = (1..4).map { toolResult("r$it", long) }
+        val messages = listOf(ChatMessage.system("You are an agent."), ChatMessage.user("Do it.")) +
+            results.flatMapIndexed { i, r -> listOf(assistantCall("r${i + 1}"), r) }
         val copies = IdentityHashMap<ChatMessage, ChatMessage>()
         val shortened = AgentRunner.OlderResults.shorten(messages, copies)
 
+        // 36,000 characters of results: over the room, so the oldest result outside the last three rounds is cut, and only it.
         val older = shortened[3].toolResult!!.content
         assertEquals(AgentRunner.OlderResults.KEPT, older.substringBefore("\n[Shortened").length)
-        assertTrue("4400 more characters" in older && "kept in the task's record" in older, older.takeLast(200))
-        assertSame(second, shortened[5], "the result the model has not answered yet is whole")
+        assertTrue("8400 more characters" in older && "kept in the task's record" in older, older.takeLast(200))
+        for (i in listOf(5, 7, 9)) assertSame(messages[i], shortened[i], "the last three rounds are whole")
         assertSame(shortened[3], AgentRunner.OlderResults.shorten(messages, copies)[3], "the same copy on every call keeps the prompt prefix stable")
-        assertEquals(long, first.toolResult!!.content, "the record keeps the full text")
-        val short = toolResult("c", "short")
-        val kept = AgentRunner.OlderResults.shorten(listOf(assistantCall("c"), short, ChatMessage.assistant("ok")), copies)
-        assertSame(short, kept[1], "a short result is never cut")
+        assertEquals(long, results[0].toolResult!!.content, "the record keeps the full text")
+
+        // Under the room nothing is cut, however old.
+        val small = (1..5).map { toolResult("s$it", "y".repeat(5_000)) }
+        val few = listOf(ChatMessage.user("Do it.")) + small.flatMapIndexed { i, r -> listOf(assistantCall("s${i + 1}"), r) }
+        val kept = AgentRunner.OlderResults.shorten(few, IdentityHashMap())
+        assertTrue(kept.indices.all { kept[it] === few[it] }, "25,000 characters fit")
     }
 
     @Test
-    fun `a run elsewhere sends the older page whole once and then shortened, keeps one conversation key, and its record is whole`() = runTest {
+    fun `an answer that needs the earlier pages gets them whole, and the run keeps one conversation key`() = runTest {
         val team = TeamFixture(this).setUp()
         team.onePlan()
-        val page = "word ".repeat(1_000)
-        team.world.register(com.aicontrolcenter.framework.LambdaTool("big") { com.aicontrolcenter.core.tools.ToolOutcome.success(page) })
-        team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + com.aicontrolcenter.core.ToolId("test.big")))
+        team.world.register(com.aicontrolcenter.framework.LambdaTool("page", required = listOf("text")) { args ->
+            com.aicontrolcenter.core.tools.ToolOutcome.success(pageText(args))
+        })
+        team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + com.aicontrolcenter.core.ToolId("test.page")))
         team.script.work = { s ->
-            val results = s.request.messages.count { it.role == ChatRole.TOOL }
-            when (results) {
-                0 -> ScriptStep.Calls(listOf(call("p1", "test_big")))
-                1 -> ScriptStep.Calls(listOf(call("p2", "team_list_agents")))
-                else -> ScriptStep.Reply("Done.")
+            when (val read = s.request.messages.count { it.role == ChatRole.TOOL }) {
+                in 0..2 -> ScriptStep.Calls(listOf(call("p$read", "test_page", named("ABC"[read]))))
+                else -> ScriptStep.Reply("A, B and C compared.")
             }
         }
         val objective = team.start(options = ObjectiveOptions(reviewResults = false))
         team.settle()
 
         val calls = team.script.seenBy(OrchestrationProtocol.TASK)
-        assertEquals(3, calls.size)
-        assertEquals(page, calls[1].request.messages.last { it.role == ChatRole.TOOL }.toolResult!!.content, "whole while it is the newest")
-        val later = calls[2].request.messages.first { it.toolResult?.callId == "p1" }.toolResult!!.content
-        assertTrue(later.length < page.length && "[Shortened by the app" in later, later.takeLast(200))
-        val keys = calls.map { it.request.conversationKey }.distinct()
-        assertEquals(1, keys.size, "one key for the whole run")
-        assertTrue(keys.single()!!.startsWith("run-"))
+        assertEquals(4, calls.size)
+        val answer = calls.last().request.messages.filter { it.role == ChatRole.TOOL }.map { it.toolResult!!.content }
+        assertEquals(listOf("A", "B", "C").map { pageText(it) }, answer, "every page whole in the call that writes the answer")
+        assertEquals(1, calls.map { it.request.conversationKey }.distinct().size, "one key for the whole run")
+        assertTrue(calls.first().request.conversationKey!!.startsWith("run-"))
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+    }
+
+    @Test
+    fun `the closing call and the first call of a carried run read every result whole`() = runTest {
+        val team = TeamFixture(this).setUp()
+        team.onePlan()
+        team.world.register(com.aicontrolcenter.framework.LambdaTool("page", required = listOf("text")) { args ->
+            com.aicontrolcenter.core.tools.ToolOutcome.success(pageText(args, 12_000))
+        })
+        team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + com.aicontrolcenter.core.ToolId("test.page")))
+        // Four different pages (48,000 characters), then the same page again and again: the stuck guard ends the run.
+        team.script.work = { s ->
+            val read = s.request.messages.count { it.role == ChatRole.TOOL }
+            ScriptStep.Calls(listOf(call("p$read", "test_page", named("ABCDDD"[minOf(read, 5)]))))
+        }
+        val objective = team.start(options = ObjectiveOptions(reviewResults = false))
+        team.settle()
+
+        val work = team.script.seenBy(OrchestrationProtocol.TASK)
+        assertTrue(work.any { s -> s.request.messages.any { "[Shortened by the app" in it.toolResult?.content.orEmpty() } }, "the run's own calls cut the oldest")
+        val closing = team.script.seenBy(OrchestrationProtocol.CLOSE).single()
+        val pages = closing.request.messages.filter { it.role == ChatRole.TOOL }.map { it.toolResult!!.content }
+        assertTrue(pages.none { "[Shortened by the app" in it }, "the closing call answers from whole results")
+        assertEquals(pageText("A", 12_000), pages.first())
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+
+        // A run that goes on from that work: its first call carries every result whole.
+        val carried = TeamFixture(this).setUp()
+        carried.onePlan()
+        carried.world.register(com.aicontrolcenter.framework.LambdaTool("page", required = listOf("text")) { args ->
+            com.aicontrolcenter.core.tools.ToolOutcome.success(pageText(args, 12_000))
+        })
+        carried.world.agents.upsert(carried.researcher.copy(toolIds = carried.researcher.toolIds + com.aicontrolcenter.core.ToolId("test.page")))
+        var failed = false
+        carried.script.work = { s ->
+            val read = s.request.messages.count { it.role == ChatRole.TOOL }
+            when {
+                read < 4 && !failed -> ScriptStep.Calls(listOf(call("p$read", "test_page", named("ABCD"[read]))))
+                !failed -> {
+                    failed = true
+                    ScriptStep.Fail(LlmException.MalformedResponse("The reply could not be read."))
+                }
+                else -> ScriptStep.Reply("A to D compared.")
+            }
+        }
+        carried.start(options = ObjectiveOptions(reviewResults = false))
+        carried.settle()
+        val again = carried.script.seenBy(OrchestrationProtocol.TASK).last()
+        assertTrue("Go on from where you stopped" in again.brief, again.brief)
+        val carriedPages = again.request.messages.filter { it.role == ChatRole.TOOL }.map { it.toolResult!!.content }
+        assertEquals(4, carriedPages.size)
+        assertTrue(carriedPages.none { "[Shortened by the app" in it }, "the work it is told to use is whole")
+    }
+
+    @Test
+    fun `reading again a page the app shortened is not going round in circles`() = runTest {
+        val team = TeamFixture(this).setUp()
+        team.onePlan()
+        team.world.register(com.aicontrolcenter.framework.LambdaTool("page", required = listOf("text")) { args ->
+            com.aicontrolcenter.core.tools.ToolOutcome.success(pageText(args, 12_000))
+        })
+        team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + com.aicontrolcenter.core.ToolId("test.page")))
+        // A to E, then A and B again three times: before, A B A B A B with the same answers ended the run as stuck.
+        val order = "ABCDEABABAB"
+        team.script.work = { s ->
+            val read = s.request.messages.count { it.role == ChatRole.TOOL }
+            if (read < order.length) ScriptStep.Calls(listOf(call("p$read", "test_page", named(order[read]))))
+            else ScriptStep.Reply("A and B compared.")
+        }
+        val objective = team.start(options = ObjectiveOptions(reviewResults = false))
+        team.settle()
+
+        val work = team.work(objective.id).single()
+        assertEquals("A and B compared.", work.result, work.statusDetail)
+        assertTrue(team.script.seenBy(OrchestrationProtocol.CLOSE).isEmpty(), "not stopped")
     }
 
     @Test
@@ -156,6 +235,13 @@ class TokenSaverTest {
         saving.settle()
         assertTrue(saving.script.seenBy(OrchestrationProtocol.TASK).single().request.tools.any { it.name == "memory_save" })
     }
+
+    private fun named(name: Char) = JsonObject(mapOf("text" to kotlinx.serialization.json.JsonPrimitive(name.toString())))
+
+    private fun pageText(args: JsonObject, size: Int = 4_000): String =
+        pageText((args["text"] as kotlinx.serialization.json.JsonPrimitive).content, size)
+
+    private fun pageText(name: String, size: Int = 4_000): String = "Page $name. " + "fact of $name ".repeat(size / (9 + name.length))
 
     private fun assistantCall(id: String) = ChatMessage.assistant("", listOf(ToolCallRequest(id, "tool", JsonObject(emptyMap()))))
 

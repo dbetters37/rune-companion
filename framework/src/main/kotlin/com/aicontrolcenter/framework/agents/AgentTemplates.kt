@@ -47,6 +47,12 @@ object AgentTemplates {
      */
     val webToolIds: Set<ToolId> = OperatorTools.all.filter { it.id.value.startsWith("web.") }.mapTo(LinkedHashSet()) { it.id }
 
+    /**
+     * Web search, switched on for the Reviewer: the look-up before a fact check runs it as the Reviewer, so the agent's
+     * screen shows the tool and switching it off there stops the look-ups.
+     */
+    val lookUpToolIds: Set<ToolId> = webToolIds.filterTo(LinkedHashSet()) { it.value == "web.search" }
+
     private val definitions: List<AgentTemplate> = listOf(
         AgentTemplate(
             id = DIRECTOR,
@@ -184,6 +190,7 @@ object AgentTemplates {
                 skills = setOf("review", "fact-checking", "quality-assurance", "critique"),
                 generation = GenerationSettings(temperature = 0.2),
                 colorIndex = 5,
+                toolIds = lookUpToolIds,
                 templateId = REVIEWER,
             ),
         ),

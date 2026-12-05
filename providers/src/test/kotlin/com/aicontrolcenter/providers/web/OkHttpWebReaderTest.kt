@@ -143,6 +143,9 @@ class OkHttpWebReaderTest : MockServerTest() {
         assertEquals(EgressInfo("news.example", Locality.CLOUD, purpose = WebEgress.PURPOSE, approxBytes = egress.approxBytes), egress)
         assertTrue(egress.approxBytes!! > 40, "${egress.approxBytes}")
         assertEquals(listOf(WebEgress.of("news.example")), WebEgress.forPage(result as WebReadResult.Page))
+        // A search that goes through the reader (Wikipedia's) is logged as a search.
+        val search = com.aicontrolcenter.core.operator.WebSearchEgress.PURPOSE
+        assertEquals(search, WebEgress.of("en.wikipedia.org", purpose = search).purpose)
     }
 
     @Test

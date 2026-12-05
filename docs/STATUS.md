@@ -620,12 +620,19 @@ What the review found and what was fixed:
   Wikipedia; with your own Brave Search key (Settings > Web search) they use Brave's web search,
   never its AI answers. The search words are cleaned before they leave the phone. A Wikipedia
   article address is read as plain text through Wikipedia's own API. Web reading and searching
-  no longer need the phone operator switch; local-only mode still blocks them.
+  need the phone operator switch, as reading pages always did, and local-only mode blocks them.
+  The page's title and link labels reach the model inside the data frame with its text.
 - **Look-up before a fact check.** Before a fact check, the reviewer names up to 3 statements it
   cannot be sure of. The app searches for each one (2 results each, about 1,000 tokens in all)
   and gives the results to the fact check as data. A statement the search does not confirm
   becomes a note, not a reason to revise. You can turn this off under Settings > Web search
-  ("Look facts up before a fact check"). Local-only mode skips it.
+  ("Look facts up before a fact check"). It runs only while the phone operator is on and the
+  Reviewer has its "Search the web" tool switched on (new Reviewers get it; switching it off in
+  the agent's settings stops the look-ups). Local-only mode skips it. Work that used your shared
+  folders, photos, the screen, memories (searched, or recalled automatically when they are
+  yours or came from a share or folder pick-up) or a file shared from another app is not looked
+  up: the review task says "Facts were not looked up: this work used your private files." and
+  no question is added. Automatic recall is only remembered while the app runs.
 - **Measured on the build machine** (a scripted team, not real models; input tokens estimated
   as 4 characters a token; outputs not counted), for the same objective:
 
@@ -635,15 +642,32 @@ What the review found and what was fixed:
   | Fewer tokens | 49 | 259,601 |
   | Plus fact check | 53 | 273,027 |
   | Plus web look-up | 57 | 293,720 |
+  | After the review fixes (older results cut less) | 57 | 406,766 |
 
   With the look-up, the 4 look-up calls take about 7,800 tokens and the 4 fact checks about
   16,600 (about 850 more each, for the results); the search tool's description adds about 4,700
-  to research calls. About 213,000 of the 293,720 tokens are the repeated start of prompts.
+  to research calls. About 320,000 of the 406,766 tokens are the repeated start of prompts.
+  The objective planned as two tasks: 47 calls, 362,504 tokens (249,458 before the review fixes).
+- **Cutting older tool results was narrowed after review.** The first version cut every long
+  result of a model off the phone to 600 characters as soon as the model made its next calls;
+  an answer comparing pages then saw fragments of them. Now the results of the last 3 rounds of
+  calls are always whole, older ones are cut only while all results in a request pass 30,000
+  characters (the oldest first), and the first call of a run that goes on from earlier work and
+  the closing "hand in what you have" call read every result whole. Reading again a result the
+  app cut does not count as going round in circles (once per result). The earlier saving
+  (about 113,000 tokens on this objective) was measured with a scripted model that never reads
+  a page again, so what re-reading would have cost was not measured; the new numbers above are
+  measured the same way, without re-reads.
+- **The closing "hand in what you have" call** keeps the run's tool definitions and allows no
+  tool call, instead of sending none: the start of the request stays the same for a provider's
+  cache, and providers that want tool definitions with earlier tool calls get them. Not tried
+  against the real providers.
 - **Not checked:** nothing was run on real models, on a phone, or against the real Wikipedia or
   Brave Search services (only fakes and a local test server). How well a real model picks what
   to look up, and how much the look-up improves fact checks, is not known yet.
 - **Tests:** 4,370 unit and screen tests, 0 failed (1 skipped), every module run again from
-  scratch; the debug build succeeded.
+  scratch; the debug build succeeded. After the review fixes: 4,379 unit and screen tests, 0
+  failed (1 skipped), every module run again from scratch; the debug build succeeded.
 
 ## Next: Phase 6
 

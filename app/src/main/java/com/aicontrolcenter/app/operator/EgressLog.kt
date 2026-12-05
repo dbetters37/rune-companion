@@ -23,7 +23,7 @@ class EgressLog(private val activity: ActivityRecorder, private val scope: Corou
                 activity.record(
                     ActivityType.DATA_EGRESS,
                     if (search) "Web search sent to ${egress.destinationHost}" else "Web page requested from ${egress.destinationHost}",
-                    if (search) "An agent searched the web with Brave Search. Brave received the search words, your Brave key and standard request headers."
+                    if (search) searchDetail(egress.destinationHost)
                     else "An agent read a web page. The site received the page address and standard request headers, " +
                         "with no cookies or logins.",
                     agentId = origin?.agentId,
@@ -36,6 +36,16 @@ class EgressLog(private val activity: ActivityRecorder, private val scope: Corou
             } catch (_: Exception) {
                 // The request already left; a log that cannot be written must not fail the read.
             }
+        }
+    }
+
+    companion object {
+        /** A search request's detail: who received what. The words themselves are in the agent's "Search the web for" entry. */
+        fun searchDetail(host: String): String {
+            val brave = host.endsWith("search.brave.com")
+            val engine = if (brave) "Brave Search" else if (host.endsWith("wikipedia.org")) "Wikipedia" else host
+            val what = if (brave) "the search words, your Brave key and standard request headers" else "the search words and standard request headers, with no cookies or logins"
+            return "An agent searched the web with $engine. $engine received $what. The words are in the agent's \"Search the web for\" entry next to this one."
         }
     }
 }

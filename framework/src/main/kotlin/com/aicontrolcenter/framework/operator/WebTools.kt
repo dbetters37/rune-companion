@@ -122,22 +122,24 @@ internal class WebReadPage(private val d: OperatorToolDependencies) : OperatorTo
         val from = start.coerceAtMost(text.length)
         val shown = text.substring(from).take(max)
         val more = from + shown.length < text.length
+        // Only what the app writes is outside the frame (address, HTTP status, where the text was cut). The page's title and
+        // its link labels are the website's words, so they go inside it with the text.
         val header = buildString {
             append("Page: $url (HTTP $status")
             contentType?.let { append(", $it") }
             append(")")
-            title?.let { append("\nTitle: $it") }
         }
         val linkList = links?.takeIf { it.isNotEmpty() }?.let { list ->
             "\n\nLinks:\n" + list.mapIndexed { i, (label, href) -> "${i + 1}. $label — $href" }.joinToString("\n")
         }.orEmpty()
+        val website = (title?.let { "Title: $it\n\n" }.orEmpty()) + shown + linkList
         val footer = buildString {
             if (from > 0) append("\n\n[This is the page's text from character $from on.]")
             if (more) append("\n\n[The page's text was cut at character ${from + shown.length} of ${text.length}; read on with start_char ${from + shown.length}.]")
             else if (truncated) append("\n\n[The page was larger than the app downloads; this is the end of the part that was read.]")
         }
-        val framed = WebTools.DATA_LINE + "\n" + com.aicontrolcenter.framework.orchestration.DataBlock.frame(shown, "Text of $url")
-        val content = "$header\n\n$framed$footer$linkList"
+        val framed = WebTools.DATA_LINE + "\n" + com.aicontrolcenter.framework.orchestration.DataBlock.frame(website, "Text of $url")
+        val content = "$header\n\n$framed$footer"
         return if (status >= 400) ToolOutcome(false, "The site answered HTTP $status.\n$content", data) else ToolOutcome(true, content, data)
     }
 }

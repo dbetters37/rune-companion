@@ -17,7 +17,7 @@ class PhoneOperatorSwitch(private val settings: SettingsRepository, private val 
         activity.record(
             ActivityType.USER_ACTION,
             if (enabled) TURNED_ON else TURNED_OFF,
-            if (enabled) "Agents may use their phone tools without asking you, except before messages to people, buying or paying, and dangerous settings." else "No agent can use the phone's files, apps, web pages or scripts.",
+            if (enabled) "Agents may use their phone tools without asking you, except before messages to people, buying or paying, and dangerous settings." else "No agent can use the phone's files, photos, apps or scripts, read web pages or search the web.",
         )
     }
 

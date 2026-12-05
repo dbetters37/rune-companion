@@ -44,7 +44,7 @@ class WebSearchSettingsTest {
     fun `the card says what leaves the phone, Wikipedia is used without a key, and the look-up switch is stored`() {
         show()
         compose.onNodeWithText("Search engine: ${WebSearchSettingsUiState.WIKIPEDIA}").assertExists()
-        compose.onNodeWithText(WEB_SEARCH_WHAT_LEAVES).assertExists()
+        compose.onNodeWithText(WEB_SEARCH_WHAT_LEAVES, substring = true).assertExists()
         compose.onNodeWithText(BRAVE_KEY_TEXT).assertExists()
         assertTrue(runBlocking { settings.get().factLookup }, "on by default")
         compose.onNodeWithText("Look facts up before a fact check").performClick()
@@ -73,6 +73,13 @@ class WebSearchSettingsTest {
         assertNull(runBlocking { vault.get(WebSearchKeys.BRAVE_ALIAS) })
         assertFalse(runBlocking { WebSearchKeyReader(vault).isSet() })
         compose.onNodeWithText("Search engine: ${WebSearchSettingsUiState.WIKIPEDIA}").assertExists()
+    }
+
+    @Test
+    fun `with Phone operator off the card says nothing is searched until it is turned on`() {
+        runBlocking { settings.update { it.copy(operatorEnabled = false) } }
+        show()
+        compose.onNodeWithText(WEB_SEARCH_OPERATOR_OFF, substring = true).assertExists()
     }
 
     @Test

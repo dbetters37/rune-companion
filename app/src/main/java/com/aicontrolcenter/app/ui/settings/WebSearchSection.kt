@@ -37,7 +37,14 @@ fun WebSearchSection(viewModel: WebSearchSettingsViewModel, modifier: Modifier =
     Column(modifier = modifier) {
         SectionHeader("Web search")
         AppCard {
-            RowText(title = "Search engine: ${state.engine}", description = if (state.localOnly) WEB_SEARCH_LOCAL_ONLY else WEB_SEARCH_WHAT_LEAVES)
+            RowText(
+                title = "Search engine: ${state.engine}",
+                description = when {
+                    state.localOnly -> WEB_SEARCH_LOCAL_ONLY
+                    state.operatorOff -> "$WEB_SEARCH_OPERATOR_OFF $WEB_SEARCH_WHAT_LEAVES"
+                    else -> WEB_SEARCH_WHAT_LEAVES
+                },
+            )
             RowDivider(Modifier.padding(vertical = Spacing.sm))
             SwitchRow(
                 title = "Look facts up before a fact check",
@@ -82,8 +89,14 @@ fun WebSearchSection(viewModel: WebSearchSettingsViewModel, modifier: Modifier =
 /** What leaves the phone when an agent searches. */
 const val WEB_SEARCH_WHAT_LEAVES: String =
     "When an agent searches the web, the search words go to the search engine, with this phone's network address. " +
-        "The app takes email addresses, web addresses and long numbers out of the words first, and every search is in " +
-        "the activity log with its words. Agents only get search results and pages, never answers from another AI."
+        "The app takes email addresses, web addresses and long numbers out of the words first. Every search is in the " +
+        "activity log: the agent's \"Search the web for\" entry with its words, and the request with the place it went to. " +
+        "Agents only get search results and pages, never answers from another AI."
+
+/** Said first while Phone operator is off: the web tools need it. */
+const val WEB_SEARCH_OPERATOR_OFF: String =
+    "Phone operator is off, so agents do not search the web or read web pages, and facts are not looked up. " +
+        "Turn on Phone operator above to let them."
 
 /** Said instead while local-only mode is on. */
 const val WEB_SEARCH_LOCAL_ONLY: String =
@@ -92,8 +105,9 @@ const val WEB_SEARCH_LOCAL_ONLY: String =
 /** Under the look-up switch. */
 const val FACT_LOOKUP_SWITCH: String =
     "Before checking the facts in a result, the checker picks up to 3 statements it cannot be sure of, and the app " +
-        "searches the web for them. What it finds helps the check. A statement nobody can confirm is noted, not counted " +
-        "as a mistake. Off: results are checked from what the checker already knows."
+        "searches the web for them with the Reviewer's web search tool. What it finds helps the check. A statement nobody " +
+        "can confirm is noted, not counted as a mistake. Work that used your files, photos, screen or memories is not " +
+        "looked up, so nothing from them goes into search words. Off: results are checked from what the checker already knows."
 
 /** About the Brave key. */
 const val BRAVE_KEY_TEXT: String =

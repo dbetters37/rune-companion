@@ -47,7 +47,7 @@ class OperatorOffJourneyTest {
         robot?.close()
     }
 
-    private val card = "Phone operator is off. Agents can use their own workspace, but not your apps, folders or web pages."
+    private val card = "Phone operator is off. Agents can use their own workspace, but not your apps or folders, and they cannot read web pages or search the web."
 
     private fun turnOn() {
         val button = compose.onAllNodes(hasText("Turn on") and hasClickAction()).onFirst()

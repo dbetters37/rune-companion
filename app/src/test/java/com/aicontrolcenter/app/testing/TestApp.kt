@@ -375,7 +375,7 @@ class ReportingWebReader(private val pages: FakeWebReader, private val onRequest
         val origin = EgressOrigin.current()
         return pages.read(url, limits).also { result ->
             (result as? WebReadResult.Page)?.hostsContacted?.forEach { host ->
-                onRequestSent(EgressInfo(host, Locality.CLOUD, purpose = "web page request (the page address and standard headers)"), origin)
+                onRequestSent(EgressInfo(host, Locality.CLOUD, purpose = limits.purpose ?: "web page request (the page address and standard headers)"), origin)
             }
         }
     }

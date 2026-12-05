@@ -40,6 +40,9 @@ internal class TaskTranscripts(
 
     suspend fun user(id: ConversationId, text: String) = append(id, ChatMessage.user(text))
 
+    /** The stored messages of [id], in order. */
+    suspend fun messages(id: ConversationId): List<ChatMessage> = conversations.getEntries(id).map { it.message }
+
     suspend fun note(id: ConversationId, text: String) = withContext(NonCancellable) {
         conversations.appendEntry(ConversationEntry(id, seq = -1, message = ChatMessage.system(text), at = clock.now(), error = text))
         touch(id)

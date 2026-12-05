@@ -18,6 +18,7 @@ import com.aicontrolcenter.core.llm.FinishReason
 import com.aicontrolcenter.core.llm.LlmException
 import com.aicontrolcenter.core.llm.ModelGateway
 import com.aicontrolcenter.core.llm.TokenUsage
+import com.aicontrolcenter.core.llm.ToolChoice
 import com.aicontrolcenter.core.llm.ToolCallRequest
 import com.aicontrolcenter.core.operator.OwnerRequest
 import com.aicontrolcenter.core.operator.ScreenOperator
@@ -278,6 +279,9 @@ class AgentRunner(
         private var modelName: String? = null
         private var lastText = ""
 
+        /** Automatic recall gave this run memories the owner wrote or brought in ([AgentRunResult.recalledOwnerMemories]). */
+        private var recalledOwnerMemories = false
+
         /** Text of a reply that is still arriving. */
         private val partial = StringBuilder()
 
@@ -307,9 +311,20 @@ class AgentRunner(
         /** The shortened copies of older tool results a model off this phone reads ([OlderResults]), made once each. */
         private val shortCopies = IdentityHashMap<ChatMessage, ChatMessage>()
 
+        /** The shortened results already noted in [cutReads]. */
+        private val notedCuts = java.util.Collections.newSetFromMap(IdentityHashMap<ChatMessage, Boolean>())
+
+        /**
+         * The calls (name and arguments, [Repeats.readKey]) whose result the model now reads only shortened: reading one of
+         * them again is not going round in circles, the app took the text away ([Repeats]). Each is excused once per run
+         * ([excusedReads]), so a model that keeps reading the same pages still meets the guard.
+         */
+        private val cutReads = HashSet<String>()
+        private val excusedReads = HashSet<String>()
+
         /**
          * A run that ended early hands in what it has: after the stuck-loop guard, a caller's call limit or a tool call cut
-         * off at the output limit (with no answer written), one closing call without tools asks the model to answer now
+         * off at the output limit (with no answer written), one closing call that allows no tool call asks the model to answer now
          * with what it has and to say what is missing. Its answer is the run's text, marked as handed in early, so the work
          * is used and never thrown away. Nothing changes when the closing call fails or writes nothing.
          */
@@ -320,13 +335,14 @@ class AgentRunner(
             closeOpenWork(ending.notice ?: "the turn ended early")
             append(ChatMessage.user(closingBrief(ending.notice)), null, null)
             val response = try {
+                // Every result whole (it answers from them), the same tool definitions as before with none allowed ([callModel]).
                 callModel(offerTools = false)
             } catch (e: LlmException) {
                 modelErrors++
                 return ending
             }
             // Offered no tools, a call it still made is not run: it is answered as not run, and its text is the answer.
-            if (response.message.toolCalls.isNotEmpty()) closeOpenWork("no tools are offered for the closing answer")
+            if (response.message.toolCalls.isNotEmpty()) closeOpenWork("no tool can be called for the closing answer")
             return if (lastText.isBlank()) ending else Ending(ending.end, ending.notice, ending.error, handedIn = true)
         }
 
@@ -378,13 +394,22 @@ class AgentRunner(
             partial.setLength(0)
             report("Waiting for the model")
             listener.onModelCall(modelCalls)
-            val offeredNow = if (offerTools) menu?.definitions ?: allDefinitions else emptyList()
+            // The closing call off this phone ([handIn]) keeps the run's tool definitions and allows none of them: the request
+            // starts as every call before it did (a provider's cache serves that start, and a conversation that holds tool
+            // calls keeps its tools, as some providers require), and the model cannot call a tool. On this phone none are sent.
+            val definitions = menu?.definitions ?: allDefinitions
+            val offeredNow = if (offerTools || !request.onPhone) definitions else emptyList()
             val messages = transcript.map(::forModel).let { copies ->
-                // On this phone what does not fit the window is cut ([WindowFit]); elsewhere older tool results are shortened.
-                windowFit?.fit(copies, offeredNow) ?: if (request.onPhone) copies else OlderResults.shorten(copies, shortCopies)
+                // On this phone what does not fit the window is cut ([WindowFit]); elsewhere older tool results are shortened,
+                // except on the first call of a run (work carried from an earlier run that it is told to build on) and on the
+                // closing call (it answers from what it already found).
+                windowFit?.fit(copies, offeredNow) ?: when {
+                    request.onPhone || !offerTools || modelCalls == 1 -> copies
+                    else -> OlderResults.shorten(copies, shortCopies).also { noteCuts() }
+                }
             }
             val chatRequest = ChatRequest(
-                messages = messages, tools = offeredNow,
+                messages = messages, tools = offeredNow, toolChoice = if (offerTools) ToolChoice.AUTO else ToolChoice.NONE,
                 temperature = agent.generation.temperature, maxOutputTokens = agent.generation.maxOutputTokens,
                 jsonOutput = request.jsonOutput, conversationKey = conversationKey,
             )
@@ -414,6 +439,16 @@ class AgentRunner(
             unanswered += response.message.toolCalls
             append(response.message, response.modelName.ifBlank { null }, response.usage)
             return response
+        }
+
+        /** Notes the calls whose results [OlderResults] shortened since the last call, for the stuck-loop guard ([cutReads]). */
+        private fun noteCuts() {
+            for (message in shortCopies.keys) {
+                if (!notedCuts.add(message)) continue
+                val id = message.toolResult?.callId ?: continue
+                val call = transcript.asReversed().asSequence().flatMap { it.toolCalls.asSequence() }.firstOrNull { it.id == id } ?: continue
+                cutReads += Repeats.readKey(call.name, call.arguments.toString())
+            }
         }
 
         /**
@@ -456,6 +491,7 @@ class AgentRunner(
             val recalled = recall.recall(profile, request.messages, request.taskId, request.rootTaskId) ?: return
             val section = RecalledMemoriesBlock.mapContent(recalled.section, DataBlock::neutralise)
             transcript[newest] = RecalledMemoriesBlock.prepend(transcript[newest], section)
+            if (com.aicontrolcenter.framework.orchestration.PrivateWork.ownerMemories(recalled.memories)) recalledOwnerMemories = true
             val count = recalled.memories.size
             val memories = if (count == 1) "1 recalled memory" else "$count recalled memories"
             callContext = callContext.copy(purpose = "${request.purpose}, with $memories")
@@ -522,6 +558,9 @@ class AgentRunner(
                 // The stuck-loop guard, for every model (no count or time limit ends a run any more): the same call, or the
                 // same short cycle of calls, with the same arguments and answered the same way, again and again is a loop,
                 // and the run ends with it ([Repeats]).
+                // Reading again a result the app shortened is not going round: it is excused once per call ([cutReads]).
+                val readKey = Repeats.readKey(call.name, call.arguments.toString())
+                if (cutReads.remove(readKey) && excusedReads.add(readKey)) continue
                 recentCalls.addLast(Repeats.key(call.name, call.arguments.toString(), execution.outcome.content))
                 while (recentCalls.size > Repeats.WINDOW) recentCalls.removeFirst()
                 Repeats.cycle(recentCalls)?.let { length -> return Ending(RunEnd.STUCK, Repeats.notice(length)) }
@@ -623,6 +662,7 @@ class AgentRunner(
 
         fun result(ending: Ending) = AgentRunResult(
             ending.end, lastText, ending.notice, ending.error, produced.toList(), usage, modelCalls, toolCalls, modelName, ending.handedIn,
+            recalledOwnerMemories,
         )
 
         suspend fun saveStats() {
@@ -666,37 +706,52 @@ class AgentRunner(
             append("Your work was stopped early")
             if (!why.isNullOrBlank()) append(": ").append(why.trim().take(300))
             append('\n')
-            append("No tools are offered now. Answer now with the best result you can give from what you already have in this ")
+            append("No tool can be called now. Answer now with the best result you can give from what you already have in this ")
             append("conversation: the result itself, then one short line on what is missing or unchecked. Do not start over.")
         }
     }
 
     /**
-     * Older tool results, shortened in what a model off this phone reads (the token saver, 5 December 2026): each page
-     * or long output is sent whole while it is among the results of the model's latest round of calls; after that, a
-     * result longer than [LONG] characters is sent as its first [KEPT] characters and a marker. The stored transcript,
-     * the task's record and what the owner sees keep every result whole. A result is shortened once and then sent the
-     * same way on every later call, so only the newest part of the request changes and a provider's cache still serves
-     * everything before it.
+     * Older tool results, shortened in what a model off this phone reads (the token saver, 5 December 2026, narrowed after
+     * its review): the results of the model's last [KEEP_ROUNDS] rounds of calls are always sent whole; older results are
+     * shortened only once all the tool results of the request pass [ROOM] characters, the oldest first and only as many as
+     * it takes to get back under it. A shortened result keeps its first [KEPT] characters and a marker. The stored
+     * transcript, the task's record and what the owner sees keep every result whole. A result is shortened once and then
+     * sent the same way on every later call, so only the newest part of the request changes and a provider's cache still
+     * serves everything before it. The runner sends every result whole on the first call of a run and on its closing call.
      */
     internal object OlderResults {
+        /** A result at most this long is never shortened. */
         const val LONG = 1_500
         const val KEPT = 600
+
+        /** The results of this many of the latest rounds of calls are always whole. */
+        const val KEEP_ROUNDS = 3
+
+        /** Older results are shortened only while the tool results of a request take more than this many characters. */
+        const val ROOM = 30_000
 
         fun marker(omitted: Int): String =
             "\n[Shortened by the app to save room: $omitted more characters of this earlier result are not repeated here. " +
                 "The full text is kept in the task's record; use the tool again if you need it.]"
 
         fun shorten(messages: List<ChatMessage>, copies: MutableMap<ChatMessage, ChatMessage>): List<ChatMessage> {
-            val lastAssistant = messages.indexOfLast { it.role == ChatRole.ASSISTANT }
-            if (lastAssistant < 0) return messages
-            return messages.mapIndexed { index, message ->
+            val rounds = messages.indices.filter { messages[it].role == ChatRole.ASSISTANT && messages[it].toolCalls.isNotEmpty() }
+            // Results before the start of the last KEEP_ROUNDS rounds are older; none are while there are fewer rounds.
+            val recentFrom = if (rounds.size <= KEEP_ROUNDS) 0 else rounds[rounds.size - KEEP_ROUNDS]
+            val out = messages.map { copies[it] ?: it }.toMutableList()
+            var size = out.sumOf { if (it.role == ChatRole.TOOL) it.toolResult?.content?.length ?: 0 else 0 }
+            for (index in 0 until recentFrom) {
+                if (size <= ROOM) break
+                val message = messages[index]
                 val result = message.toolResult
-                if (index > lastAssistant || message.role != ChatRole.TOOL || result == null || result.content.length <= LONG) message
-                else copies.getOrPut(message) {
-                    message.copy(toolResult = result.copy(content = result.content.take(KEPT) + marker(result.content.length - KEPT)))
-                }
+                if (message.role != ChatRole.TOOL || result == null || result.content.length <= LONG || message in copies) continue
+                val copy = message.copy(toolResult = result.copy(content = result.content.take(KEPT) + marker(result.content.length - KEPT)))
+                copies[message] = copy
+                out[index] = copy
+                size -= result.content.length - copy.toolResult!!.content.length
             }
+            return out
         }
     }
 
@@ -722,6 +777,9 @@ class AgentRunner(
         const val NOTICE = "Stopped because it was going round in circles: it made the same tool call $SAME_CALL_IN_A_ROW times in a row and got the same answer each time."
 
         private val SNAPSHOT = Regex("(\"?snapshot\"?\\s*[:=]?\\s*)\\d+", RegexOption.IGNORE_CASE)
+
+        /** What a call reads: its name and arguments, without the snapshot numbers of screen reads ([OlderResults]). */
+        fun readKey(name: String, arguments: String): String = name + '\u0000' + SNAPSHOT.replace(arguments, "$1#")
 
         /** The key of one call: its name, arguments and answer, without the snapshot numbers of screen reads. */
         fun key(name: String, arguments: String, answer: String): String =

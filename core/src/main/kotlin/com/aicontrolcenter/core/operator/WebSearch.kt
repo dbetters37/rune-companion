@@ -24,7 +24,8 @@ fun interface WebSearcher {
 /**
  * Search words as they may leave the phone. A model writes them from a task's result, which can hold the owner's own
  * details: an email address, a web address with a token in it, a phone or card number. Those are removed, along with
- * any run of 7 or more digits (spaces and dashes between them included) and characters that are not letters, digits or
+ * any run of 7 or more digits (with any spaces, dots, dashes or slashes between them: phone and card numbers, network
+ * addresses) and characters that are not letters, digits or
  * plain punctuation. What is left is cut to [MAX_CHARS] at a word boundary.
  */
 object SearchWords {
@@ -32,7 +33,7 @@ object SearchWords {
 
     private val EMAIL = Regex("[\\p{L}\\p{N}._%+-]+@[\\p{L}\\p{N}.-]+\\.[\\p{L}]{2,}")
     private val URL = Regex("(?i)\\b(?:https?://|ftp://|www\\.)\\S+")
-    private val LONG_DIGITS = Regex("(?:\\d[\\s-]?){6,}\\d")
+    private val LONG_DIGITS = Regex("(?:\\d[\\s./-]*){6,}\\d")
     private val ALLOWED = Regex("[^\\p{L}\\p{N}\\s.,'’()&:/-]")
     private val SPACES = Regex("\\s+")
 
@@ -40,6 +41,8 @@ object SearchWords {
     fun clean(words: String): String {
         var text = EMAIL.replace(words, " ")
         text = URL.replace(text, " ")
+        // Spaces are made single before the numbers are looked for, so "4111  1111" is still one number.
+        text = SPACES.replace(text, " ")
         text = LONG_DIGITS.replace(text, " ")
         text = ALLOWED.replace(text, " ")
         text = SPACES.replace(text, " ").trim()

@@ -49,6 +49,10 @@ class OperatorSeedTest {
             } else if (template.id == AgentTemplates.RESEARCHER) {
                 // Version 5: the Researcher looks facts up itself, with the web tools and no other phone tool.
                 assertEquals(AgentTemplates.webToolIds, template.draft.toolIds.filterTo(HashSet()) { it in operatorTools }, template.id)
+            } else if (template.id == AgentTemplates.REVIEWER) {
+                // The look-up before a fact check runs the Reviewer's own web search, so the owner sees it and can switch it off.
+                assertEquals(AgentTemplates.lookUpToolIds, template.draft.toolIds.filterTo(HashSet()) { it in operatorTools }, template.id)
+                assertEquals(setOf(ToolId("web.search")), AgentTemplates.lookUpToolIds)
             } else {
                 assertTrue(template.draft.toolIds.none { it in operatorTools }, "${template.id} has no phone tools")
             }
@@ -66,9 +70,10 @@ class OperatorSeedTest {
         assertTrue(byName("Operator").toolIds.containsAll(AgentTemplates.operatorToolIds))
         assertTrue(byName("Researcher").toolIds.containsAll(AgentTemplates.webToolIds))
         assertTrue(team.filter { it.name != "Operator" }.all { agent -> agent.toolIds.none { it in AgentTemplates.operatorToolIds - AgentTemplates.webToolIds } })
-        assertTrue(team.filter { it.name != "Operator" && it.name != "Researcher" }.all { agent -> agent.toolIds.none { it in AgentTemplates.webToolIds } })
+        assertTrue(byName("Reviewer").toolIds.containsAll(AgentTemplates.lookUpToolIds))
+        assertTrue(team.filter { it.name !in setOf("Operator", "Researcher", "Reviewer") }.all { agent -> agent.toolIds.none { it in AgentTemplates.webToolIds } })
         assertTrue(world.log.all.none { it.title == "Phone operator tools switched on" }, "a new install has nothing to upgrade")
-        assertTrue(world.log.all.none { it.title == "Web tools switched on for the Researcher" }, "a new install has nothing to upgrade")
+        assertTrue(world.log.all.none { it.title == "Web tools switched on for the Researcher and the Reviewer" }, "a new install has nothing to upgrade")
     }
 
     @Test
@@ -92,12 +97,16 @@ class OperatorSeedTest {
             BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + AgentTemplates.askToolIds + AgentTemplates.webToolIds, byName("Researcher").toolIds,
             "other agents only gain asking for a permission, and the Researcher its web tools (version 5)",
         )
+        assertEquals(
+            BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + AgentTemplates.askToolIds + AgentTemplates.lookUpToolIds, byName("Reviewer").toolIds,
+            "and the Reviewer web search for the look-up (version 5)",
+        )
         assertEquals(setOf(ToolId("clock.now")), world.agents.get(handMade.id)!!.toolIds, "an agent not made from a template is left alone")
         val event = world.log.all.single { it.title == "Phone operator tools switched on" }
         assertTrue("5 agents" in event.detail && "The Operator also has the phone tools" in event.detail, event.detail)
         assertTrue("only messages to people, buying or paying, and dangerous settings ask you first" in event.detail, event.detail)
         assertTrue(world.log.all.none { it.title == "Memory tools switched on" || it.title == "Information tools switched on" }, "earlier steps do not run again")
-        assertEquals(1, world.log.all.count { it.title == "Web tools switched on for the Researcher" })
+        assertEquals(1, world.log.all.count { it.title == "Web tools switched on for the Researcher and the Reviewer" })
         assertEquals(grantsBefore, world.grants.observeAll().first(), "switching tools on grants nothing")
         assertTrue(grantsBefore.isEmpty())
 
