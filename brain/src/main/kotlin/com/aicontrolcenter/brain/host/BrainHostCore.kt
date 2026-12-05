@@ -73,8 +73,9 @@ internal data class HostTimings(
  *    until it is closed; "Test this model" holds it for the whole test.
  *  - Two slots, one engine process each. A model keeps its slot; a third model takes the slot not
  *    used longest, whose engine gives way.
- *  - D9, memory: before a model is loaded beside another the free memory is read
- *    ([MemoryPolicy]); when it is short the other (idle) engine is stopped first. After the phone
+ *  - D9, memory: before a model is loaded beside another, the two models' memory estimates and the
+ *    free memory are read ([MemoryPolicy]); when they do not fit side by side or memory is short, the
+ *    other (idle) engine is stopped first: a large worker and the checker take turns. After the phone
  *    ended an engine twice in a row for memory, only one model is kept loaded and the owner is told
  *    ([BrainNotice.ONE_MODEL_AT_A_TIME]).
  *  - Channel: the socket file; when it cannot be used on this phone (its path is too long, the
@@ -257,13 +258,14 @@ internal class BrainHostCore(
         return slot
     }
 
-    /** D9: stops the other engine first when memory is short, or refuses when the model cannot fit. */
+    /** D9: stops the other engine first when the two do not fit side by side or memory is short; refuses when the model cannot fit. */
     private suspend fun makeRoom(slot: Slot, spec: BrainSpec, fileBytes: Long) {
-        val needed = MemoryPolicy.needed(fileBytes, spec.contextWindow)
-        val others = synchronized(lock) { slotList.filter { it !== slot && it.running } }
-        var decision = MemoryPolicy.decide(needed, phone.memory(), others.isNotEmpty(), BrainNotice.ONE_MODEL_AT_A_TIME in noticeSet.value)
+        val needed = MemoryPolicy.needed(spec, fileBytes)
+        val others = synchronized(lock) { slotList.filter { it !== slot && it.running }.map { it to it.spec } }
+        val othersBytes = others.sumOf { (_, other) -> other?.let { MemoryPolicy.needed(it, phone.fileSize(it.modelPath) ?: 0) } ?: 0L }
+        var decision = MemoryPolicy.decide(needed, phone.memory(), others.isNotEmpty(), BrainNotice.ONE_MODEL_AT_A_TIME in noticeSet.value, othersBytes)
         if (decision == LoadDecision.STOP_OTHER_FIRST) {
-            others.forEach { stopEngine(it, BrainStopped(BrainStop.ASKED, now(), "stopped to make room for ${spec.modelId.value}")) }
+            others.forEach { (other, _) -> stopEngine(other, BrainStopped(BrainStop.ASKED, now(), "stopped to make room for ${spec.modelId.value}")) }
             decision = MemoryPolicy.decide(needed, phone.memory(), otherLoaded = false, oneAtATime = false)
         }
         if (decision == LoadDecision.REFUSE) {

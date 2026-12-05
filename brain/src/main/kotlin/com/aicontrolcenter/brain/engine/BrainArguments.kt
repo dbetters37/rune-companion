@@ -18,6 +18,14 @@ package com.aicontrolcenter.brain.engine
  *    before it is written ([EngineLogFilter]).
  *  - The channel: a socket file, or 127.0.0.1 with a port and a key. Never a listener on another
  *    address, never a loopback port without a key.
+ *  - Earlier thinking is not sent to the model again (`--no-reasoning-preserve`): the server's default
+ *    keeps every earlier answer's thinking in the conversation for templates that can hold it, which
+ *    fills a small window with text the next step does not need.
+ *  - The settings are used as given (`--fit off`): the server would otherwise measure the phone's
+ *    memory at every load and could change settings that were left unset.
+ *  - Left at the server's defaults on purpose: the model file is mapped, not copied (a phone cannot lock
+ *    it in memory: no `--mlock`), and a very large table inside a model file (Qwen4's word-pattern
+ *    table) stays on storage and is read in pieces when needed (`--lazy-mode auto`).
  */
 object BrainArguments {
     /** How much memory the server may spend on remembered prompts, in MiB. */
@@ -49,6 +57,8 @@ object BrainArguments {
         request.thinkingBudget?.let {
             add("--reasoning-budget"); add(it.toString())
         }
+        add("--no-reasoning-preserve")
+        add("--fit"); add("off")
         add("--no-webui")
         add("--no-slots")
         add("--offline")

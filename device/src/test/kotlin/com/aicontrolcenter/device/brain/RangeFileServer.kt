@@ -7,6 +7,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -39,6 +40,12 @@ class RangeFileServer(@Volatile var content: ByteArray) : AutoCloseable {
 
     /** Sleep between chunks of 64 KiB, to see a transfer under way. */
     @Volatile var chunkDelayMs: Long = 0
+
+    /** More files, by path ("/file2"), for a model made of several. */
+    val more: MutableMap<String, ByteArray> = ConcurrentHashMap()
+
+    /** When set, breaks and stalls happen only on this path. */
+    @Volatile var troubleOnly: String? = null
 
     data class Seen(val path: String, val range: String?)
 
@@ -105,11 +112,11 @@ class RangeFileServer(@Volatile var content: ByteArray) : AutoCloseable {
             head(out, it, "Status", listOf("Content-Length: 0"))
             return true
         }
-        if (path != "/file") {
+        if (path != "/file" && path !in more) {
             head(out, 404, "Not Found", listOf("Content-Length: 0"))
             return true
         }
-        val bytes = content
+        val bytes = more[path] ?: content
         val from = if (range != null && !ignoreRange) range.removePrefix("bytes=").substringBefore('-').toInt() else 0
         if (from >= bytes.size && bytes.isNotEmpty()) {
             head(out, 416, "Range Not Satisfiable", listOf("Content-Range: bytes */${bytes.size}", "Content-Length: 0"))
@@ -121,10 +128,11 @@ class RangeFileServer(@Volatile var content: ByteArray) : AutoCloseable {
         } else {
             head(out, 200, "OK", listOf("Content-Length: $length", "Accept-Ranges: bytes"))
         }
-        val breakAt = breakAfterBytes?.takeIf { breaks.get() > 0 }
+        val troubled = troubleOnly == null || troubleOnly == path
+        val breakAt = breakAfterBytes?.takeIf { breaks.get() > 0 && troubled }
         var sent = 0
         while (sent < length) {
-            val stallAt = stallAfterBytes
+            val stallAt = stallAfterBytes?.takeIf { troubled }
             if (stallAt != null && sent >= stallAt) {
                 out.flush()
                 stall.await(30, TimeUnit.SECONDS)

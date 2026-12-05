@@ -1,5 +1,6 @@
 package com.aicontrolcenter.brain.host
 
+import com.aicontrolcenter.core.localbrain.BrainSpec
 import com.aicontrolcenter.core.localbrain.BrainStop
 import com.aicontrolcenter.core.localbrain.LocalModelId
 import org.junit.Rule
@@ -44,6 +45,34 @@ class HostPoliciesTest {
     fun `what a model needs is its file, its window and a fixed part`() {
         // The worker: 2.74 GB file, 16,384 tokens.
         assertEquals(2_740_937_888 + 16_384L * 32 * 1024 + 512L * 1024 * 1024, MemoryPolicy.needed(2_740_937_888, 16_384))
+    }
+
+    @Test
+    fun `a model's stated memory estimate is used before its file size`() {
+        val spec = BrainSpec(LocalModelId("qwen4"), "/m/a-00001-of-00002.gguf", contextWindow = 16_384, answerCap = 2_048, residentBytes = 9_500_000_000)
+        assertEquals(9_500_000_000, MemoryPolicy.needed(spec, fileBytes = 9_752_076_384))
+        assertEquals(MemoryPolicy.needed(2_740_937_888, 16_384), MemoryPolicy.needed(spec.copy(residentBytes = null), 2_740_937_888))
+    }
+
+    @Test
+    fun `two models that together need more than ten of sixteen GB never stay loaded side by side`() {
+        val plenty = MemoryReading(availableBytes = 15 * gib, totalBytes = 16_000_000_000, thresholdBytes = gib / 2)
+        val qwen4 = 9_500_000_000L
+        val gemma = 5_500_000_000L
+        val small = 3_300_000_000L
+        // Qwen4 beside the checker, either way round: the other gives way even with memory free.
+        assertEquals(LoadDecision.STOP_OTHER_FIRST, MemoryPolicy.decide(gemma, plenty, otherLoaded = true, oneAtATime = false, othersBytes = qwen4))
+        assertEquals(LoadDecision.STOP_OTHER_FIRST, MemoryPolicy.decide(qwen4, plenty, otherLoaded = true, oneAtATime = false, othersBytes = gemma))
+        assertEquals(LoadDecision.STOP_OTHER_FIRST, MemoryPolicy.decide(qwen4, plenty, otherLoaded = true, oneAtATime = false, othersBytes = small))
+        // The same when the phone's memory cannot be read: it is taken to be 16 GB.
+        assertEquals(LoadDecision.STOP_OTHER_FIRST, MemoryPolicy.decide(gemma, null, otherLoaded = true, oneAtATime = false, othersBytes = qwen4))
+        // The smaller worker and the checker fit side by side; Qwen4 alone is loaded.
+        assertEquals(LoadDecision.LOAD, MemoryPolicy.decide(gemma, plenty, otherLoaded = true, oneAtATime = false, othersBytes = small))
+        assertEquals(LoadDecision.LOAD, MemoryPolicy.decide(qwen4, plenty, otherLoaded = false, oneAtATime = false))
+        assertTrue(MemoryPolicy.fitsBeside(small, gemma, 16_000_000_000))
+        assertFalse(MemoryPolicy.fitsBeside(qwen4, gemma, 16_000_000_000))
+        // A phone with 24 GB would hold the two side by side.
+        assertTrue(MemoryPolicy.fitsBeside(qwen4, gemma, 24_000_000_000))
     }
 
     @Test

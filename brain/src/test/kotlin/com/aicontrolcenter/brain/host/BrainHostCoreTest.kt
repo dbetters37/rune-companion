@@ -202,6 +202,31 @@ class BrainHostCoreTest {
     }
 
     @Test
+    fun `a worker that needs most of the memory and the checker take turns, whatever memory looks free`() = runTest {
+        val host = host()
+        // The estimates of the catalogue: Qwen4 35B-A3B about 9.5 GB (its first file is 9.75 GB), the checker about 5.5 GB.
+        val big = phone.model("qwen4", bytes = 9_752_076_384).copy(residentBytes = 9_500_000_000)
+        val checker = phone.model("checker", bytes = 5_154_941_280, window = 8_192).copy(residentBytes = 5_500_000_000)
+        phone.reading = MemoryReading(availableBytes = 14L shl 30, totalBytes = 16L shl 30, thresholdBytes = 512L shl 20)
+
+        host.acquire(big).close()
+        host.acquire(checker).close()
+        assertEquals(listOf("checker"), engines.live.map { it.request?.modelId }, "the worker gave way to the checker")
+        assertTrue(host.slots.value.first { it.modelId.value == "qwen4" }.stopped?.detail.orEmpty().contains("make room"))
+
+        host.acquire(big).close()
+        assertEquals(listOf("qwen4"), engines.live.map { it.request?.modelId }, "and the checker to the worker")
+    }
+
+    @Test
+    fun `the smaller worker and the checker stay loaded side by side`() = runTest {
+        val host = host()
+        host.acquire(phone.model("qwen-4b", bytes = 2_740_937_888).copy(residentBytes = 3_300_000_000)).close()
+        host.acquire(phone.model("checker", bytes = 5_154_941_280, window = 8_192).copy(residentBytes = 5_500_000_000)).close()
+        assertEquals(2, engines.live.size)
+    }
+
+    @Test
     fun `a model that cannot fit is refused in plain words and nothing is started`() = runTest {
         val host = host()
         phone.reading = MemoryReading(availableBytes = 1L shl 30, totalBytes = 16L shl 30, thresholdBytes = 512L shl 20, low = true)

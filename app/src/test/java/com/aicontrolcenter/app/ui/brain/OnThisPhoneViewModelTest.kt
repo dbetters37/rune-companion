@@ -80,7 +80,7 @@ class OnThisPhoneViewModelTest {
         vm.download(workerEntry.id)
         val dialog = assertIs<OnThisPhoneDialog.MobileData>(vm.settled { it.dialog != null }.dialog)
         assertEquals("Sample worker", dialog.title)
-        assertEquals("2.6\u00A0GB", dialog.size)
+        assertEquals("2.7\u00A0GB", dialog.size)
         assertTrue(app.localModels.started.isEmpty())
 
         vm.confirmMobileData()
@@ -93,18 +93,18 @@ class OnThisPhoneViewModelTest {
         assertEquals("1 of 5 done", done.checklist.summary)
         assertEquals("Sample worker", done.team!!.worker)
         val withRoom = vm.settled { it.storage?.startsWith("Model files use") == true }
-        assertTrue(withRoom.storage!!.startsWith("Model files use 2.6\u00A0GB."), withRoom.storage)
+        assertTrue(withRoom.storage!!.startsWith("Model files use 2.7\u00A0GB."), withRoom.storage)
     }
 
     @Test
     fun `not enough room is said in one sentence with both sizes`() = run {
         val (app, vm) = world()
         vm.settled { true }
-        app.localModels.freeBytes = 1L shl 30
+        app.localModels.freeBytes = 1_000_000_000
         vm.download(checkerEntry.id)
         val text = vm.settled { it.message != null }.message!!.text
-        assertTrue(text.startsWith("There is not enough free room on this phone for Sample checker: it needs 5.8\u00A0GB free"), text)
-        assertTrue(text.contains("and 1.0\u00A0GB is free."), text)
+        assertTrue(text.startsWith("There is not enough free room on this phone for Sample checker. What is still to download needs about 5.2\u00A0GB"), text)
+        assertTrue(text.contains("so it needs 6.2\u00A0GB free; 1.0\u00A0GB is free now."), text)
     }
 
     @Test

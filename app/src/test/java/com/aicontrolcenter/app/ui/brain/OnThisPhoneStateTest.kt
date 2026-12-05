@@ -43,7 +43,7 @@ class OnThisPhoneStateTest {
         notices: Set<BrainNotice> = emptySet(),
     ) = OnThisPhoneFacts(
         available = true, catalogue = catalogue, installed = installed, downloads = downloads, team = team, registered = registered,
-        slots = slots, notices = notices, readiness = readiness, tests = tests, storage = LocalModelStorage(usedBytes = 0, freeBytes = 40L shl 30),
+        slots = slots, notices = notices, readiness = readiness, tests = tests, storage = LocalModelStorage(usedBytes = 0, freeBytes = 40_000_000_000),
         now = 10_000_000,
     )
 
@@ -65,7 +65,7 @@ class OnThisPhoneStateTest {
 
         val card = state.card(workerEntry.id)
         assertEquals(listOf(ModelAction.DOWNLOAD), card.actions)
-        assertEquals("Download 2.6\u00A0GB", card.downloadLabel)
+        assertEquals("Download 2.7\u00A0GB", card.downloadLabel)
         assertEquals("Not on this phone yet.", card.status)
         assertFalse(state.team!!.canUse)
         assertEquals("Not chosen yet", state.team!!.worker)
@@ -75,7 +75,7 @@ class OnThisPhoneStateTest {
 
     @Test
     fun `a running download shows how far it is and offers Pause, then Cancel`() {
-        val down = LocalModelDownload.Running(workerEntry.id, bytesDone = 1L shl 30, bytesTotal = 2L shl 30, bytesPerSecond = 4L shl 20)
+        val down = LocalModelDownload.Running(workerEntry.id, bytesDone = 1_000_000_000, bytesTotal = 2_000_000_000, bytesPerSecond = 4_000_000)
         val state = onThisPhoneStateOf(facts(downloads = mapOf(workerEntry.id to down)))
         val card = state.card(workerEntry.id)
         assertEquals(listOf(ModelAction.PAUSE, ModelAction.CANCEL_DOWNLOAD), card.actions)
@@ -91,7 +91,7 @@ class OnThisPhoneStateTest {
         assertEquals(listOf(ModelAction.PAUSE, ModelAction.USE_MOBILE_DATA, ModelAction.CANCEL_DOWNLOAD), waiting.card(workerEntry.id).actions)
         assertEquals("Waiting for Wi-Fi. It goes on by itself when the connection is back, while the app is open or the next time you open it.", waiting.card(workerEntry.id).status)
 
-        val paused = onThisPhoneStateOf(facts(downloads = mapOf(workerEntry.id to LocalModelDownload.Paused(workerEntry.id, 1L shl 30, 2L shl 30))))
+        val paused = onThisPhoneStateOf(facts(downloads = mapOf(workerEntry.id to LocalModelDownload.Paused(workerEntry.id, 1_000_000_000, 2_000_000_000))))
         assertEquals(listOf(ModelAction.CONTINUE, ModelAction.CANCEL_DOWNLOAD), paused.card(workerEntry.id).actions)
         assertTrue(paused.card(workerEntry.id).status.startsWith("Paused: 1.0\u00A0GB of 2.0\u00A0GB is here."))
 

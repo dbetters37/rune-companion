@@ -67,15 +67,15 @@ class OnThisPhoneJourneyTest {
 
         // Step 1 leads to the worker's card, whose one main button downloads it.
         app.pressDescribed("Step 1, Download the worker, Not done")
-            .scrollListTo("Download 2.6 GB")
-            .tap("Download 2.6 GB")
+            .scrollListTo("Download 2.7 GB")
+            .tap("Download 2.7 GB")
         assertEquals(listOf(workerEntry.id), store.started.toList())
         app.scrollListTo("Pause").assertShown("Pause")
         runBlocking { store.completeDownload(workerEntry.id) }
         app.scrollListTo(PHONE_SETUP_TITLE).waitUntilShown("1 of 5 done")
 
         // Step 2, the checker.
-        app.pressDescribed("Step 2, Download the checker").scrollListTo("Download 4.8 GB").tap("Download 4.8 GB")
+        app.pressDescribed("Step 2, Download the checker").scrollListTo("Download 5.2 GB").tap("Download 5.2 GB")
         runBlocking { store.completeDownload(checkerEntry.id) }
         app.scrollListTo(PHONE_SETUP_TITLE).waitUntilShown("2 of 5 done")
 

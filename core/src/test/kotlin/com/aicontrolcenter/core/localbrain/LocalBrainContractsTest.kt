@@ -264,6 +264,35 @@ class LocalBrainContractsTest {
         assertFailsWith<IllegalArgumentException> { entry("https://models.example/tiny.gguf", sizeBytes = 0) }
     }
 
+    @Test
+    fun `a model of several files is pinned file by file, counted together and started from its first file`() {
+        val more = LocalModelFile("big-00002-of-00002.gguf", 2_000, "1a".repeat(32), "https://models.example/big-00002-of-00002.gguf")
+        val entry = LocalModelCatalogEntry(
+            id = LocalModelId("big"), title = "Big", description = "Two files.", fileName = "big-00001-of-00002.gguf", sizeBytes = 1_000,
+            sha256 = "0f".repeat(32), url = "https://models.example/big-00001-of-00002.gguf", licenceName = "MIT",
+            settings = LocalModelSettings(residentBytes = 9_500_000_000), moreFiles = listOf(more),
+        )
+        assertEquals(listOf("big-00001-of-00002.gguf", "big-00002-of-00002.gguf"), entry.files.map { it.fileName })
+        assertEquals(3_000, entry.totalBytes)
+        // Every further file of a catalogue model has its checksum and a pinned address, and its own name.
+        assertFailsWith<IllegalArgumentException> { entry.copy(moreFiles = listOf(more.copy(sha256 = null))) }
+        assertFailsWith<IllegalArgumentException> { entry.copy(moreFiles = listOf(more.copy(url = "http://models.example/x.gguf"))) }
+        assertFailsWith<IllegalArgumentException> { entry.copy(moreFiles = listOf(more.copy(fileName = entry.fileName))) }
+        assertFailsWith<IllegalArgumentException> { LocalModelFile("../x.gguf", 1) }
+        assertFailsWith<IllegalArgumentException> { LocalModelSettings(residentBytes = 0) }
+
+        val installed = InstalledLocalModel(
+            id = entry.id, title = entry.title, fileName = entry.fileName, path = "/data/models/big-00001-of-00002.gguf", sizeBytes = 1_000,
+            settings = entry.settings, moreFiles = listOf(LocalModelFile(more.fileName, more.sizeBytes, more.sha256)),
+        )
+        assertEquals(listOf("/data/models/big-00001-of-00002.gguf", "/data/models/big-00002-of-00002.gguf"), installed.paths)
+        assertEquals(3_000, installed.totalBytes)
+        val spec = installed.toSpec()
+        assertEquals("/data/models/big-00001-of-00002.gguf", spec.modelPath)
+        assertEquals(9_500_000_000, spec.residentBytes)
+        assertEquals(3_000, OnPhoneModels.descriptor(installed, now = 1).sizeBytes)
+    }
+
     // --- the on-phone settings ---
 
     @Test

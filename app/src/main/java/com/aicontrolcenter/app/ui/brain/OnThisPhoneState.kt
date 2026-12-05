@@ -184,8 +184,21 @@ data class OnThisPhoneFacts(
     val now: Long = 0,
 )
 
-/** "2.6 GB": the app's way of saying a size. */
-fun sizeText(bytes: Long): String = formatBytes(bytes)
+/**
+ * "2.7 GB": the size of a model file, a download or free room, in the phone's own storage units (1 GB = 1,000,000,000
+ * bytes, as the phone's storage settings count), so the numbers here match the ones the owner sees there.
+ */
+fun sizeText(bytes: Long): String {
+    val (value, unit) = when {
+        bytes >= 1_000_000_000L -> bytes / 1_000_000_000.0 to "GB"
+        bytes >= 1_000_000L -> bytes / 1_000_000.0 to "MB"
+        else -> return formatBytes(bytes)
+    }
+    return String.format(Locale.ROOT, if (value >= 100) "%.0f\u00A0%s" else "%.1f\u00A0%s", value, unit)
+}
+
+/** "3.2 GB": an amount of memory, in the units the phone states its memory in (16 GB of memory is 16 x 1024 x 1024 x 1024 bytes). */
+fun memoryText(bytes: Long): String = formatBytes(bytes)
 
 /** "about 4 minutes", "about 2 hours", "less than a minute". */
 fun timeInWords(millis: Long): String {
@@ -310,7 +323,7 @@ fun onThisPhoneStateOf(facts: OnThisPhoneFacts): OnThisPhoneUiState {
 
 private fun cardOf(id: LocalModelId, entry: LocalModelCatalogEntry?, installed: InstalledLocalModel?, facts: OnThisPhoneFacts): ModelCardUi {
     val title = installed?.title ?: entry?.title ?: id.value
-    val sizeBytes = installed?.sizeBytes ?: entry?.sizeBytes ?: 0
+    val sizeBytes = installed?.totalBytes ?: entry?.totalBytes ?: 0
     val download = facts.downloads[id]?.takeIf { it !is LocalModelDownload.Cancelled && !(installed != null && it is LocalModelDownload.Done) }
     val roles = facts.team.rolesOf(id).filter { installed != null }.map { it.title }
     val run = facts.tests[id]
@@ -433,8 +446,8 @@ fun measuredLines(result: BrainProbeResult): List<String> = buildList {
     } ?: add("Load time: not measured.")
     add("Reading: ${speedWords(result.reading)}")
     add("Writing: ${speedWords(result.writing)}")
-    add("Memory the model used: ${result.processMemoryBytes?.let(::sizeText) ?: "not measured"}.")
-    val free = result.freeMemoryBytes?.let { free -> result.totalMemoryBytes?.let { "${sizeText(free)} of ${sizeText(it)}" } ?: sizeText(free) }
+    add("Memory the model used: ${result.processMemoryBytes?.let(::memoryText) ?: "not measured"}.")
+    val free = result.freeMemoryBytes?.let { free -> result.totalMemoryBytes?.let { "${memoryText(free)} of ${memoryText(it)}" } ?: memoryText(free) }
     add("Free memory on the phone after the test: ${free ?: "not measured"}.")
     add("Phone heat: ${result.heat.words}.")
     if (result.safeMode) add("It ran in safe mode, with the processor's basic code only, so it was slower than it could be.")
@@ -457,7 +470,7 @@ private fun agoText(at: Long, now: Long): String? {
 }
 
 private fun loadedOf(slot: BrainSlotState, title: String): LoadedModelUi {
-    val memory = slot.processMemoryBytes?.let { " It uses ${sizeText(it)} of memory." } ?: ""
+    val memory = slot.processMemoryBytes?.let { " It uses ${memoryText(it)} of memory." } ?: ""
     val safe = if (slot.safeMode) " Safe mode: slower." else ""
     return when (slot.phase) {
         BrainPhase.LOADING -> LoadedModelUi(slot.modelId, title, "Loading.$safe", StatusTone.WORKING, canStop = true)
@@ -489,7 +502,7 @@ private fun warningsOf(facts: OnThisPhoneFacts, title: (LocalModelId?) -> String
         }
         val free = latest.freeMemoryBytes
         if (free != null && free < LOW_FREE_MEMORY) {
-            add(WarningUi("Memory was short during the last test: ${sizeText(free)} free. Close other apps before you start long work."))
+            add(WarningUi("Memory was short during the last test: ${memoryText(free)} free. Close other apps before you start long work."))
         }
     }
     facts.downloads.values.filterIsInstance<LocalModelDownload.Failed>().filter { it.why == LocalModelFailure.NO_SPACE }.forEach {

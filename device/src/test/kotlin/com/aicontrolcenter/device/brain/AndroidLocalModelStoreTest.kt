@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aicontrolcenter.core.localbrain.LocalModelCatalogEntry
 import com.aicontrolcenter.core.localbrain.LocalModelDownload
 import com.aicontrolcenter.core.localbrain.LocalModelFailure
+import com.aicontrolcenter.core.localbrain.LocalModelFile
 import com.aicontrolcenter.core.localbrain.LocalModelFileCheck
 import com.aicontrolcenter.core.localbrain.LocalModelId
 import com.aicontrolcenter.core.localbrain.LocalModelOrigin
@@ -381,14 +382,204 @@ class AndroidLocalModelStoreTest {
     }
 
     @Test
-    fun `the catalogue holds the worker and the checker with their pinned files`() {
+    fun `the catalogue holds the newest Qwen as the suggested worker, the smaller worker and the checker, each file pinned`() {
         val entries = OnPhoneCatalogue.ENTRIES
-        assertEquals(listOf(OnPhoneRole.WORKER, OnPhoneRole.CHECKER), entries.map { it.suggestedRole })
-        assertEquals(listOf(2_740_937_888L, 5_154_941_280L), entries.map { it.sizeBytes })
-        assertTrue(entries.all { it.url.startsWith("https://huggingface.co/") && it.url.contains("/resolve/") })
-        assertEquals(listOf(16_384, 8_192), entries.map { it.settings.contextWindow })
-        assertEquals(listOf(13_107, 7_372), entries.map { it.settings.toldWindow })
-        assertNotNull(entries.all { it.scoredByUs })
+        assertEquals(listOf("qwen4-35b-a3b-iq1s", "qwen3.5-4b-q4km", "gemma-4-e4b-qat-q4"), entries.map { it.id.value })
+        assertEquals(listOf(OnPhoneRole.WORKER, OnPhoneRole.WORKER, OnPhoneRole.CHECKER), entries.map { it.suggestedRole })
+        assertEquals("Qwen4 35B-A3B (newest Qwen)", entries[0].title)
+        // Qwen4: two files, each with its own size, checksum and address at the same pinned revision.
+        val qwen4 = OnPhoneCatalogue.WORKER
+        assertEquals(
+            listOf("Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf"),
+            qwen4.files.map { it.fileName },
+        )
+        assertEquals(listOf(9_752_076_384L, 11_520_258_240L), qwen4.files.map { it.sizeBytes })
+        assertEquals(21_272_334_624L, qwen4.totalBytes)
+        assertEquals(
+            listOf("83f6df72874c45d9340bb44a4de493a20484422035cb1c9b25cbf36d807a9a96", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+            qwen4.files.map { it.sha256 },
+        )
+        assertTrue(qwen4.files.all { it.url!!.contains("/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ1_S/${it.fileName}") })
+        // The engine is given the first file and finds the second beside it by name.
+        assertTrue(qwen4.fileName.endsWith("-00001-of-00002.gguf"))
+        assertEquals(listOf(2_740_937_888L, 5_154_941_280L), entries.drop(1).map { it.totalBytes })
+        assertTrue(entries.flatMap { it.files }.all { it.url!!.startsWith("https://huggingface.co/") && it.url!!.contains("/resolve/") })
+        assertEquals(listOf(16_384, 16_384, 8_192), entries.map { it.settings.contextWindow })
+        assertEquals(listOf(13_107, 13_107, 7_372), entries.map { it.settings.toldWindow })
+        assertEquals(listOf(9_500_000_000L, 3_300_000_000L, 5_500_000_000L), entries.map { it.settings.residentBytes })
+        assertTrue(entries.all { it.scoredByUs })
+        // The card says what the owner must know, in plain words.
+        val note = qwen4.note.orEmpty()
+        listOf("21.3 GB", "two files", "most of the phone's memory", "take turns", "slower", "other apps").forEach { assertTrue(it in note, it) }
+        assertTrue("newest" in qwen4.description && "smartest" in qwen4.description)
+        assertTrue("Quicker to download" in OnPhoneCatalogue.SMALL_WORKER.note.orEmpty())
+    }
+
+    // --- a model made of several files ---
+
+    private val first: ByteArray = "GGUF".toByteArray() + Random(11).nextBytes(1_500_000)
+    private val second: ByteArray = "GGUF".toByteArray() + Random(12).nextBytes(2_200_000)
+    private val splitId = LocalModelId("test-split")
+
+    private fun splitEntry(secondSha: String = sha256(second)) = LocalModelCatalogEntry(
+        id = splitId, title = "Test split", description = "Two files.", suggestedRole = OnPhoneRole.WORKER,
+        fileName = "split-00001-of-00002.gguf", sizeBytes = first.size.toLong(), sha256 = sha256(first),
+        url = "http://127.0.0.1:${server.port}/file", licenceName = "Apache 2.0",
+        settings = LocalModelSettings(contextWindow = 16_384, residentBytes = 9_500_000_000),
+        moreFiles = listOf(
+            LocalModelFile("split-00002-of-00002.gguf", second.size.toLong(), secondSha, "http://127.0.0.1:${server.port}/file2"),
+        ),
+    )
+
+    private fun splitStore(entry: LocalModelCatalogEntry = splitEntry()): AndroidLocalModelStore {
+        server.content = first
+        server.more["/file2"] = second
+        return store(catalogue = listOf(entry))
+    }
+
+    private suspend fun AndroidLocalModelStore.untilSplit(what: (LocalModelDownload?) -> Boolean): LocalModelDownload? =
+        downloads.first { what(it[splitId]) }[splitId]
+
+    private fun ended(d: LocalModelDownload?) = d is LocalModelDownload.Done || d is LocalModelDownload.Failed
+
+    @Test
+    fun `a model of two files fetches both, checks each, keeps their names side by side and is listed once`() = run {
+        val store = splitStore()
+        assertEquals(LocalModelStart.Started(splitId), store.startDownload(splitId))
+        val done = assertIs<LocalModelDownload.Done>(store.untilSplit(::ended))
+        val model = done.model
+        assertEquals(File(folder, "split-00001-of-00002.gguf").absolutePath, model.path)
+        assertEquals(listOf(File(folder, "split-00001-of-00002.gguf").absolutePath, File(folder, "split-00002-of-00002.gguf").absolutePath), model.paths)
+        assertTrue(File(model.paths[0]).readBytes().contentEquals(first))
+        assertTrue(File(model.paths[1]).readBytes().contentEquals(second))
+        assertEquals((first.size + second.size).toLong(), model.totalBytes)
+        assertEquals(9_500_000_000, model.toSpec().residentBytes)
+        assertEquals(listOf("/file", "/file2"), server.requests.map { it.path })
+        assertTrue(File(folder, "partial").listFiles().orEmpty().isEmpty(), "nothing half-fetched is left")
+        assertEquals((first.size + second.size).toLong(), store.storage().usedBytes)
+        assertEquals(LocalModelFileCheck.INTACT, store.verify(splitId))
+        // A second start of the app lists it with both files.
+        val again = splitStore()
+        assertEquals(listOf(model), again.installed())
+        assertIs<LocalModelStart.AlreadyInstalled>(again.startDownload(splitId))
+    }
+
+    @Test
+    fun `progress and the room check count every file of the model`() = run {
+        free = (first.size + second.size).toLong() + LocalModelStore.SPARE_BYTES - 1
+        val store = splitStore()
+        val refused = assertIs<LocalModelStart.NotEnoughSpace>(store.startDownload(splitId))
+        assertEquals((first.size + second.size).toLong() + LocalModelStore.SPARE_BYTES, refused.neededBytes)
+        assertTrue(server.requests.isEmpty())
+        free = 100L * 1024 * 1024 * 1024
+        server.troubleOnly = "/file2"
+        server.stallAfterBytes = 1_000_000
+        store.startDownload(splitId)
+        val running = assertIs<LocalModelDownload.Running>(store.untilSplit { it is LocalModelDownload.Running && it.bytesDone == first.size + 1_000_000L })
+        assertEquals((first.size + second.size).toLong(), running.bytesTotal)
+        server.releaseStall()
+        assertIs<LocalModelDownload.Done>(store.untilSplit(::ended))
+    }
+
+    @Test
+    fun `a break in the second file goes on from its own bytes and never fetches the first again`() = run {
+        server.troubleOnly = "/file2"
+        server.breakAfterBytes = 800_000
+        server.breaks.set(1)
+        val store = splitStore()
+        store.startDownload(splitId)
+        assertIs<LocalModelDownload.Done>(store.untilSplit(::ended))
+        assertEquals(
+            listOf(RangeFileServer.Seen("/file", null), RangeFileServer.Seen("/file2", null), RangeFileServer.Seen("/file2", "bytes=800000-")),
+            server.requests.toList(),
+        )
+        assertTrue(File(folder, "split-00002-of-00002.gguf").readBytes().contentEquals(second))
+    }
+
+    @Test
+    fun `after the process died in the second file, the next start goes on with it and keeps the first`() = run {
+        server.troubleOnly = "/file2"
+        server.stallAfterBytes = 900_000
+        val dying = splitStore()
+        dying.startDownload(splitId)
+        dying.untilSplit { it is LocalModelDownload.Running && it.bytesDone == first.size + 900_000L }
+        scopes.first().coroutineContext.job.cancelAndJoin()
+        assertTrue(File(folder, "split-00001-of-00002.gguf").readBytes().contentEquals(first), "the first file matched and is in place")
+        assertEquals(900_000L, File(folder, "partial/test-split+2.part").length())
+        server.releaseStall()
+        server.stallAfterBytes = null
+
+        val next = splitStore()
+        next.start()
+        assertIs<LocalModelDownload.Done>(next.untilSplit(::ended))
+        assertEquals(1, server.requests.count { it.path == "/file" }, "the first file was fetched once")
+        assertEquals("bytes=900000-", server.requests.last { it.path == "/file2" }.range)
+        assertEquals(LocalModelFileCheck.INTACT, next.verify(splitId))
+    }
+
+    @Test
+    fun `a second file whose checksum does not match is deleted alone, and Download again fetches only it`() = run {
+        val store = splitStore(splitEntry(secondSha = "ab".repeat(32)))
+        store.startDownload(splitId)
+        val failed = assertIs<LocalModelDownload.Failed>(store.untilSplit(::ended))
+        assertEquals(LocalModelFailure.WRONG_FILE, failed.why)
+        assertFalse(failed.resumable)
+        assertTrue(store.installed().isEmpty())
+        assertFalse(File(folder, "split-00002-of-00002.gguf").exists())
+        assertTrue(File(folder, "partial").listFiles().orEmpty().isEmpty())
+        assertTrue(File(folder, "split-00001-of-00002.gguf").exists(), "the first file matched and stays")
+
+        // The catalogue's checksum is right again (an update of the app): only the second file is fetched.
+        val fixed = splitStore()
+        fixed.startDownload(splitId)
+        assertIs<LocalModelDownload.Done>(fixed.untilSplit(::ended))
+        assertEquals(1, server.requests.count { it.path == "/file" })
+        assertEquals(2, server.requests.count { it.path == "/file2" })
+    }
+
+    @Test
+    fun `Cancel and Delete remove every file of the model`() = run {
+        server.troubleOnly = "/file2"
+        server.stallAfterBytes = 500_000
+        val store = splitStore()
+        store.startDownload(splitId)
+        store.untilSplit { it is LocalModelDownload.Running && it.bytesDone == first.size + 500_000L }
+        store.cancelDownload(splitId)
+        assertIs<LocalModelDownload.Cancelled>(store.downloads.value[splitId])
+        assertFalse(File(folder, "split-00001-of-00002.gguf").exists(), "a file that had matched goes too")
+        assertTrue(File(folder, "partial").listFiles().orEmpty().isEmpty())
+        server.releaseStall()
+        server.stallAfterBytes = null
+
+        store.startDownload(splitId)
+        assertIs<LocalModelDownload.Done>(store.untilSplit(::ended))
+        assertTrue(store.delete(splitId))
+        assertTrue(folder.listFiles { f -> f.name.endsWith(".gguf") }.orEmpty().isEmpty())
+        assertTrue(store.installed().isEmpty())
+        assertEquals(0L, store.storage().usedBytes)
+    }
+
+    @Test
+    fun `a damaged or missing second file is found, and the model is not offered without it`() = run {
+        val store = splitStore()
+        store.startDownload(splitId)
+        assertIs<LocalModelDownload.Done>(store.untilSplit(::ended))
+        val second = File(folder, "split-00002-of-00002.gguf")
+        second.writeBytes(second.readBytes().also { it[100] = (it[100] + 1).toByte() })
+        assertEquals(LocalModelFileCheck.DAMAGED, store.verify(splitId))
+        second.delete()
+        assertEquals(LocalModelFileCheck.MISSING, store.verify(splitId))
+        assertTrue(splitStore().installed().isEmpty())
+    }
+
+    @Test
+    fun `one file of a model made of several cannot be added from this phone`() = run {
+        val picked = object : PickedFiles {
+            override fun describe(contentUri: String): Pair<String, Long?> = "Big-00001-of-00002.gguf" to 10L
+            override fun open(contentUri: String): InputStream = ByteArrayInputStream("GGUF".toByteArray())
+        }
+        val refused = assertIs<LocalModelStart.Refused>(store(picked = picked).importFile("content://picker/1"))
+        assertTrue("several files" in refused.sentence)
     }
 
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

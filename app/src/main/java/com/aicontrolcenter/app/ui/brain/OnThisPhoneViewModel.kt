@@ -151,10 +151,14 @@ class OnThisPhoneViewModel(
         val title = titleOf(id)
         when (result) {
             is LocalModelStart.Started, is LocalModelStart.AlreadyInstalled -> Unit
-            is LocalModelStart.NotEnoughSpace -> say(
-                "There is not enough free room on this phone for $title: it needs ${sizeText(result.neededBytes)} free (the file and 1 GB to spare), " +
-                    "and ${sizeText(result.freeBytes)} is free. Delete something and try again.",
-            )
+            is LocalModelStart.NotEnoughSpace -> {
+                val files = (result.neededBytes - LocalModelStore.SPARE_BYTES).coerceAtLeast(0)
+                say(
+                    "There is not enough free room on this phone for $title. What is still to download needs about ${sizeText(files)}, " +
+                        "and a little room must stay free, so it needs ${sizeText(result.neededBytes)} free; ${sizeText(result.freeBytes)} is free now. " +
+                        "Delete something and try again.",
+                )
+            }
             is LocalModelStart.OnMobileData ->
                 local.update { it.copy(dialog = OnThisPhoneDialog.MobileData(id, title, sizeText(result.sizeBytes), resume)) }
             LocalModelStart.NoNetwork -> say("This phone has no internet connection. Connect to Wi-Fi and tap Download again.")

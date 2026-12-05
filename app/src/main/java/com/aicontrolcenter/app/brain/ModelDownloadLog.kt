@@ -1,6 +1,6 @@
 package com.aicontrolcenter.app.brain
 
-import com.aicontrolcenter.app.ui.components.formatBytes
+import com.aicontrolcenter.app.ui.brain.sizeText
 import com.aicontrolcenter.core.activity.ActivityRecorder
 import com.aicontrolcenter.core.activity.ActivityType
 import com.aicontrolcenter.core.activity.Severity
@@ -34,7 +34,11 @@ class ModelDownloadLog(private val store: LocalModelStore, private val activity:
             when (download) {
                 is LocalModelDownload.Done -> record(
                     if (download.fromThisPhone) "Model file added: $name" else "Model file downloaded: $name",
-                    gb(download.model.sizeBytes) + if (download.fromThisPhone) ", copied whole." else ", checked: it is the expected file.",
+                    gb(download.model.totalBytes) + when {
+                        download.fromThisPhone -> ", copied whole."
+                        download.model.moreFiles.isNotEmpty() -> " in ${download.model.moreFiles.size + 1} files, checked: each is the expected file."
+                        else -> ", checked: it is the expected file."
+                    },
                 )
                 is LocalModelDownload.Failed -> record("$what stopped: $name", download.why.sentence, Severity.WARNING)
                 is LocalModelDownload.Cancelled -> record("$what given up: $name", "What had arrived was deleted.")
@@ -55,5 +59,5 @@ class ModelDownloadLog(private val store: LocalModelStore, private val activity:
         activity.record(type = ActivityType.USER_ACTION, title = title, detail = detail, severity = severity)
     }
 
-    private fun gb(bytes: Long): String = formatBytes(bytes)
+    private fun gb(bytes: Long): String = sizeText(bytes)
 }

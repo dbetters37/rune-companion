@@ -12,7 +12,7 @@
 #
 # Usage:  tools/brain/build-native.sh [arm64-v8a] [x86_64]        (no argument: both)
 # Needs:  LLAMA_DIR   a checkout of github.com/ggml-org/llama.cpp at the pinned commit
-#                     (default /home/user/ggml-org/llama.cpp; the script never changes it)
+#                     (default /home/user/ggml-org/llama.cpp-new; the script never changes it)
 #         ANDROID_NDK the NDK (default /opt/android-sdk/ndk/29.0.14206865), cmake >= 3.22, ninja
 #         BRAIN_BUILD_DIR  where the build trees go (default ${TMPDIR:-/tmp}/aicc-brain-native; about 1 GB per ABI,
 #                     deleted after a successful build unless KEEP_BUILD=1)
@@ -21,12 +21,12 @@
 #          llama.cpp's own build files). Nothing else is fetched: the web chat page is left out.
 set -euo pipefail
 
-PINNED_COMMIT="1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c"
+PINNED_COMMIT="a105b192467c08611c1a00aec4f322bb947275ee"
 ANDROID_PLATFORM="android-28"          # the app's minSdk
 X86_64_VARIANTS="x64 sse42 sandybridge haswell"   # the emulator needs no more; arm64 ships every variant
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-LLAMA_DIR="${LLAMA_DIR:-/home/user/ggml-org/llama.cpp}"
+LLAMA_DIR="${LLAMA_DIR:-/home/user/ggml-org/llama.cpp-new}"
 NDK="${ANDROID_NDK:-/opt/android-sdk/ndk/29.0.14206865}"
 BUILD_ROOT="${BRAIN_BUILD_DIR:-${TMPDIR:-/tmp}/aicc-brain-native}"
 JOBS="${JOBS:-3}"
@@ -37,7 +37,7 @@ JNI_SOURCE="$REPO/brain/src/main/cpp/brain_jni.cpp"
 
 die() { echo "build-native: $*" >&2; exit 1; }
 
-[ -d "$LLAMA_DIR/.git" ] || die "no llama.cpp checkout at $LLAMA_DIR (set LLAMA_DIR)"
+[ -e "$LLAMA_DIR/.git" ] || die "no llama.cpp checkout at $LLAMA_DIR (set LLAMA_DIR)"
 [ -f "$NDK/build/cmake/android.toolchain.cmake" ] || die "no NDK at $NDK (set ANDROID_NDK)"
 HEAD_COMMIT="$(git -C "$LLAMA_DIR" rev-parse HEAD)"
 [ "$HEAD_COMMIT" = "$PINNED_COMMIT" ] || die "llama.cpp is at $HEAD_COMMIT, the pinned commit is $PINNED_COMMIT"
