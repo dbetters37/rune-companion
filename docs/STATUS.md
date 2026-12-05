@@ -607,6 +607,44 @@ What the review found and what was fixed:
   (1 skipped), every module run again from scratch; the debug and the signed release build
   succeeded.
 
+## Fewer tokens, fact checks and web look-ups (5 December 2026)
+
+- **Fewer tokens for cloud models.** Shorter cloud prompts, one-call answers where one call is
+  enough, and early work handed in instead of being asked for again. The repeated start of each
+  prompt stays the same between calls, so a provider that caches it can reuse it.
+- **Fact check.** A result that states facts is checked a second time, for its facts only, by the
+  same reviewer. It passes only when both checks pass; the problems both checks found go back in
+  one revision. A fact check that cannot be read leaves the decision to the first review and says
+  so.
+- **Web search.** Agents can search the web with "web.search". Without a key they search
+  Wikipedia; with your own Brave Search key (Settings > Web search) they use Brave's web search,
+  never its AI answers. The search words are cleaned before they leave the phone. A Wikipedia
+  article address is read as plain text through Wikipedia's own API. Web reading and searching
+  no longer need the phone operator switch; local-only mode still blocks them.
+- **Look-up before a fact check.** Before a fact check, the reviewer names up to 3 statements it
+  cannot be sure of. The app searches for each one (2 results each, about 1,000 tokens in all)
+  and gives the results to the fact check as data. A statement the search does not confirm
+  becomes a note, not a reason to revise. You can turn this off under Settings > Web search
+  ("Look facts up before a fact check"). Local-only mode skips it.
+- **Measured on the build machine** (a scripted team, not real models; input tokens estimated
+  as 4 characters a token; outputs not counted), for the same objective:
+
+  | Version | Model calls | Input tokens |
+  |---|---|---|
+  | 0.6.0-preview7 | 73 | 515,203 |
+  | Fewer tokens | 49 | 259,601 |
+  | Plus fact check | 53 | 273,027 |
+  | Plus web look-up | 57 | 293,720 |
+
+  With the look-up, the 4 look-up calls take about 7,800 tokens and the 4 fact checks about
+  16,600 (about 850 more each, for the results); the search tool's description adds about 4,700
+  to research calls. About 213,000 of the 293,720 tokens are the repeated start of prompts.
+- **Not checked:** nothing was run on real models, on a phone, or against the real Wikipedia or
+  Brave Search services (only fakes and a local test server). How well a real model picks what
+  to look up, and how much the look-up improves fact checks, is not known yet.
+- **Tests:** 4,370 unit and screen tests, 0 failed (1 skipped), every module run again from
+  scratch; the debug build succeeded.
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and
