@@ -420,6 +420,7 @@ fun breadthOf(capability: Capability, title: String, target: String?): String {
         OperatorCapabilities.APPS_COMPOSE -> "prepare any message for you to send"
         OperatorCapabilities.APPS_MANAGE -> "ask to install or remove any app"
         OperatorCapabilities.WEB_READ -> "read any web page"
+        OperatorCapabilities.WEB_SEARCH -> "search the web"
         OperatorCapabilities.SCREEN_READ -> "see the screen of $app, and no other app"
         OperatorCapabilities.SCREEN_OPERATE -> "tap and type in $app, and no other app"
         OperatorCapabilities.SCRIPTS_JS -> "run any JavaScript in the sandbox"

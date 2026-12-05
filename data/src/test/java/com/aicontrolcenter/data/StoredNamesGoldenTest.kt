@@ -630,6 +630,8 @@ class StoredNamesGoldenTest {
             "onPhoneOneTaskAtATime", "onPhoneWorker", "onPhoneChecker", "onPhoneTeamInUse", "onPhoneTeamBefore",
             // Shell commands (owner decision of 5 December 2026): appended last. Not in the backup file either.
             "askBeforeEachShellCommand",
+            // Fact look-up (5 December 2026): appended last. Not in the backup file either.
+            "factLookup",
         )
         assertStoredKeys(OnPhoneAgentBefore.serializer(), "agentId", "modelId", "fallbackModelIds")
         // The defaults are deliberately not pinned as text: changing a default is not a format change.
@@ -638,7 +640,7 @@ class StoredNamesGoldenTest {
         assertEquals(true, stored.contains(""","onboardingCompleted":false,"seedVersion":3,"memorySeedVersion":1,"keepAwakeWhileAgentsWork":"""), stored)
         assertEquals(true, stored.contains(""","folderPickUpEnabled":true,"onPhoneTaskTimeoutMinutes":"""), stored)
         assertEquals(true, stored.endsWith(""","onPhoneWorker":null,"onPhoneChecker":null,"onPhoneTeamInUse":false,"onPhoneTeamBefore":[],""" +
-            """"askBeforeEachShellCommand":false}"""), stored)
+            """"askBeforeEachShellCommand":false,"factLookup":true}"""), stored)
     }
 
     @Test

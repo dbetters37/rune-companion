@@ -112,6 +112,15 @@ data class FrameworkSettings(
      * workspace, one command at a time, the time and size limits, Stop and the activity log).
      */
     val askBeforeEachShellCommand: Boolean = false,
+
+    // --- Fact look-up (5 December 2026). Added last, with its default. Not in the backup file. ---
+
+    /**
+     * "Look facts up before a review": on (the default), the Reviewer names up to three facts of a result, the app
+     * searches the web for them (Wikipedia, or Brave Search with the owner's key) and the fact check reads what was
+     * found. Local-only mode blocks the searches either way.
+     */
+    val factLookup: Boolean = true,
 ) {
     /** Today's limits as the daily limiter applies them (rule 6). */
     val dailyLimits: DailyLimits get() = DailyLimits(maxModelCallsPerDay, maxTokensPerDay, maxSpendPerDayMicros)

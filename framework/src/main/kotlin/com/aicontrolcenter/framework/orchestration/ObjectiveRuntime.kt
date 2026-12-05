@@ -49,6 +49,14 @@ internal class ObjectiveRuntime(val rootId: TaskId) {
 
     val callBudgets = ConcurrentHashMap<TaskId, TaskCallBudget>()
 
+    /**
+     * What a WORK run that did not finish had already done (its brief, the model's calls and the tool results), by task
+     * id: a run that failed on an error, or stopped for the owner's money limit or a provider that did not answer. The
+     * next run of the task by the same agent on the same model goes on from there instead of starting over (the token
+     * saver, 5 December 2026). Kept in memory only: after the app restarts a task starts from its brief.
+     */
+    val carried = ConcurrentHashMap<TaskId, CarriedWork>()
+
     /** The last failure of each step that is tried again without a count, and how many times in a row it failed that way. */
     private val sameFailures = ConcurrentHashMap<TaskId, Pair<String, Int>>()
 
@@ -154,3 +162,13 @@ internal class Runtimes {
         assignmentState.value = working.mapValues { it.value.last() }
     }
 }
+
+/** The work of a run that did not finish, for the next run of the same task to go on from ([ObjectiveRuntime.carried]). */
+internal data class CarriedWork(
+    val agentId: com.aicontrolcenter.core.AgentId,
+    val modelId: com.aicontrolcenter.core.ModelId,
+    /** The conversation so far: the brief, then what the run produced, every tool call answered. */
+    val history: List<com.aicontrolcenter.core.llm.ChatMessage>,
+    /** Why the run stopped, in the framework's words. */
+    val why: String,
+)

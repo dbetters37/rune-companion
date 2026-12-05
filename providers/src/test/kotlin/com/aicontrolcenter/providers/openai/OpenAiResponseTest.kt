@@ -149,6 +149,24 @@ class OpenAiResponseTest : MockServerTest() {
     }
 
     @Test
+    fun `reasoning tokens are counted once, whether the provider puts them inside the completion count or beside it`() {
+        fun usage(json: String) = chat("""{"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":$json}""").usage
+        // OpenAI: reasoning inside completion_tokens, and the total agrees.
+        assertEquals(
+            TokenUsage(100, 60, 0),
+            usage("""{"prompt_tokens":100,"completion_tokens":60,"total_tokens":160,"completion_tokens_details":{"reasoning_tokens":50}}"""),
+        )
+        // xAI: reasoning beside completion_tokens, inside the total; it is billed as output.
+        assertEquals(
+            TokenUsage(100, 60, 80),
+            usage("""{"prompt_tokens":100,"completion_tokens":10,"total_tokens":160,"prompt_tokens_details":{"cached_tokens":80},"completion_tokens_details":{"reasoning_tokens":50}}"""),
+        )
+        // No total: reasoning larger than the completion count was left out of it.
+        assertEquals(TokenUsage(100, 60, 0), usage("""{"prompt_tokens":100,"completion_tokens":10,"completion_tokens_details":{"reasoning_tokens":50}}"""))
+        assertEquals(TokenUsage(100, 10, 0), usage("""{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}"""))
+    }
+
+    @Test
     fun `a reply without choices or with a call that has no name is malformed`() {
         failsWith<LlmException.MalformedResponse> { chat("""{"id":"x","choices":[]}""") }
         failsWith<LlmException.MalformedResponse> { chat("""["not","an","object"]""") }

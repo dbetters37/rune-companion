@@ -208,6 +208,8 @@ internal class AgentFacingWalk(
             // on-phone team (it changes every agent's model). The ON_DEVICE provider holds the installed files read only.
             com.aicontrolcenter.core.localbrain.LocalModelStore::class.java, com.aicontrolcenter.core.localbrain.OnPhoneTeam::class.java,
             com.aicontrolcenter.app.di.wiring.OnPhoneAssembly::class.java,
+            // Settings › Web search: saving and removing the owner's Brave Search key.
+            com.aicontrolcenter.app.operator.OwnerWebSearchKey::class.java,
         )
 
         val VIEWS: List<Class<*>> = listOf(
@@ -236,6 +238,8 @@ internal class AgentFacingWalk(
          */
         val SEALED: Map<Class<*>, Set<Class<*>>> = mapOf(
             ProviderConnections::class.java to setOf(SecretVault::class.java, com.aicontrolcenter.core.registry.ProviderRepository::class.java),
+            // The web search reads the owner's Brave key for that request's header only; it offers no way to change it.
+            com.aicontrolcenter.app.operator.WebSearchKeyReader::class.java to setOf(SecretVault::class.java),
         )
 
         fun sealedField(holder: Class<*>, field: Field): Boolean = SEALED[holder]?.let { field.type in it } == true

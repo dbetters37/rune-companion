@@ -37,7 +37,7 @@ object ShareSaving {
     const val DEFAULT_TITLE: String = "Shared text"
 
     /** The workspace folder shares are saved into. */
-    const val FOLDER: String = "From other apps"
+    const val FOLDER: String = com.aicontrolcenter.framework.orchestration.PrivateWork.SHARED_IN_FOLDER
 
     /** Where a memory made from a share came from: an import from another app, no agent, task or model. */
     fun provenance(at: Long): Provenance = Provenance(origin = ProvenanceOrigin.IMPORT, source = SOURCE, recordedAt = at)

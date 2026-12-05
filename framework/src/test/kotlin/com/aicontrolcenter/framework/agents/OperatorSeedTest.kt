@@ -17,7 +17,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** Version 4 of the starter content: the Operator's phone tools and `permissions.request` for every template agent. */
+/**
+ * Version 4 of the starter content: the Operator's phone tools and `permissions.request` for every template agent.
+ * Version 5: the Researcher's web tools, so it looks facts up itself instead of asking a teammate to.
+ */
 class OperatorSeedTest {
     private val world = TestWorld()
     private val manager = world.agentManager
@@ -38,11 +41,18 @@ class OperatorSeedTest {
     fun `the templates switch the operator tools on for the Operator only, and asking for a permission for everyone`() {
         val operatorTools = OperatorTools.all.map { it.id }.toSet() - PermissionRequestTool.ID
         assertEquals(operatorTools, AgentTemplates.operatorToolIds)
-        assertEquals(44, operatorTools.size)
+        assertEquals(45, operatorTools.size)
         for (template in AgentTemplates.all) {
             assertTrue(PermissionRequestTool.ID in template.draft.toolIds, template.id)
             if (template.id == AgentTemplates.OPERATOR) {
                 assertTrue(template.draft.toolIds.containsAll(operatorTools), template.id)
+            } else if (template.id == AgentTemplates.RESEARCHER) {
+                // Version 5: the Researcher looks facts up itself, with the web tools and no other phone tool.
+                assertEquals(AgentTemplates.webToolIds, template.draft.toolIds.filterTo(HashSet()) { it in operatorTools }, template.id)
+            } else if (template.id == AgentTemplates.REVIEWER) {
+                // The look-up before a fact check runs the Reviewer's own web search, so the owner sees it and can switch it off.
+                assertEquals(AgentTemplates.lookUpToolIds, template.draft.toolIds.filterTo(HashSet()) { it in operatorTools }, template.id)
+                assertEquals(setOf(ToolId("web.search")), AgentTemplates.lookUpToolIds)
             } else {
                 assertTrue(template.draft.toolIds.none { it in operatorTools }, "${template.id} has no phone tools")
             }
@@ -53,13 +63,17 @@ class OperatorSeedTest {
     fun `a new install has the Operator's phone tools switched on and every agent able to ask`() = runTest {
         manager.ensureDefaults()
 
-        assertEquals(4, DefaultAgentManager.SEED_VERSION)
+        assertEquals(5, DefaultAgentManager.SEED_VERSION)
         assertEquals(DefaultAgentManager.SEED_VERSION, world.settings.get().seedVersion)
         val team = world.agents.getAll()
         assertTrue(team.all { PermissionRequestTool.ID in it.toolIds })
         assertTrue(byName("Operator").toolIds.containsAll(AgentTemplates.operatorToolIds))
-        assertTrue(team.filter { it.name != "Operator" }.all { agent -> agent.toolIds.none { it in AgentTemplates.operatorToolIds } })
+        assertTrue(byName("Researcher").toolIds.containsAll(AgentTemplates.webToolIds))
+        assertTrue(team.filter { it.name != "Operator" }.all { agent -> agent.toolIds.none { it in AgentTemplates.operatorToolIds - AgentTemplates.webToolIds } })
+        assertTrue(byName("Reviewer").toolIds.containsAll(AgentTemplates.lookUpToolIds))
+        assertTrue(team.filter { it.name !in setOf("Operator", "Researcher", "Reviewer") }.all { agent -> agent.toolIds.none { it in AgentTemplates.webToolIds } })
         assertTrue(world.log.all.none { it.title == "Phone operator tools switched on" }, "a new install has nothing to upgrade")
+        assertTrue(world.log.all.none { it.title == "Web tools switched on for the Researcher and the Reviewer" }, "a new install has nothing to upgrade")
     }
 
     @Test
@@ -80,14 +94,19 @@ class OperatorSeedTest {
         assertFalse(MemoryTools.SAVE_ID in upgraded, "the memory tool the owner switched off stays off")
         assertTrue(ToolId("team.list_agents") in upgraded)
         assertEquals(
-            BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + AgentTemplates.askToolIds, byName("Researcher").toolIds,
-            "other agents only gain asking for a permission",
+            BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + AgentTemplates.askToolIds + AgentTemplates.webToolIds, byName("Researcher").toolIds,
+            "other agents only gain asking for a permission, and the Researcher its web tools (version 5)",
+        )
+        assertEquals(
+            BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + AgentTemplates.askToolIds + AgentTemplates.lookUpToolIds, byName("Reviewer").toolIds,
+            "and the Reviewer web search for the look-up (version 5)",
         )
         assertEquals(setOf(ToolId("clock.now")), world.agents.get(handMade.id)!!.toolIds, "an agent not made from a template is left alone")
         val event = world.log.all.single { it.title == "Phone operator tools switched on" }
         assertTrue("5 agents" in event.detail && "The Operator also has the phone tools" in event.detail, event.detail)
         assertTrue("only messages to people, buying or paying, and dangerous settings ask you first" in event.detail, event.detail)
         assertTrue(world.log.all.none { it.title == "Memory tools switched on" || it.title == "Information tools switched on" }, "earlier steps do not run again")
+        assertEquals(1, world.log.all.count { it.title == "Web tools switched on for the Researcher and the Reviewer" })
         assertEquals(grantsBefore, world.grants.observeAll().first(), "switching tools on grants nothing")
         assertTrue(grantsBefore.isEmpty())
 

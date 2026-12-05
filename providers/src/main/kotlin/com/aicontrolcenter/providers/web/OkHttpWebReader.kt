@@ -108,7 +108,7 @@ class OkHttpWebReader(
             .addNetworkInterceptor(
                 PeerGuard(guard) { host, bytes ->
                     contacted.addIfAbsent(host)
-                    onRequestSent(WebEgress.of(host, bytes), origin)
+                    onRequestSent(WebEgress.of(host, bytes, limits.purpose), origin)
                 },
             )
             .callTimeout(limits.timeoutMs, TimeUnit.MILLISECONDS)

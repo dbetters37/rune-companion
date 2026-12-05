@@ -92,7 +92,11 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         }
 
         val tools = teamTools(agent, settings)
-        val brief = ctx.briefs.work(
+        // A run of this task that did not finish (an error, the money limit, a provider that did not answer) is gone on from,
+        // not started over, when the same agent works on the same model again.
+        val carry = rt.carried.remove(task.id)?.takeIf { it.agentId == agent.id && it.modelId == ready.modelId }
+        val history = carry?.history.orEmpty()
+        val brief = if (carry != null) ctx.briefs.goOn(carry.why) else ctx.briefs.work(
             WorkBrief(
                 objective = objective, task = task, assignedBy = assignerName(task), delegated = delegated,
                 dependencies = task.dependsOn.mapNotNull { ctx.tasks.get(it) }.filter { it.status == TaskStatus.COMPLETED }
@@ -103,13 +107,14 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
             ),
             ctx.steps.briefBudget(ready, tools),
         )
+        val saveKnowledge = objective.options?.saveKnowledge == true
         // Shared with the teammates' answers to this run's questions, which count against its limits.
         val budget = TaskCallBudget().also { rt.callBudgets[task.id] = it }
         ctx.runtimes.started(agent.id, task.id)
         val result = try {
             ctx.steps.run(
-                ready, task, conversationId, brief, extraTools = tools, callBudget = budget,
-                limits = RunLimits(timeoutMs = timeoutMs), screens = objective.options?.screenActionsAllowed ?: true,
+                ready, task, conversationId, brief, history = history, extraTools = tools, callBudget = budget,
+                limits = RunLimits(timeoutMs = timeoutMs), screens = objective.options?.screenActionsAllowed ?: true, memorySave = saveKnowledge,
                 onTool = { execution ->
                     if (execution.spec?.id == MemoryTools.SHARE_ID && execution.outcome.ok) {
                         // Shared into a knowledge space: every agent the owner lets read it can use it from now on.
@@ -124,6 +129,10 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
             ctx.runtimes.ended(agent.id, task.id)
         }
         ctx.account(rt, task.id) { it.copy(usage = it.usage + result.usage) }
+        if (!result.ok && result.produced.any { it.role == com.aicontrolcenter.core.llm.ChatRole.TOOL }) {
+            val why = result.failure ?: "The previous run stopped before it finished."
+            rt.carried[task.id] = CarriedWork(agent.id, ready.modelId, history + com.aicontrolcenter.core.llm.ChatMessage.user(brief) + result.produced, why)
+        }
         when (val trouble = Trouble.of(result)) {
             is Trouble.DailyLimit -> ctx.pauseForDailyLimit(rt, trouble.sentence)
             // Waits a few times at most; then, or for a used-up quota, it is an ordinary failed attempt (INT-1).

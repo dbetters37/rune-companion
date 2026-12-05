@@ -41,6 +41,18 @@ object AgentTemplates {
      */
     val operatorToolIds: Set<ToolId> = OperatorTools.all.mapTo(LinkedHashSet()) { it.id } - askToolIds
 
+    /**
+     * The web tools (search, read a page), switched on for the Researcher too (the token saver, 5 December 2026): it looks
+     * facts up in its own run, where pages are trimmed and read once, instead of asking a teammate to.
+     */
+    val webToolIds: Set<ToolId> = OperatorTools.all.filter { it.id.value.startsWith("web.") }.mapTo(LinkedHashSet()) { it.id }
+
+    /**
+     * Web search, switched on for the Reviewer: the look-up before a fact check runs it as the Reviewer, so the agent's
+     * screen shows the tool and switching it off there stops the look-ups.
+     */
+    val lookUpToolIds: Set<ToolId> = webToolIds.filterTo(LinkedHashSet()) { it.value == "web.search" }
+
     private val definitions: List<AgentTemplate> = listOf(
         AgentTemplate(
             id = DIRECTOR,
@@ -84,12 +96,14 @@ object AgentTemplates {
                     You are a research specialist. Investigate the subject you are given thoroughly and report what you found.
                     Separate what you know from what you infer. Attribute every claim to where it came from: a tool result, a memory, or your own background knowledge.
                     Say how confident you are and list what you could not verify. Never invent sources, quotations or figures.
+                    When a task needs current or exact facts, look them up yourself with your web tools; read only the pages you need.
                     Structure findings so another agent can use them without asking you again.
                 """.trimIndent(),
                 personality = "Curious, sceptical and exact. Prefers a short true statement to a long uncertain one.",
                 responsibilities = listOf("Gather information", "Verify claims", "Report findings with sources"),
                 skills = setOf("research", "fact-finding", "summarization", "source-evaluation"),
                 generation = GenerationSettings(temperature = 0.4),
+                toolIds = webToolIds,
                 colorIndex = 1,
                 templateId = RESEARCHER,
             ),
@@ -176,6 +190,7 @@ object AgentTemplates {
                 skills = setOf("review", "fact-checking", "quality-assurance", "critique"),
                 generation = GenerationSettings(temperature = 0.2),
                 colorIndex = 5,
+                toolIds = lookUpToolIds,
                 templateId = REVIEWER,
             ),
         ),

@@ -60,7 +60,7 @@ class MemorySeedingTest {
         manager.ensureDefaults()
         seeder.ensureDefaults()
 
-        assertEquals(4, DefaultAgentManager.SEED_VERSION)
+        assertEquals(5, DefaultAgentManager.SEED_VERSION)
         val team = world.agents.getAll()
         assertEquals(6, team.size)
         assertTrue(team.all { it.toolIds.containsAll(MemoryTools.defaultToolIds) })
@@ -93,9 +93,9 @@ class MemorySeedingTest {
         manager.ensureDefaults()
 
         assertFalse(world.agents.getAll().any { it.name == "Writer" }, "a deleted starter agent is not recreated")
-        // Version 4 then adds asking for a permission (its own step, see OperatorSeedTest).
+        // Version 4 then adds asking for a permission, and version 5 the Researcher's web tools (their own steps, see OperatorSeedTest).
         val ask = AgentTemplates.askToolIds
-        assertEquals(setOf(TEAM_LIST) + MemoryTools.defaultToolIds + ask, byName("Researcher").toolIds, "the clock the owner removed stays removed")
+        assertEquals(setOf(TEAM_LIST) + MemoryTools.defaultToolIds + ask + AgentTemplates.webToolIds, byName("Researcher").toolIds, "the clock the owner removed stays removed")
         assertEquals(BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + ask, byName("Analyst").toolIds)
         assertEquals(setOf(ToolId("some.future_tool")) + MemoryTools.defaultToolIds + ask, world.agents.get(coder.id)!!.toolIds)
         assertEquals(setOf(ClockTool.ID), world.agents.get(handMade.id)!!.toolIds, "an agent not made from a template is left alone")
@@ -120,7 +120,7 @@ class MemorySeedingTest {
 
         val researcher = byName("Researcher")
         assertEquals(AgentTemplates.byId(AgentTemplates.RESEARCHER)!!.draft.toolIds, researcher.toolIds)
-        assertEquals(BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + AgentTemplates.askToolIds, researcher.toolIds)
+        assertEquals(BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + AgentTemplates.askToolIds + AgentTemplates.webToolIds, researcher.toolIds)
         assertTrue(world.log.all.any { it.title == "Information tools switched on" })
         assertTrue(world.log.all.any { it.title == "Memory tools switched on" })
     }

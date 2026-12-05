@@ -227,6 +227,7 @@ class DefaultAgentManager(
         if (before in 1 until TOOLS_SEED_VERSION) giveTemplateToolsToEarlierAgents()
         if (before in 1 until MEMORY_TOOLS_SEED_VERSION) giveMemoryToolsToTemplateAgents()
         if (before in 1 until OPERATOR_TOOLS_SEED_VERSION) giveOperatorToolsToTemplateAgents()
+        if (before in 1 until WEB_TOOLS_SEED_VERSION) giveWebToolsToTemplateAgents()
         val current = settings.get()
         val director = current.directorAgentId?.let { agents.get(it) }
             ?: agents.getAll().firstOrNull { it.kind == AgentKind.DIRECTOR }
@@ -320,7 +321,9 @@ class DefaultAgentManager(
         var updated = 0
         for (agent in agents.getAll()) {
             val template = templates.firstOrNull { it.id == agent.templateId } ?: continue
-            val missing = template.draft.toolIds.intersect(added) - agent.toolIds
+            // Version 4 gave phone tools to the Operator only: another template's web tools are version 5's own step.
+            val now = if (template.id == AgentTemplates.OPERATOR) added else added - AgentTemplates.webToolIds
+            val missing = template.draft.toolIds.intersect(now) - agent.toolIds
             if (missing.isEmpty()) continue
             agents.upsert(agent.copy(toolIds = agent.toolIds + missing, updatedAt = clock.now()))
             updated++
@@ -333,6 +336,30 @@ class DefaultAgentManager(
                 ActivityType.SYSTEM, "Phone operator tools switched on",
                 "$count from the starter templates got new tools.$operatorPart Agents have every permission their tools need; " +
                     "only messages to people, buying or paying, and dangerous settings ask you first.",
+            )
+        }
+    }
+
+    /**
+     * Version 5 of the starter content (the token saver, 5 December 2026) switched the web tools on for the Researcher, so
+     * it looks facts up itself instead of asking a teammate to. Agents made from that template before then get them too.
+     * Web tools only read public pages and search; nothing asks the owner, and local-only mode blocks them.
+     */
+    private suspend fun giveWebToolsToTemplateAgents() = withContext(NonCancellable) {
+        var updated = 0
+        for (agent in agents.getAll()) {
+            val template = templates.firstOrNull { it.id == agent.templateId } ?: continue
+            val missing = template.draft.toolIds.intersect(AgentTemplates.webToolIds) - agent.toolIds
+            if (missing.isEmpty()) continue
+            agents.upsert(agent.copy(toolIds = agent.toolIds + missing, updatedAt = clock.now()))
+            updated++
+        }
+        if (updated > 0) {
+            activity.record(
+                ActivityType.SYSTEM, "Web tools switched on for the Researcher and the Reviewer",
+                "The Researcher now looks facts up on the web itself, which uses fewer tokens than asking a teammate to, and " +
+                    "the Reviewer can search the web to check facts before a fact check. They work only while Phone operator is " +
+                    "on. You can switch the tools off in each agent's settings. Local-only mode blocks them.",
             )
         }
     }
@@ -380,7 +407,7 @@ class DefaultAgentManager(
         const val MAX_DELEGATION_DEPTH = 10
 
         /** Bump when the built-in starter content changes in a way existing installs should receive. */
-        const val SEED_VERSION = 4
+        const val SEED_VERSION = 5
 
         /** The starter-content version that gave template agents the built-in information tools. */
         private const val TOOLS_SEED_VERSION = 2
@@ -390,5 +417,8 @@ class DefaultAgentManager(
 
         /** The starter-content version that gave the Operator its phone tools and every template agent `permissions.request`. */
         private const val OPERATOR_TOOLS_SEED_VERSION = 4
+
+        /** The starter content version that switched the web tools on for the Researcher, and web search for the Reviewer. */
+        private const val WEB_TOOLS_SEED_VERSION = 5
     }
 }

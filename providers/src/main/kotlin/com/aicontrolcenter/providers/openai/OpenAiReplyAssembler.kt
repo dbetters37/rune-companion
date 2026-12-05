@@ -262,16 +262,28 @@ internal class OpenAiReplyAssembler(
         }
 
         /**
-         * Token counts. `completion_tokens` already includes reasoning tokens. Cache hits are
-         * reported as `prompt_tokens_details.cached_tokens` (OpenAI, OpenRouter, xAI) or
-         * `prompt_cache_hit_tokens` (DeepSeek), in both cases as part of the prompt count.
+         * Token counts, as billed. OpenAI counts reasoning tokens inside `completion_tokens`; xAI reports them in
+         * `completion_tokens_details.reasoning_tokens` and in `total_tokens` but not in `completion_tokens`. So the output
+         * is the larger of `completion_tokens` and `total_tokens` less the prompt (which counts reasoning once either way),
+         * and without a total, `completion_tokens` plus reasoning tokens when those are more than it. Cache hits are
+         * reported as `prompt_tokens_details.cached_tokens` (OpenAI, OpenRouter, xAI) or `prompt_cache_hit_tokens`
+         * (DeepSeek), in both cases as part of the prompt count.
          */
         fun usageOf(usage: JsonObject): TokenUsage? {
             val input = usage.long("prompt_tokens") ?: usage.long("input_tokens")
-            val output = usage.long("completion_tokens") ?: usage.long("output_tokens")
-            if (input == null && output == null) return null
+            val completion = usage.long("completion_tokens") ?: usage.long("output_tokens")
+            if (input == null && completion == null) return null
+            val reasoning = (usage.obj("completion_tokens_details") ?: usage.obj("output_tokens_details"))?.long("reasoning_tokens") ?: 0
+            val total = usage.long("total_tokens")
+            val output = completion ?: 0
+            val billed = when {
+                total != null && input != null -> maxOf(output, total - input)
+                // Reasoning reported apart from a smaller completion count: it was left out of it.
+                reasoning > output -> output + reasoning
+                else -> output
+            }
             val cached = usage.obj("prompt_tokens_details")?.long("cached_tokens") ?: usage.long("prompt_cache_hit_tokens") ?: 0
-            return TokenUsage(input ?: 0, output ?: 0, cached)
+            return TokenUsage(input ?: 0, billed.coerceAtLeast(0), cached)
         }
     }
 }

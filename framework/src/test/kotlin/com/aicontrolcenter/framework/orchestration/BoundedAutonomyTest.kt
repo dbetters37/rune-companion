@@ -706,14 +706,18 @@ class BoundedAutonomyTest {
                 ScriptStep.Calls((0 until 12).map { i -> call("q$i", "team_ask_agent", buildJsonObject { put("agent", names[i % 4]); put("question", "Question $i about subject ${i * 13} and region ${i * 7}?") }) })
             } else ScriptStep.Reply("${s.agent} done")
         }
-        team.script.ask = { s -> if (!team.script.afterTools(s)) ScriptStep.Calls(listOf(call("c", "clock_now"))) else ScriptStep.Reply("I do not know.") }
+        team.script.ask = { _ -> ScriptStep.Reply("I do not know.") }
         val objective = team.start()
         team.settle()
         // No count of questions, model calls or tool calls (the owner's decision of 5 December 2026).
         assertEquals(12, team.messagesOf(objective.id, MessageType.ASSISTANCE_REQUEST).size)
         assertTrue(team.limitMessages(objective.id).none { "questions" in it.body || "model calls" in it.body }, team.limitMessages(objective.id).toString())
+        // Each answer is ONE call without tools (the token saver), and what it used is added to the task's own.
+        val answers = team.script.seenBy(OrchestrationProtocol.ASK)
+        assertEquals(12, answers.size)
+        assertTrue(answers.all { it.request.tools.isEmpty() })
         val work = team.work(objective.id).single()
-        assertTrue(work.usage.modelCalls >= 12 * 2, "each answer's model calls are added to the task's own: ${work.usage}")
+        assertTrue(work.usage.modelCalls >= 12 + 2, "each answer's model call is added to the task's own: ${work.usage}")
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 

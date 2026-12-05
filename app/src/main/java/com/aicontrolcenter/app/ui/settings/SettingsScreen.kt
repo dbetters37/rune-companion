@@ -111,6 +111,8 @@ class SettingsSlots(
     val motion: (@Composable () -> Unit)? = null,
     /** On this phone: the models that run on the phone itself, and the way to their screen (ui/brain). */
     val onThisPhone: (@Composable () -> Unit)? = null,
+    /** Web search: what leaves the phone, the look-up before a fact check, the optional Brave key. */
+    val webSearch: (@Composable () -> Unit)? = null,
     /** Brings the Phone operator section into view when Settings is opened for it ("Open Settings" on its card). */
     val phoneOperatorAnchor: Modifier = Modifier,
     /** Brings the Screen control switch into view when Settings is opened for it (step 2 of Tools › Screen control's setup). */
@@ -149,6 +151,7 @@ fun SettingsRoute(navigation: SettingsNavigation = SettingsNavigation(), scrollT
     val questions = viewModel { QuestionSettingsViewModel(graph.settings) }
     val background = viewModel { BackgroundSectionViewModel(graph.backgroundHealth, graph.backgroundScreens, graph.settings) }
     val motion = viewModel { MotionSettingsViewModel(graph.settings) }
+    val webSearch = viewModel { WebSearchSettingsViewModel(graph.settings, graph.ownerWebSearchKey) }
     val routinesPort = graph.ownerRoutines
     val pickUpPort = graph.ownerPickUpRules
     val routines = if (routinesPort != null || pickUpPort != null) viewModel { RoutinesSettingsViewModel(graph.settings, routinesPort, pickUpPort) } else null
@@ -163,6 +166,7 @@ fun SettingsRoute(navigation: SettingsNavigation = SettingsNavigation(), scrollT
         backup = if (hasBackup) ({ BackupSection(navigation.onSaveBackup, navigation.onRestoreBackup) }) else null,
         motion = { MotionSection(motion) },
         onThisPhone = { OnThisPhoneSettingsSection(navigation.onOpenOnThisPhone, anchor.modifier(SettingsAnchor.ON_THIS_PHONE)) },
+        webSearch = { WebSearchSection(webSearch) },
         phoneOperatorAnchor = anchor.modifier(SettingsAnchor.PHONE_OPERATOR),
         screenControlAnchor = anchor.modifier(SettingsAnchor.SCREEN_CONTROL),
     )
@@ -233,6 +237,7 @@ fun SettingsScreen(state: SettingsUiState, actions: SettingsActions, slots: Sett
             slots.dailyLimits?.invoke()
             slots.usageHistory?.invoke()
             PhoneOperatorSection(state.settings, actions, slots.phoneOperatorAnchor, slots.screenControlAnchor)
+            slots.webSearch?.invoke()
             slots.questions?.invoke()
             slots.background?.invoke()
             slots.routines?.invoke()
@@ -331,10 +336,10 @@ private fun PhoneOperatorSection(
             SwitchRow(
                 title = "Phone operator",
                 description = "On: agents may use the phone tools switched on for them: folders you share, photos you allow, " +
-                    "apps and links, web pages and scripts, without asking you. They ask you first only before sending a message " +
+                    "apps and links, web pages, web searches and scripts, without asking you. They ask you first only before sending a message " +
                     "to someone, buying or paying, and dangerous settings. Shell commands also ask while you turn on asking below. " +
                     "Off: agents can still read and save files in their own workspace (a folder inside this app), but cannot " +
-                    "touch anything else on the phone.",
+                    "use anything else: not your files, photos or apps, and not the web (no pages read, nothing searched).",
                 checked = settings.operatorEnabled,
                 onCheckedChange = actions.onOperatorEnabledChange,
             )

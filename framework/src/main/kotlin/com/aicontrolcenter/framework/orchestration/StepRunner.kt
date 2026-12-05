@@ -23,6 +23,8 @@ import com.aicontrolcenter.framework.agents.AgentRunner
 import com.aicontrolcenter.framework.agents.RunEnd
 import com.aicontrolcenter.framework.agents.RunLimits
 import com.aicontrolcenter.framework.agents.TaskCallBudget
+import com.aicontrolcenter.framework.memory.MemoryTools
+import com.aicontrolcenter.framework.operator.PermissionRequestTool
 import com.aicontrolcenter.framework.tools.ToolExecution
 
 /** Whether an agent can take a step now, with what it would run on. */
@@ -86,6 +88,11 @@ internal data class StepResult(
     val modelName: String?,
     /** Why the model call that ended the run failed, when one did (Phase 6: a daily limit pauses, provider trouble waits). */
     val error: LlmException? = null,
+    /**
+     * The run was stopped early and handed in what it had ([com.aicontrolcenter.framework.agents.AgentRunResult.handedIn]):
+     * why it stopped. The result is used, marked as partial, never thrown away.
+     */
+    val handedInEarly: String? = null,
 ) {
     val ok: Boolean get() = end == StepEnd.SUCCESS
 }
@@ -102,6 +109,9 @@ internal class StepRunner(
     private val transcripts: TaskTranscripts,
     private val journal: ObjectiveJournal,
 ) {
+    /** The objectives whose runs were given the owner's memories by automatic recall ([PrivateWork]). */
+    val recalledOwnerMemories = RecalledOwnerMemories()
+
     suspend fun prepare(agentId: AgentId): Readiness {
         val snapshot = directory.snapshot()
         val entry = snapshot.agentsById[agentId] ?: return Readiness.NotReady("the agent no longer exists")
@@ -162,16 +172,25 @@ internal class StepRunner(
          * definitions on the call and leaves a small model nothing to call instead of answering.
          */
         tools: Boolean = true,
+        /**
+         * True where what an agent saves to memory is wanted: an objective whose owner ticked "save knowledge". Elsewhere
+         * `memory_save` is not offered on an objective's steps, which saves its definition on every call.
+         */
+        memorySave: Boolean = false,
+        /** False for a teammate's one-call answer: its asker reads why it could not answer; it is not the task's limit. */
+        reportLimits: Boolean = true,
+        /** False: no closing call when the run ends early ([AgentRunRequest.handInEarly]). */
+        handInEarly: Boolean = true,
     ): StepResult {
         conversationId?.let { transcripts.user(it, prompt) }
-        val agent = offered(ready.agent, screens, tools)
+        val agent = offered(ready.agent, screens, tools, memorySave)
         val request = AgentRunRequest(
             agent = agent, modelId = ready.modelId, messages = history + ChatMessage.user(prompt),
             taskId = task.id, rootTaskId = task.rootId, purpose = purpose, conversationId = conversationId,
             delegationChain = task.delegationChain, extraToolIds = if (tools) extraTools else emptySet(),
             // Only where the model supports it: the request asks, the briefs say it in words as well.
             jsonOutput = json && ready.jsonCapable, limits = limits, activityLabel = label, callBudget = callBudget,
-            onPhone = ready.onPhone, contextWindow = ready.contextWindow, answerCap = ready.answerCap,
+            onPhone = ready.onPhone, contextWindow = ready.contextWindow, answerCap = ready.answerCap, handInEarly = handInEarly,
         )
         val recorder = conversationId?.let(transcripts::recorder)
         val listener = object : AgentRunListener {
@@ -182,6 +201,7 @@ internal class StepRunner(
             override suspend fun onToolFinished(execution: ToolExecution) = onTool(execution)
         }
         val run = runner.run(request, listener)
+        if (run.recalledOwnerMemories) recalledOwnerMemories.add(task.rootId)
         val usage = TaskUsage(run.modelCalls, run.toolCalls, run.usage.inputTokens, run.usage.outputTokens)
         val text = run.text.trim()
         fun failed(end: StepEnd, why: String, limit: String? = null) =
@@ -191,20 +211,49 @@ internal class StepRunner(
                 if (text.isEmpty()) failed(StepEnd.FAILED, "${ready.agent.name} returned an empty answer.")
                 else StepResult(StepEnd.SUCCESS, text, null, null, usage, run.produced, run.modelName)
             RunEnd.TRUNCATED ->
-                if (text.isEmpty()) failed(StepEnd.FAILED, run.notice ?: "The answer was cut off.")
+                if (run.handedIn && text.isNotEmpty()) handedIn(text, run.notice ?: "The answer was cut off.", usage, run)
+                else if (text.isEmpty()) failed(StepEnd.FAILED, run.notice ?: "The answer was cut off.")
                 else StepResult(StepEnd.SUCCESS, "$text\n\n[$TRUNCATED_NOTE]", null, null, usage, run.produced, run.modelName)
             RunEnd.TIMED_OUT -> failed(StepEnd.TIMED_OUT, run.notice ?: "The task ran out of time.")
-            RunEnd.MODEL_CALL_LIMIT, RunEnd.TOOL_CALL_LIMIT, RunEnd.STUCK -> failed(StepEnd.FAILED, run.notice ?: "A limit stopped the task.", run.notice)
+            // Stopped early, it handed in what it had: the result is used, marked as partial, and the stop is still reported.
+            RunEnd.MODEL_CALL_LIMIT, RunEnd.TOOL_CALL_LIMIT, RunEnd.STUCK ->
+                if (run.handedIn && text.isNotEmpty()) handedIn(text, run.notice ?: "A limit stopped the task.", usage, run)
+                else failed(StepEnd.FAILED, run.notice ?: "A limit stopped the task.", run.notice)
             RunEnd.FAILED -> failed(StepEnd.FAILED, "${ready.agent.name} could not work: ${run.notice ?: "the model call failed."}")
             RunEnd.REFUSED, RunEnd.STOPPED_BY_OWNER -> failed(StepEnd.FAILED, run.notice ?: "The run was stopped.")
         }
         val failure = result.failure
         if (failure != null && conversationId != null) transcripts.note(conversationId, failure)
+        result.handedInEarly?.let { why -> conversationId?.let { transcripts.note(it, "$HANDED_IN_NOTE $why") } }
         // A per-task limit (model calls, tool calls, time) ended the run: the owner sees it as a limit, whatever the step was.
         val limit = result.limitHit ?: failure?.takeIf { result.end == StepEnd.TIMED_OUT }
-        limit?.let { journal.limitReached(task.rootId, task, "\"${task.title}\": $it") }
+            ?: result.handedInEarly?.let { "$it $USED_WHAT_IT_HAD" }
+        if (reportLimits) limit?.let { journal.limitReached(task.rootId, task, "\"${task.title}\": $it") }
         return result
     }
+
+    /**
+     * One tool call the app makes for [ready]'s agent in [task] (the look-up before a fact check), through the same
+     * executor and broker as the agent's own calls ([AgentRunner.runFrameworkCall]). Nothing is switched on for it: the
+     * agent's own tool list, as the owner set it, decides. The call's result goes into the task's transcript like any other.
+     */
+    suspend fun frameworkCall(
+        ready: Readiness.Ready,
+        task: TaskRecord,
+        conversationId: ConversationId?,
+        call: com.aicontrolcenter.core.llm.ToolCallRequest,
+    ): ToolExecution {
+        val execution = runner.runFrameworkCall(ready.agent, ready.modelId, call, task.id, task.rootId, conversationId, emptySet())
+        conversationId?.let(transcripts::recorder)?.let { recorder ->
+            recorder.onMessage(ChatMessage.assistant("", listOf(call)), null, null)
+            recorder.onMessage(ChatMessage.toolResult(call.id, call.name, execution.outcome.content, isError = !execution.outcome.ok), null, null)
+        }
+        return execution
+    }
+
+    /** A run that was stopped early and then handed in [text]: a success, its result marked as partial with [why]. */
+    private fun handedIn(text: String, why: String, usage: TaskUsage, run: com.aicontrolcenter.framework.agents.AgentRunResult) =
+        StepResult(StepEnd.SUCCESS, "$text\n\n[$HANDED_IN_NOTE $why]", null, null, usage, run.produced, run.modelName, handedInEarly = why)
 
     /**
      * How many tokens a brief for [ready] may take: the model's context window (or
@@ -224,30 +273,54 @@ internal class StepRunner(
         // A model on this phone writes up to its stated answer cap whatever the agent asks for: the room kept is that cap.
         val reply = if (ready.onPhone) ready.answerCap ?: ready.agent.generation.maxOutputTokens else ready.agent.generation.maxOutputTokens
         val replyRoom = minOf(reply ?: TextBudget.DEFAULT_REPLY_ROOM, window / 4)
-        val overhead = runner.estimatePromptTokens(AgentRunRequest(offered(ready.agent, screens = true, tools), ready.modelId, history, extraToolIds = if (tools) extraTools else emptySet()))
+        val overhead = runner.estimatePromptTokens(AgentRunRequest(offered(ready.agent, screens = true, tools, memorySave = true), ready.modelId, history, extraToolIds = if (tools) extraTools else emptySet()))
         return ((window - replyRoom - overhead).toLong() * 4 / 5).coerceIn(TextBudget.MIN_BRIEF_TOKENS.toLong(), TextBudget.MAX_BRIEF_TOKENS.toLong()).toInt()
     }
 
-    /** [agent] with the tools a step offers: none at all, or its own without the screen family. */
-    private fun offered(agent: AgentProfile, screens: Boolean, tools: Boolean): AgentProfile = when {
-        !tools -> agent.copy(toolIds = emptySet())
-        !screens -> agent.copy(toolIds = agent.toolIds.filterNot { it.value.startsWith(SCREEN_FAMILY) }.toSet())
-        else -> agent
+    /**
+     * [agent] with the tools a step offers: none at all, or its own without what the step has no use for: the screen
+     * family when the objective allows no screens, `memory_save` unless saving is wanted ([memorySave]), and
+     * `permissions_request` unless the agent has a phone tool it could be about (it only checks what stands in the way of
+     * one; agents have every permission their tools need).
+     */
+    private fun offered(agent: AgentProfile, screens: Boolean, tools: Boolean, memorySave: Boolean): AgentProfile {
+        if (!tools) return agent.copy(toolIds = emptySet())
+        val kept = agent.toolIds.filterTo(LinkedHashSet()) { id ->
+            when {
+                !screens && id.value.startsWith(SCREEN_FAMILY) -> false
+                !memorySave && id == MemoryTools.SAVE_ID -> false
+                id == PermissionRequestTool.ID -> agent.toolIds.any { it in PHONE_TOOLS }
+                else -> true
+            }
+        }
+        return if (kept.size == agent.toolIds.size) agent else agent.copy(toolIds = kept)
     }
 
     companion object {
         const val TRUNCATED_NOTE = "The answer was cut off at the model's output limit."
+
+        /** Marks a result handed in after the run was stopped early; the reason follows. */
+        const val HANDED_IN_NOTE = "Partial result, handed in early because the work was stopped:"
+
+        /** Said to the owner of a run stopped early that handed in what it had. */
+        const val USED_WHAT_IT_HAD = "It handed in what it had, and that is used."
+
+        /** The phone tools a permission check can be about: every operator tool but the check itself and the web tools. */
+        private val PHONE_TOOLS: Set<com.aicontrolcenter.core.ToolId> =
+            com.aicontrolcenter.core.operator.OperatorTools.all.map { it.id }.filterTo(HashSet()) { it != PermissionRequestTool.ID && !it.value.startsWith("web.") }
 
         /** The tool ids of the screen family ("screen.read", "screen.operate", …). */
         const val SCREEN_FAMILY = "screen."
 
         /**
          * Whether a step that only answers from its brief (a plan, a review, the Director's decision, the final document)
-         * is offered [ready]'s tools: not when its model runs on this phone. Measured with the two default on-phone
-         * models: with tools on these calls one called a tool instead of planning, one asked for a permission instead of
-         * deciding, and their definitions were close to half of the request. A model elsewhere keeps the tools its
-         * owner gave it (a reviewer that looks a fact up, a Director that reads the clock), as before.
+         * is offered [ready]'s tools: never. Measured with the two default on-phone models: with tools on these calls one
+         * called a tool instead of planning, one asked for a permission instead of deciding, and their definitions were
+         * close to half of the request. Since the token saver (5 December 2026) the same holds for models off this phone:
+         * the tools were rarely used there and their definitions were sent on every such call. A reviewer's facts are
+         * looked up by the framework's look-up step before the review instead.
          */
-        fun offersTools(ready: Readiness.Ready): Boolean = !ready.onPhone
+        @Suppress("UNUSED_PARAMETER")
+        fun offersTools(ready: Readiness.Ready): Boolean = false
     }
 }

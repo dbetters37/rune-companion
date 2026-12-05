@@ -315,6 +315,8 @@ class DefaultAgentChat(
         val request = AgentRunRequest(
             agent, modelId, history, conversationId = id, onPhone = onPhone,
             contextWindow = model.capabilities.contextWindow?.takeIf { it > 0 }, answerCap = model.capabilities.maxOutputTokens?.takeIf { it > 0 },
+            // A chat turn that stops early fails visibly and keeps its history: the owner's next message carries on from it.
+            handInEarly = false,
         )
         if (!onPhone) tooLongFor(model, agent, request)?.let { return failed(id, agent.id, it, retryable = false, log = true) }
 

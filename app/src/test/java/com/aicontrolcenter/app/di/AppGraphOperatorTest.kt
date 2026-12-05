@@ -37,6 +37,7 @@ import org.junit.Rule
 import org.junit.Test
 import java.time.ZoneOffset
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -145,12 +146,53 @@ class AppGraphOperatorTest {
         val app = started(FrameworkSettings(operatorEnabled = false))
         app.graph.start().join()
 
-        // The agents' own workspace no longer needs the switch (OperatorGate.workspaceCapabilities); every other phone tool does.
-        val refused = app.call("web_read_page", buildJsonObject { put("url", "https://example.org/news") })
+        // The agents' own workspace and the web no longer need the switch (OperatorGate.workspaceCapabilities and
+        // webCapabilities); every other phone tool does.
+        val refused = app.call("media_list", buildJsonObject { })
 
-        assertEquals(ToolCallEnd.DENIED, refused.end)
+        assertEquals(ToolCallEnd.DENIED, refused.end, refused.outcome.content)
         assertTrue("Phone operator is switched off" in refused.outcome.content, refused.outcome.content)
         assertTrue(app.ownerRequestStore.observeRecent(10).first().isEmpty(), "nobody was asked")
+    }
+
+    @Test
+    fun `web search needs Phone operator, goes through Wikipedia without a key and Brave with the owner's key, and local-only blocks it`() = runTest(mainRule.dispatcher) {
+        val app = started(FrameworkSettings(operatorEnabled = false))
+        app.graph.start().join()
+        // Phone operator off: the search is refused before anything is sent, with the code the owner's "Turn on" uses.
+        val off = app.call("web_search", buildJsonObject { put("query", "Eiffel Tower") })
+        assertEquals(ToolCallEnd.DENIED, off.end, off.outcome.content)
+        assertEquals(com.aicontrolcenter.core.operator.OperatorGate.OPERATOR_OFF_CODE, off.outcome.refusal)
+        assertTrue(app.web.requests.isEmpty(), "nothing left the phone")
+        app.settings.update { it.copy(operatorEnabled = true) }
+
+        app.web.page(
+            "https://en.wikipedia.org/w/rest.php/v1/search/page?q=Eiffel%20Tower&limit=3",
+            """{"pages":[{"title":"Eiffel Tower","description":"Tower in Paris"}]}""", contentType = "application/json",
+        )
+        val wikipedia = app.call("web_search", buildJsonObject { put("query", "Eiffel Tower owner@example.com") })
+        runCurrent()
+        assertEquals(ToolCallEnd.OK, wikipedia.end, wikipedia.outcome.content)
+        assertTrue("Wikipedia results for \"Eiffel Tower\"" in wikipedia.outcome.content, wikipedia.outcome.content)
+        val logged = app.activityLog.recent().first { it.type == ActivityType.TOOL_CALL && it.title == "Tool used: Search the web" }
+        assertTrue("Eiffel Tower" in logged.detail && "example.com" !in logged.detail, "the log has the words that left: ${logged.detail}")
+        val sent = app.activityLog.recent().filter { it.type == ActivityType.DATA_EGRESS && it.egress?.destinationHost == "en.wikipedia.org" }
+        assertTrue(sent.isNotEmpty())
+        // Logged as a search, not as a page read, with where the words are.
+        assertTrue(sent.all { it.title == "Web search sent to en.wikipedia.org" && "searched the web with Wikipedia" in it.detail }, sent.map { it.title + " / " + it.detail }.toString())
+        assertTrue(app.braveSearches.isEmpty(), "no key: no Brave")
+
+        app.graph.ownerWebSearchKey.save("owner-brave-key")
+        val brave = app.call("web_search", buildJsonObject { put("query", "Eiffel Tower") })
+        assertEquals(ToolCallEnd.OK, brave.end, brave.outcome.content)
+        assertTrue("Brave Search results" in brave.outcome.content && "From Brave." in brave.outcome.content, brave.outcome.content)
+        assertEquals(listOf("Eiffel Tower" to "owner-brave-key"), app.braveSearches.toList())
+        assertFalse("owner-brave-key" in brave.outcome.content, "the key never reaches the agent")
+
+        app.settings.update { it.copy(localOnlyMode = true) }
+        val blocked = app.call("web_search", buildJsonObject { put("query", "Eiffel Tower") })
+        assertEquals(ToolCallEnd.DENIED, blocked.end, blocked.outcome.content)
+        assertEquals(1, app.braveSearches.size, "nothing was searched")
     }
 
     @Test

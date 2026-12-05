@@ -58,6 +58,10 @@ import com.aicontrolcenter.framework.tools.DefaultToolRegistry
 import com.aicontrolcenter.framework.tools.ToolExecutor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import com.aicontrolcenter.app.operator.WebSearchKeyReader
+import com.aicontrolcenter.core.operator.WebSearcher
+import com.aicontrolcenter.framework.operator.KeyedSearcher
+import com.aicontrolcenter.framework.operator.WikipediaSearch
 import kotlinx.coroutines.launch
 
 /*
@@ -149,6 +153,15 @@ class OperatorAssembly(
     /** Reads web pages for `web.read_page`; every request that leaves the phone is logged as it is sent. */
     private val webReader: WebReader = ports.operator.webReader(EgressLog(activity, appScope)::sent)
 
+    /**
+     * `web.search`'s engine (5 December 2026): Brave Search when the owner saved a key for it in Settings, else
+     * Wikipedia through [webReader]. Every request that leaves the phone is logged as it is sent.
+     */
+    private val webSearchKey = WebSearchKeyReader(ports.secretVault)
+    private val searcher: WebSearcher = ports.operator.braveSearch
+        ?.let { brave -> KeyedSearcher(webSearchKey::isSet, brave(webSearchKey::read, EgressLog(activity, appScope)::sent), WikipediaSearch(webReader)) }
+        ?: WikipediaSearch(webReader)
+
     // --- tools ---
 
     /** The capabilities tools need. Declared before the tools, which register theirs into it. */
@@ -220,6 +233,7 @@ class OperatorAssembly(
             egress = OperatorEgress.logTo(activity),
             // The bulk rule's window does not run on while an agent waits for the owner (D12).
             recentChanges = RecentFileChanges(ownerWaits = ownerWaits),
+            searcher = searcher,
         )
         // JavaScript runs in the engine the scripts package provides (WP6: its own process), else in this process.
         val js: JsEngine = ports.scripts.engine?.invoke(dependencies.limits.js) ?: JsSandbox(dependencies.limits.js)

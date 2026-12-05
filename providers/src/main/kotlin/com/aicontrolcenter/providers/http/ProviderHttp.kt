@@ -81,11 +81,13 @@ internal class ProviderHttp(
         body: JsonObject,
         query: Map<String, String> = emptyMap(),
         recovery: Recovery? = null,
+        /** Headers for this request only (a prompt-cache routing id); the credential always wins over them. */
+        callHeaders: Map<String, String> = emptyMap(),
     ): JsonElement {
         var payload = body
         var recoveries = 0
         while (true) {
-            val reply = exchange(request(path, query, payload, accept = JSON))
+            val reply = exchange(request(path, query, payload, accept = JSON, callHeaders))
             if (reply.status in 200..299) return decode(reply.body)
             val failure = reply.failure(redactor)
             payload = recovery?.takeIf { recoveries++ < MAX_RECOVERIES }?.adjust(failure) ?: throw errors.fromHttp(failure)
@@ -103,11 +105,12 @@ internal class ProviderHttp(
         query: Map<String, String> = emptyMap(),
         accept: String = EVENT_STREAM,
         recovery: Recovery? = null,
+        callHeaders: Map<String, String> = emptyMap(),
     ): Flow<String> = flow {
         var payload = body
         var recoveries = 0
         while (true) {
-            val failure = streamOnce(request(path, query, payload, accept), this) ?: return@flow
+            val failure = streamOnce(request(path, query, payload, accept, callHeaders), this) ?: return@flow
             payload = recovery?.takeIf { recoveries++ < MAX_RECOVERIES }?.adjust(failure) ?: throw errors.fromHttp(failure)
         }
     }.flowOn(Dispatchers.IO)
@@ -127,8 +130,8 @@ internal class ProviderHttp(
 
     private fun endpoint(): Endpoint = Endpoint.resolve(connection.provider.kind, connection.provider.baseUrl, defaultBaseUrl)
 
-    private fun request(path: String, query: Map<String, String>, body: JsonObject?, accept: String): Request {
-        val builder = Request.Builder().url(endpoint().url(path, query)).headers(headers()).header("Accept", accept)
+    private fun request(path: String, query: Map<String, String>, body: JsonObject?, accept: String, callHeaders: Map<String, String> = emptyMap()): Request {
+        val builder = Request.Builder().url(endpoint().url(path, query)).headers(headers(callHeaders)).header("Accept", accept)
         if (body != null) builder.post(body.toString().encodeToByteArray().toRequestBody(JSON_MEDIA_TYPE))
         return builder.build()
     }
@@ -138,9 +141,9 @@ internal class ProviderHttp(
      * of the same name. Values are validated here because OkHttp's own rejection of an illegal
      * header value quotes the value, which for a key would put it into an exception message.
      */
-    private fun headers(): Headers {
+    private fun headers(callHeaders: Map<String, String> = emptyMap()): Headers {
         val builder = Headers.Builder()
-        for ((name, value) in connection.provider.extraHeaders) {
+        for ((name, value) in connection.provider.extraHeaders + callHeaders) {
             try {
                 builder.set(name, value)
             } catch (e: IllegalArgumentException) {

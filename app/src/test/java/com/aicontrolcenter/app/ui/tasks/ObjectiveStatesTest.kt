@@ -219,6 +219,14 @@ class ObjectiveStatesTest {
             egressWords(EgressUi(transfers = 1, destinations = listOf("api.x.ai"), offPhoneAnswers = 2)),
             "no claim that the log lost records it still holds (INT3-1)",
         )
+        // Model calls and web requests are counted apart (token audit fix 8).
+        assertEquals(
+            "2 model calls left this phone, to api.x.ai. 3 other transfers (web searches, pages, links) went to en.wikipedia.org. See the Log.",
+            egressWords(EgressUi(transfers = 2, destinations = listOf("api.x.ai"), offPhoneAnswers = 2, webRequests = 3, webDestinations = listOf("en.wikipedia.org"))),
+        )
+        val webOnly = EgressUi(webRequests = 1, webDestinations = listOf("en.wikipedia.org"))
+        assertTrue(webOnly.away, "a web read is something that left the phone")
+        assertEquals("1 other transfer (web searches, pages, links) left this phone, to en.wikipedia.org. No model call did. See the Log.", egressWords(webOnly))
     }
 
     @Test
@@ -245,6 +253,9 @@ class ObjectiveStatesTest {
         // One currency: the euro price is no price, so it is not added and the line says some models have none.
         assertEquals("So far: about US$1.00 · 3,000,000 tokens · 3 model answers (some models have no price)", line.text)
         assertEquals("So far: 1,000,000 tokens · 1 model answer · free on this phone", assertNotNull(costLineOf(rows.takeLast(1), prices, setOf(ModelId("phone")))).text)
+        // Tokens a provider served from its prompt cache are said, with their lower price (token audit fix 6).
+        val cached = listOf(com.aicontrolcenter.core.usage.WorkUsage(com.aicontrolcenter.core.usage.WorkKind.OBJECTIVE, root.value, ModelId("usd"), 2, 10_000, 500, 8_000, 0))
+        assertEquals("So far: about US$0.01 · 10,500 tokens, 8,000 of them cached at a lower price · 2 model answers", assertNotNull(costLineOf(cached, prices, emptySet())).text)
     }
 
     @Test

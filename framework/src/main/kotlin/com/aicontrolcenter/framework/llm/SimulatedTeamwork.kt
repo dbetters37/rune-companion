@@ -66,6 +66,15 @@ internal object SimulatedTeamwork {
             }.toString()
             OrchestrationProtocol.SYNTHESIS -> document(brief)
             OrchestrationProtocol.ASK -> answer(brief, agent)
+            OrchestrationProtocol.CLOSE -> "${Simulator.DISCLOSURE}\n\n$agent handed in what it had when its work was stopped early (simulated)."
+            // The simulator names no facts to look up: nothing leaves the phone for a simulated review.
+            OrchestrationProtocol.LOOKUP -> buildJsonObject { put("simulated", true); put("checks", buildJsonArray { }) }.toString()
+            OrchestrationProtocol.FACT_CHECK -> buildJsonObject {
+                put("simulated", true)
+                put("decision", "approved")
+                put("summary", "Simulated fact check: no statement was checked.")
+                put("issues", buildJsonArray { })
+            }.toString()
             else -> null
         }
     }

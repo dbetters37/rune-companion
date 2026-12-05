@@ -30,7 +30,8 @@ class AgentRunOverridesTest {
         val client = ScriptedLlmClient { _, index -> ScriptStep.Calls(listOf(ScriptedLlmClient.call("c$index", "clock_now"))) }
         val model = world.serve(client)
         val agent = world.agent(model, setOf(ClockTool.ID))
-        val base = AgentRunRequest(agent, model.id, listOf(ChatMessage.user("Time?")))
+        // Without the closing call a run stopped early may make (it is tested in AgentRunnerTest): the limit itself.
+        val base = AgentRunRequest(agent, model.id, listOf(ChatMessage.user("Time?")), handInEarly = false)
 
         assertEquals(2, world.runner.run(base.copy(limits = RunLimits(maxModelCalls = 2))).modelCalls)
         assertEquals(5, world.runner.run(base.copy(limits = RunLimits(maxModelCalls = 5))).modelCalls)

@@ -86,14 +86,16 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `rule 1 - a team on models elsewhere keeps its tools on those calls, as before`() = runTest {
+    fun `rule 1 - a team on models elsewhere also answers the plan, review and final document without tools, and works with them`() = runTest {
+        // The token saver: a call that only answers is sent without the tool list for every model, not only on the phone.
         val team = team(onPhone = false)
         team.twoStepPlan()
         team.start()
         team.settle()
         for (marker in listOf(OrchestrationProtocol.PLAN, OrchestrationProtocol.REVIEW, OrchestrationProtocol.SYNTHESIS)) {
-            assertTrue(team.calls(marker).single().request.tools.isNotEmpty(), "$marker keeps the tools the owner gave the agent")
+            assertEquals(emptyList(), team.calls(marker).single().request.tools, "$marker is answered without tools")
         }
+        assertTrue(team.calls(OrchestrationProtocol.TASK).all { it.request.tools.isNotEmpty() }, "a task is done with tools")
     }
 
     @Test
@@ -103,8 +105,10 @@ class OnPhoneRulesTest {
         team.twoStepPlan()
         team.start()
         team.settle()
-        assertTrue(team.calls(OrchestrationProtocol.PLAN).single().request.tools.isNotEmpty())
+        assertEquals(emptyList(), team.calls(OrchestrationProtocol.PLAN).single().request.tools)
         assertEquals(emptyList(), team.calls(OrchestrationProtocol.REVIEW).single().request.tools)
+        assertEquals(LocalBrainSamples.checker.id.value, team.calls(OrchestrationProtocol.REVIEW).single().request.model, "the review goes to the checker")
+        assertFalse(team.calls(OrchestrationProtocol.PLAN).single().request.model == LocalBrainSamples.worker.id.value, "the plan stays elsewhere")
     }
 
     // --- rule 2: the review shows what the task was given (every model) ---
@@ -153,7 +157,7 @@ class OnPhoneRulesTest {
         assertTrue(BriefWriter.ONE_TASK_RULE in brief)
         assertTrue("ONE task is the right plan when one agent can do the whole objective with its tools. Example:" in brief)
         assertTrue("\"needs_review\": true only where a mistake would matter to the owner" in brief)
-        assertTrue("Do not plan a task that only thinks, defines, prepares, checks or hands over." in brief)
+        assertTrue(BriefWriter.NO_THINKING_TASKS_RULE in brief)
         assertTrue("> Write a three-item packing list and save it as packing.md" in brief, "the owner's words are there, quoted")
         assertFalse("skills" in brief.substringAfter(BriefWriter.H_ANSWER), "the answer shape is shorter")
     }
@@ -198,13 +202,16 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `rule 3 - a team elsewhere may plan as many tasks as before`() = runTest {
+    fun `rule 3 - a team elsewhere is asked for few tasks too, and may still plan as many as it needs`() = runTest {
         val team = team(onPhone = false)
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson((1..8).map { task("t$it", "Task $it") })) }
         val objective = team.start()
         team.settle()
-        assertEquals(8, team.work(objective.id).size)
-        assertFalse(BriefWriter.ONE_TASK_RULE in team.calls(OrchestrationProtocol.PLAN).single().brief)
+        assertEquals(8, team.work(objective.id).size, "the rules ask for few tasks; they set no count")
+        val brief = team.calls(OrchestrationProtocol.PLAN).single().brief
+        for (rule in listOf(BriefWriter.FEW_TASKS_RULE, BriefWriter.ONE_TASK_RULE, BriefWriter.NO_THINKING_TASKS_RULE, BriefWriter.REVIEW_WHERE_IT_MATTERS)) {
+            assertTrue(rule in brief, rule)
+        }
     }
 
     @Test
@@ -524,13 +531,13 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `rule 8 - a Director elsewhere decides as before, with its tools and without a note`() = runTest {
+    fun `rule 8 - a Director elsewhere decides as before, without tools and without a note`() = runTest {
         val team = team(onPhone = false)
         team.disputed("accept")
         val objective = team.start()
         team.settle()
         val decide = team.calls(OrchestrationProtocol.ARBITRATE).single()
-        assertTrue(decide.request.tools.isNotEmpty())
+        assertEquals(emptyList(), decide.request.tools, "deciding only answers: no tools for any model")
         assertFalse(BriefWriter.H_USED_BY in decide.brief)
         assertEquals("Accepted by the Director: The three items are there.", team.byTitle(objective.id, "Define three packing items").statusDetail)
         assertFalse(team.calls(OrchestrationProtocol.TASK).any { BriefWriter.CHECKERS_NOTE_LABEL in it.brief })

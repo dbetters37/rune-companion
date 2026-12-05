@@ -36,7 +36,7 @@ import com.aicontrolcenter.core.tools.ToolSpec
  * switch (Settings' path, with its line in the activity log), held by owner screens only.
  */
 object OperatorOffTexts {
-    const val CARD: String = "Phone operator is off. Agents can use their own workspace, but not your apps, folders or web pages."
+    const val CARD: String = "Phone operator is off. Agents can use their own workspace, but not your apps or folders, and they cannot read web pages or search the web."
     const val REFUSED: String = "Refused because Phone operator is off. Turn it on, then ask again."
     const val TURN_ON: String = "Turn on"
     const val OPEN_SETTINGS: String = "Open Settings"

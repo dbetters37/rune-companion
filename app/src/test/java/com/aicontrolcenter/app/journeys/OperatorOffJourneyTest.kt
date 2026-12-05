@@ -47,7 +47,7 @@ class OperatorOffJourneyTest {
         robot?.close()
     }
 
-    private val card = "Phone operator is off. Agents can use their own workspace, but not your apps, folders or web pages."
+    private val card = "Phone operator is off. Agents can use their own workspace, but not your apps or folders, and they cannot read web pages or search the web."
 
     private fun turnOn() {
         val button = compose.onAllNodes(hasText("Turn on") and hasClickAction()).onFirst()
@@ -70,7 +70,7 @@ class OperatorOffJourneyTest {
         val robot = AppRobot(compose).given {
             graph.start().join()
             graph.agentManager.create(
-                AgentDraft(name = "Reader", kind = AgentKind.SPECIALIST, description = "Reads pages.", toolIds = setOf(ToolId("web.read_page"))),
+                AgentDraft(name = "Reader", kind = AgentKind.SPECIALIST, description = "Reads pages.", toolIds = setOf(ToolId("media.list"))),
             )
         }.launch().also { this.robot = it }
         assertFalse(operatorOn(robot))
@@ -85,13 +85,14 @@ class OperatorOffJourneyTest {
     @Test
     fun `a chat with an agent that has phone tools says so, and a refused phone tool shows Turn on where it was refused`() {
         val client = ScriptedLlmClient.script(
-            ScriptStep.Calls(listOf(ScriptedLlmClient.call("c1", "web_read_page", buildJsonObject { put("url", "https://example.org/news") }))),
+            // Reading web pages no longer needs the switch (5 December 2026); listing photos does.
+            ScriptStep.Calls(listOf(ScriptedLlmClient.call("c1", "media_list", buildJsonObject { }))),
             ScriptStep.Reply("I could not read the page."),
         )
         val robot = AppRobot(compose).given {
             val model = serveModel(client)
             graph.agentManager.create(
-                AgentDraft(name = "Reader", kind = AgentKind.SPECIALIST, modelId = model.id, description = "Reads pages.", toolIds = setOf(ToolId("web.read_page"))),
+                AgentDraft(name = "Reader", kind = AgentKind.SPECIALIST, modelId = model.id, description = "Reads pages.", toolIds = setOf(ToolId("media.list"))),
             )
             graph.start().join()
         }.launch().also { this.robot = it }
