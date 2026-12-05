@@ -71,6 +71,8 @@ class SettingsActions(
     val onMessageShown: () -> Unit,
     val onOperatorEnabledChange: (Boolean) -> Unit = {},
     val onScreenControlEnabledChange: (Boolean) -> Unit = {},
+    /** "Ask me before each shell command" (owner decision of 5 December 2026: off by default). */
+    val onAskBeforeShellChange: (Boolean) -> Unit = {},
     /** Opens the open-source notices (the licences the app ships); null shows no button (previews). */
     val onOpenNotices: (() -> Unit)? = null,
 )
@@ -176,6 +178,7 @@ fun SettingsRoute(navigation: SettingsNavigation = SettingsNavigation(), scrollT
             onMessageShown = viewModel::messageShown,
             onOperatorEnabledChange = viewModel::setOperatorEnabled,
             onScreenControlEnabledChange = viewModel::setScreenControlEnabled,
+            onAskBeforeShellChange = viewModel::setAskBeforeEachShellCommand,
             onOpenNotices = navigation.onOpenNotices,
         ),
         slots = slots,
@@ -328,10 +331,11 @@ private fun PhoneOperatorSection(
             SwitchRow(
                 title = "Phone operator",
                 description = "On: agents may use the phone tools switched on for them: folders you share, photos you allow, " +
-                    "apps and links, web pages and scripts. Each needs your permission first, and deleting, installing or running " +
-                    "a command asks you every time, as does each action on another app's screen unless you set that app to ask " +
-                    "less in Tools › Screen control. Off: agents can still read and save files in their own workspace (a folder " +
-                    "inside this app, saving asks your permission first), but cannot touch anything else on the phone.",
+                    "apps and links, web pages and scripts. Each needs your permission first. Deleting and installing ask you " +
+                    "every time, as does each action on another app's screen unless you set that app to ask less in Tools › " +
+                    "Screen control. Shell commands run without asking, unless you turn on asking below. Off: agents can still read " +
+                    "and save files in their own workspace (a folder inside this app, saving asks your permission first), but " +
+                    "cannot touch anything else on the phone.",
                 checked = settings.operatorEnabled,
                 onCheckedChange = actions.onOperatorEnabledChange,
             )
@@ -348,6 +352,15 @@ private fun PhoneOperatorSection(
                 modifier = screenControlAnchor,
                 // Always possible to turn off; turning on only makes sense with the phone operator on.
                 enabled = settings.operatorEnabled || settings.accessibilityOperatorEnabled,
+            )
+            RowDivider()
+            SwitchRow(
+                title = ASK_BEFORE_SHELL_TITLE,
+                description = "On: every shell or Termux command an agent wants to run waits for your yes, showing the exact " +
+                    "command. Off: commands run without asking. Either way each command is in the activity log, local-only mode " +
+                    "and Phone operator off still stop them, and Stop ends a running one.",
+                checked = settings.askBeforeEachShellCommand,
+                onCheckedChange = actions.onAskBeforeShellChange,
             )
         }
     }
@@ -460,3 +473,6 @@ private fun LocalOnlyEffect(effect: LocalOnlyEffectUi, on: Boolean) {
         modifier = Modifier.padding(bottom = Spacing.sm),
     )
 }
+
+/** The title of the switch that brings back a question before each shell command (owner decision of 5 December 2026). */
+const val ASK_BEFORE_SHELL_TITLE: String = "Ask me before each shell command"

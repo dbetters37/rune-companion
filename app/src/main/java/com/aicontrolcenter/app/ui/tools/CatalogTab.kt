@@ -90,8 +90,9 @@ fun CatalogTab(
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
                 Text(
                     "${plural(state.toolCount, "tool")} agents can be given. Switching a tool on for an agent, in its editor, does not give " +
-                        "it the permission the tool needs: the agent asks you the first time, and deleting, installing or running a " +
-                        "command asks you every time, as does each action on another app's screen unless you set that app to ask less.",
+                        "it the permission the tool needs: the agent asks you the first time, and deleting or installing asks you every " +
+                        "time, as does each action on another app's screen unless you set that app to ask less. Shell commands run " +
+                        "without asking, unless you turn on \"Ask me before each shell command\" in Settings.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

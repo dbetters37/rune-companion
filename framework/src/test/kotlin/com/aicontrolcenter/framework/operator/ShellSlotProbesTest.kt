@@ -63,6 +63,8 @@ class ShellSlotProbesTest {
 
     private suspend fun TestScope.world(): World {
         val b = BrokerFixture(this).setUp()
+        // These worlds test the question before each command: the owner turned "Ask me before each shell command" on.
+        b.settings.update { it.copy(askBeforeEachShellCommand = true) }
         val f = OperatorFixture()
         val shellId = ToolId("scripts.run_shell")
         val agent = b.agent.copy(toolIds = b.agent.toolIds + shellId)

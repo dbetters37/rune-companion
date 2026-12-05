@@ -91,6 +91,19 @@ class WP10bSettingsScreenTest {
     }
 
     @Test
+    fun `Ask me before each shell command is under Phone operator, off, and stores what is tapped`() {
+        val robot = settings()
+        heading("Phone operator")
+        robot.scrollTo(ASK_BEFORE_SHELL_TITLE)
+        robot.assertShown("Off: commands run without asking.")
+        assertFalse(runBlocking { robot.app.settings.get().askBeforeEachShellCommand })
+        robot.tap(ASK_BEFORE_SHELL_TITLE)
+        assertTrue(runBlocking { robot.app.settings.get().askBeforeEachShellCommand })
+        robot.tap(ASK_BEFORE_SHELL_TITLE)
+        assertFalse(runBlocking { robot.app.settings.get().askBeforeEachShellCommand })
+    }
+
+    @Test
     fun `Calm is under Appearance and stores the owner's choice`() {
         val robot = settings()
         heading("Appearance")

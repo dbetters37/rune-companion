@@ -80,7 +80,8 @@ class ToolsViewModelsTest {
         assertTrue(web.sendsDataOffPhone)
         assertEquals("Needs your permission, folder by folder", state.families.first { it.family == ToolFamily.FOLDERS }.tools.first().permissionNote)
         assertEquals("Needs your permission, app by app", state.families.first { it.family == ToolFamily.SCREEN }.tools.first().permissionNote)
-        assertEquals("Hard to undo", state.families.first { it.family == ToolFamily.SCRIPTS }.tools.first { it.id == ToolId("scripts.run_shell") }.risk.text)
+        // Owner decision of 5 December 2026: shell commands no longer ask each time, so the tool only makes changes.
+        assertEquals("Makes changes", state.families.first { it.family == ToolFamily.SCRIPTS }.tools.first { it.id == ToolId("scripts.run_shell") }.risk.text)
         // Built-in tools keep the first sentence of their description.
         assertTrue(state.families.first { it.family == ToolFamily.MEMORY }.tools.all { it.plainWords.isNotBlank() })
     }

@@ -172,6 +172,20 @@ class SettingsViewModel(
         settings.update { limit.applyTo(it, value) }
     }
 
+    /**
+     * "Ask me before each shell command" (owner decision of 5 December 2026): off, shell and Termux
+     * commands run without asking; on, each one waits for the owner's yes. Recorded in the activity log.
+     */
+    fun setAskBeforeEachShellCommand(enabled: Boolean) = change {
+        if (settings.get().askBeforeEachShellCommand == enabled) return@change
+        settings.update { it.copy(askBeforeEachShellCommand = enabled) }
+        activity.record(
+            ActivityType.USER_ACTION,
+            if (enabled) "Asking before each shell command turned on" else "Asking before each shell command turned off",
+            if (enabled) "Every shell or Termux command waits for your yes." else "Shell and Termux commands run without asking you.",
+        )
+    }
+
     fun setAutoResumeInterruptedTasks(enabled: Boolean) = change {
         settings.update { it.copy(autoResumeInterruptedTasks = enabled) }
     }

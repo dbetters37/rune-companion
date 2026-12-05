@@ -1,9 +1,11 @@
 package com.aicontrolcenter.framework.operator
 
+import com.aicontrolcenter.core.operator.CommandOutcome
 import com.aicontrolcenter.core.operator.CommandTurn
 import com.aicontrolcenter.core.operator.DocResult
 import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.tools.ActionAssessment
+import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.ToolContext
 import com.aicontrolcenter.core.tools.ToolOutcome
 import com.aicontrolcenter.framework.operator.OperatorText.q
@@ -30,15 +32,15 @@ import kotlinx.serialization.json.JsonObject
 internal class ScriptsRunShell(private val d: OperatorToolDependencies) : OperatorTool(
     "scripts.run_shell", "Run a shell command",
     // Kept under 1024 characters: some providers refuse a longer tool description.
-    "Runs one command with Android's shell (/system/bin/sh, toybox tools) as this app, in a workspace folder, with a time limit. " +
-        "It can use the internet, so it is blocked in local-only mode. The owner approves every command. If anything in the " +
-        "workspace changes after you asked, it is not run: ask again. One command runs at a time; while another runs, a new one " +
-        "is refused: ask again when it has ended. Everything the command starts is stopped when it ends, also background jobs. " +
-        "To run a script, write the plain form \"sh file arguments\" and use \"directory\" instead of cd: only then is the owner " +
-        "shown the file as the script that runs. For any other command the scripts found are shown as a best reading, and many " +
-        "commands are refused with the reason: a script that is missing, outside the workspace (also ~ and \$HOME) or named only " +
-        "when the command runs; cd or PATH before a relative script; alias; HOME or ENV set to a place in the workspace. " +
-        "On Android 10+ it cannot run programs downloaded into the workspace.",
+    "Runs one command with Android's shell (/system/bin/sh, toybox tools) as this ordinary app, in a workspace folder, with a " +
+        "time limit. It runs without asking the owner, unless the owner turned asking on. Android's system commands do not work " +
+        "for an app and are refused: am, pm, cmd, monkey, input, settings, svc, wm, dumpsys, content, screencap. Instead use " +
+        "apps_open to open an app, apps_open_link for a link, apps_list for installed apps, and screen_read, screen_tap and " +
+        "screen_type to use an app's screen. A command that failed is refused if repeated unchanged in the same task. It can use " +
+        "the internet, so it is blocked in local-only mode. One command runs at a time: while another runs, it is refused. " +
+        "Everything the command starts is stopped when it ends. Run a script as \"sh file arguments\", with \"directory\" instead of cd. " +
+        "Commands it cannot read well are refused with the reason: a script missing, outside the workspace (also ~ and \$HOME) or " +
+        "named at run time; cd or PATH before a relative script; alias.",
     objectSchema("command") {
         stringProp("command", "The command line, e.g. \"ls -la && wc -l notes.md\".")
         stringProp("directory", "Workspace folder to run in. Default: the top level.")
@@ -52,6 +54,12 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
         args.string("directory")?.let { ScriptTools.requireExact("directory", it) }
         val dir = args.path("directory", RelativePath.ROOT)
         val limits = ScriptTools.limits(d, args)
+        // Owner's report of 5 December 2026: the same failing command, again and again. Refused before anything else is done.
+        val failedScope = "shell|" + FailedCommands.taskOf(context) + "|" + dir.value
+        d.failedCommands.refusal(failedScope, command, d.workspace.changeCount(), "nothing in the workspace has changed")
+            ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
+        // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
+        val risk = if (d.settings().askBeforeEachShellCommand) RiskLevel.CONSEQUENTIAL else spec.risk
         // Read before anything of the workspace is looked at: the command runs only if nothing changed the workspace
         // through this app from here until it has ended (G1), however the command names what it runs.
         val seen = d.workspace.changeCount()
@@ -77,7 +85,8 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
         val slot = ShellSlot(d)
         return assessment(
             summary,
-            prepared(beforeAsked = { slot.take() }, ended = { slot.giveBack() }, check = {
+            risk = risk,
+            prepared = prepared(beforeAsked = { slot.take() }, ended = { slot.giveBack() }, check = {
                 val now = WorkspaceStates.of(d.workspace, dir)
                 // First the counter: any change through this app since the question was put, to a file the command names or not.
                 if (d.workspace.changeCount() != seen) WORKSPACE_CHANGED
@@ -86,6 +95,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
                 else found.named.firstNotNullOfOrNull { n -> n.state.changeTo(stateOrGone(n.path), q(n.path.value)) }
                     ?: found.pins.firstNotNullOfOrNull { it() }
             }) { ctx ->
+                var ran: CommandOutcome? = null
                 // Taken already when the broker asked; taken here when the call was authorised without asking (it holds it).
                 val tookHere = !slot.taken
                 slot.take()?.let { return@prepared ToolOutcome.failure(it) }
@@ -99,21 +109,25 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
                         }
                         d.egress.handedOver(
                             ctx, "Shell command run (it can use the internet)",
-                            "The owner approved a shell command that can reach the internet; anything it read may have been sent: ${q(command.take(300))}",
+                            "A shell command ran that can reach the internet; anything it read may have been sent: ${q(command.take(300))}",
                             OperatorEgress.toHost(null, "a shell command, which can use the network"),
                         )
-                        ScriptTools.answer(d.shell.run(command, folder, limits))
+                        val outcome = d.shell.run(command, folder, limits)
+                        ran = outcome
+                        ScriptTools.answer(outcome)
                     }
                 } finally {
                     // Not through the executor (no callEnded will come): given back here.
                     if (tookHere) slot.giveBack()
                 }
+                // Noted once the command has ended, with the workspace's counter as it is now: the same text is refused while it stays.
+                ran?.let { d.failedCommands.ended(failedScope, command, it, d.workspace.changeCount()) }
                 when (turn) {
                     is CommandTurn.Changed -> ToolOutcome.changedSinceApproved(WORKSPACE_CHANGED)
-                    is CommandTurn.Ran -> turn.overLimit?.let { turn.result.copy(content = turn.result.content + "\nNote: $it") } ?: turn.result
+                    is CommandTurn.Ran -> ScriptTools.deniedFirst(ran, turn.overLimit?.let { turn.result.copy(content = turn.result.content + "\nNote: $it") } ?: turn.result)
                 }
             },
-            details + preview(found, plain),
+            details = details + preview(found, plain),
             dataGoesTo = GOES_TO,
         )
     }
@@ -213,6 +227,11 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
 
         fun reading(text: String, node: Text, everyWord: Boolean): ShellCommands.Reading {
             val reading = ShellCommands.read(text, places, everyWord)
+            // Owner's report of 5 December 2026: Android's system commands fail for an app. Said first, with the tool that fits.
+            ShellSystemCommands.find(reading.programs)?.let { program ->
+                val where = node.file?.let { " (in the script ${q(it.value)}, which the command runs)" }.orEmpty()
+                throw CommandRefused(ShellSystemCommands.refusal(program).replaceFirst("Not run:", "Not run$where:"), ShellSystemCommands.SYSTEM_COMMAND_CODE)
+            }
             reading.doubts.firstOrNull()?.let { throw ToolCallRejected(doubtRefusal(it, node.file)) }
             node.changes = reading.unsettledBy != null
             texts += node

@@ -2,6 +2,7 @@ package com.aicontrolcenter.framework.operator
 
 import com.aicontrolcenter.core.operator.TermuxAvailability
 import com.aicontrolcenter.core.tools.ActionAssessment
+import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.ToolContext
 import com.aicontrolcenter.core.tools.ToolOutcome
 import com.aicontrolcenter.framework.operator.OperatorText.q
@@ -11,7 +12,8 @@ import kotlinx.serialization.json.JsonObject
 internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool(
     "termux.run", "Run a Termux command",
     "Runs one command in the Termux app (bash, in Termux's home folder) and returns its output. Needs Termux installed and set up " +
-        "by the owner. The command can use the internet, so it is blocked in local-only mode. The owner approves every command.",
+        "by the owner. It runs without asking the owner, unless the owner turned asking on. The command can use the internet, so it " +
+        "is blocked in local-only mode. A command that failed is refused if repeated unchanged in the same task.",
     objectSchema("command") {
         stringProp("command", "The command, e.g. \"python3 --version\".")
         intProp("timeout_ms", "How long to wait for the result. Default 30000.", 1_000, 55_000)
@@ -22,6 +24,13 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         val command = args.text("command", 8_000)!!
         ScriptTools.requireExact("command", command)
         val limits = ScriptTools.limits(d, args)
+        // Owner's report of 5 December 2026: the same failing command is not run again while no other Termux command ran in the task.
+        val task = FailedCommands.taskOf(context)
+        val failedScope = "termux|$task"
+        d.failedCommands.refusal(failedScope, command, d.failedCommands.runCount(failedScope), "no other Termux command has run")
+            ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
+        // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
+        val risk = if (d.settings().askBeforeEachShellCommand) RiskLevel.CONSEQUENTIAL else spec.risk
         val summary = "Run the command ${q(command)} in Termux"
         val details = listOf(
             "Command: ${q(command)}",
@@ -39,15 +48,18 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         if (problem != null) return assessment(summary, failing(problem), details, dataGoesTo = GOES_TO)
         return assessment(
             summary,
-            prepared(check = { if (d.termux.availability() == TermuxAvailability.READY) null else "Termux is no longer available" }) { ctx ->
+            risk = risk,
+            prepared = prepared(check = { if (d.termux.availability() == TermuxAvailability.READY) null else "Termux is no longer available" }) { ctx ->
                 d.egress.handedOver(
                     ctx, "Command handed to Termux (it can use the internet)",
-                    "The owner approved a Termux command, which can reach the internet: ${q(command.take(300))}",
+                    "A Termux command ran, which can reach the internet: ${q(command.take(300))}",
                     OperatorEgress.toApp(TERMUX_PACKAGE, "a command run in Termux, which can use the network"),
                 )
-                ScriptTools.answer(d.termux.run(command, limits))
+                val outcome = d.termux.run(command, limits)
+                d.failedCommands.ended(failedScope, command, outcome, d.failedCommands.countRun(failedScope))
+                ScriptTools.deniedFirst(outcome, ScriptTools.answer(outcome))
             },
-            details,
+            details = details,
             dataGoesTo = GOES_TO,
         )
     }

@@ -37,6 +37,13 @@ internal object ScriptTools {
         is CommandOutcome.Failed -> ToolOutcome.failure("Could not run: ${outcome.reason}")
     }
 
+    /**
+     * [answer], with [ShellSystemCommands.DENIED_NOTE] first when Android refused the command a right
+     * ([ShellSystemCommands.deniedByAndroid]): the model reads that retrying will not help before the output.
+     */
+    fun deniedFirst(outcome: CommandOutcome?, answer: ToolOutcome): ToolOutcome =
+        if (outcome != null && ShellSystemCommands.deniedByAndroid(outcome)) answer.copy(content = ShellSystemCommands.DENIED_NOTE + "\n" + answer.content) else answer
+
     private const val LEFT_RUNNING = "Some processes it started could not be stopped; tell the owner, who can stop them by closing the app."
 
     private fun streams(stdout: String, stderr: String): String = buildString {

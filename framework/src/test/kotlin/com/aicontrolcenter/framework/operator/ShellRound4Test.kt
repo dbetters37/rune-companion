@@ -465,6 +465,8 @@ class ShellRound4Test {
     /** Two agents that hold the shell permission, the real broker and executor, and a shell whose "sleep N" takes N seconds of virtual time. */
     private suspend fun TestScope.world(): World {
         val b = BrokerFixture(this).setUp()
+        // These worlds test the question before each command: the owner turned "Ask me before each shell command" on.
+        b.settings.update { it.copy(askBeforeEachShellCommand = true) }
         val f = OperatorFixture()
         val id = ToolId("scripts.run_shell")
         val agent = b.agent.copy(toolIds = b.agent.toolIds + id)
@@ -568,7 +570,9 @@ class ShellRound4Test {
     fun `the tool's description says what R1, R3 and R5 mean, and fits`() {
         val description = OperatorFixture().tool("scripts.run_shell").spec.description
         assertTrue(description.length <= 1024, "some providers refuse a tool description longer than 1024 characters: ${description.length}")
-        assertTrue("sh file" in description && "best reading" in description, description)
+        assertTrue("sh file" in description, description)
+        // Owner decision of 5 December 2026: agents are told plainly that commands run without asking, and what does not work.
+        assertTrue("without asking the owner" in description && "system commands" in description && "apps_open" in description, description)
         assertFalse("with certainty" in description, description)
         assertTrue("while another runs" in description, description)
     }

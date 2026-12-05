@@ -112,9 +112,17 @@ class OperatorPoliciesTest {
             assertEquals(if (family == "folders") ConstraintKind.FOLDER else if (family == "screen") ConstraintKind.APP else ConstraintKind.NONE, kind, tool.id.value)
         }
         assertEquals(
-            setOf("workspace.empty_trash", "folders.delete", "apps.install", "apps.uninstall", "scripts.run_shell", "termux.run"),
+            setOf("workspace.empty_trash", "folders.delete", "apps.install", "apps.uninstall"),
             all.filter { it.risk == RiskLevel.CONSEQUENTIAL }.map { it.id.value }.toSet(),
         )
+        // Owner decision of 5 December 2026: shell and Termux commands are not asked for one by one; the owner's setting
+        // "Ask me before each shell command" raises a call's assessed risk to CONSEQUENTIAL again (the tools do it).
+        for (id in listOf("scripts.run_shell", "termux.run")) {
+            val info = OperatorTools.info(ToolId(id))!!
+            assertEquals(RiskLevel.MODIFYING, info.risk, id)
+            assertTrue(info.rule!!.contains("askBeforeEachShellCommand"), id)
+        }
+        assertEquals(RiskLevel.MODIFYING, OperatorTools.riskOf(OperatorCapabilities.SCRIPTS_SHELL))
         // Acting on another app's screen may send data off the phone through that app, and the shell and Termux
         // can use the network, so local-only mode blocks them too. So it does every hand-over of content to
         // another app (round 2, B1): what that app does with a shared text, a file or a draft is out of this app's hands.

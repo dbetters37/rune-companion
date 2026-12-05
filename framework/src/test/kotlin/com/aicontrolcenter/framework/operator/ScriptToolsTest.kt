@@ -58,11 +58,15 @@ class ScriptToolsTest {
     }
 
     @Test
-    fun `a shell command is consequential, shown exactly, and runs in the approved folder`() = runBlocking {
+    fun `a shell command runs without asking, is shown exactly, and runs in the given folder`() = runBlocking {
         f.put("proj/readme.md", "x")
         f.shell.respond = { cmd, dir -> CommandOutcome.Finished(0, "ran $cmd in ${dir.path}", "", false, 5) }
+        // Owner decision of 5 December 2026: no question per command, unless the owner turns asking on.
+        f.settings = f.settings.copy(askBeforeEachShellCommand = true)
+        assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("scripts.run_shell", "command" to "ls", "directory" to "proj"))
+        f.settings = f.settings.copy(askBeforeEachShellCommand = false)
         val (assessment, outcome) = f.run("scripts.run_shell", "command" to "ls -la\nrm -rf  ~", "directory" to "proj")
-        assertRisk(RiskLevel.CONSEQUENTIAL, assessment)
+        assertRisk(RiskLevel.MODIFYING, assessment)
         assertTrue("\"ls -la⏎\nrm -rf  ~\"" in assessment.summary, assessment.summary)
         assertTrue(assessment.details.any { "this app's own data" in it })
         assertTrue(outcome.ok, outcome.content)
@@ -87,13 +91,16 @@ class ScriptToolsTest {
     }
 
     @Test
-    fun `termux runs only when available, and is consequential`() = runBlocking {
+    fun `termux runs only when available, and without asking unless the owner turned asking on`() = runBlocking {
         f.termux.availability = TermuxAvailability.NOT_INSTALLED
         assertTrue("not installed" in f.fails("termux.run", "command" to "ls").content)
         assertTrue(f.termux.runs.isEmpty())
         f.termux.availability = TermuxAvailability.READY
+        f.settings = f.settings.copy(askBeforeEachShellCommand = true)
+        assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("termux.run", "command" to "pwd"))
+        f.settings = f.settings.copy(askBeforeEachShellCommand = false)
         val (assessment, outcome) = f.run("termux.run", "command" to "python3 --version")
-        assertRisk(RiskLevel.CONSEQUENTIAL, assessment)
+        assertRisk(RiskLevel.MODIFYING, assessment)
         assertEquals("the Termux app, and any address its command connects to (it can use the internet)", assessment.dataGoesTo)
         assertTrue(assessment.details.any { "keeps running the command" in it }, assessment.preview)
         assertTrue(outcome.ok)

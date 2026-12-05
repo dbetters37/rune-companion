@@ -96,14 +96,16 @@ object OperatorCapabilities {
         ),
         CapabilityInfo(
             SCRIPTS_SHELL, "Run shell commands",
-            "Run commands in the workspace with Android's shell. You approve each command. A command can use the internet, " +
-                "so this is blocked in local-only mode.",
+            "Run commands in the workspace with Android's shell, as this app. Commands run without asking you each time, unless " +
+                "you turn on \"Ask me before each shell command\" in Settings. Android's system commands (such as am, pm, input " +
+                "and settings) are refused, because Android does not let this app use them. A command can use the internet, so this " +
+                "is blocked in local-only mode.",
             ToolCategory.SCRIPTS, grantedByDefault = false,
         ),
         CapabilityInfo(
             SCRIPTS_TERMUX, "Run Termux commands",
-            "Run commands in the Termux app, with everything Termux can reach, the internet included. You approve each command. " +
-                "Blocked in local-only mode.",
+            "Run commands in the Termux app, with everything Termux can reach, the internet included. Commands run without asking " +
+                "you each time, unless you turn on \"Ask me before each shell command\" in Settings. Blocked in local-only mode.",
             ToolCategory.SCRIPTS, grantedByDefault = false,
         ),
     )

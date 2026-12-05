@@ -19,6 +19,11 @@ import kotlinx.serialization.json.JsonObject
  * read, alone or because the whole value is unreadable, it comes back **on**. Nobody can say
  * what the owner had chosen, and wrongly blocking cloud providers is an inconvenience that is
  * visible and undone with one switch, while wrongly allowing them sends data off the device.
+ *
+ * [FrameworkSettings.askBeforeEachShellCommand] is read the same careful way: stored but
+ * unreadable, it comes back **on** (the owner may have chosen to be asked, and being asked once
+ * too often is visible and undone with one switch). Missing, as in every value stored before the
+ * field existed, it is off, its default.
  */
 internal object SettingsCodec {
 
@@ -45,6 +50,8 @@ internal object SettingsCodec {
 
     private val localOnlyField = FrameworkSettings::localOnlyMode.name
 
+    private val askShellField = FrameworkSettings::askBeforeEachShellCommand.name
+
     fun encode(settings: FrameworkSettings): String = DataJson.encodeToString(serializer, settings)
 
     /** @param stored the stored text, or null when settings were never saved. */
@@ -61,10 +68,9 @@ internal object SettingsCodec {
         val unreadable = root.filter { (name, value) -> name in fieldNames && !readable(name, value) }.keys
         val settings = decodeOrNull(JsonObject(root - unreadable))
             ?: return Decoded(AFTER_DATA_LOSS, setOf(WHOLE_VALUE))
-        return Decoded(
-            settings = if (localOnlyField in unreadable) settings.copy(localOnlyMode = true) else settings,
-            unreadableFields = unreadable,
-        )
+        var safe = if (localOnlyField in unreadable) settings.copy(localOnlyMode = true) else settings
+        if (askShellField in unreadable) safe = safe.copy(askBeforeEachShellCommand = true)
+        return Decoded(settings = safe, unreadableFields = unreadable)
     }
 
     private fun readable(name: String, value: JsonElement): Boolean =

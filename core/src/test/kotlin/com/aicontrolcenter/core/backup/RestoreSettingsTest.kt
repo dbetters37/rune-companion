@@ -31,6 +31,17 @@ class RestoreSettingsTest {
     )
 
     @Test
+    fun `the backup file does not carry the shell question switch, and a restore keeps what is set on this phone`() {
+        // Owner decision of 5 December 2026: "Ask me before each shell command" is a setting of this phone only.
+        assertFalse("askBeforeEachShellCommand" in BackupSettings.KEYS)
+        for (askNow in listOf(true, false)) {
+            val current = fresh.copy(askBeforeEachShellCommand = askNow)
+            val restored = RestoreSettings.merge(current, BackupSettings.of(fresh.copy(askBeforeEachShellCommand = !askNow)), mapOf(director to "Ada")).settings
+            assertEquals(askNow, restored.askBeforeEachShellCommand)
+        }
+    }
+
+    @Test
     fun `switches that let work happen while nobody watches are off after a restore, whatever the file says`() {
         // Second review of F2: every one of the five is on now (the file cannot carry them), and each is off after the restore.
         val allOn = fresh.copy(

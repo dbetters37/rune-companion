@@ -167,9 +167,21 @@ do it.
   kept in memory and start again when the app restarts.
 - **Shell commands.** Three things hold for every command, however it is written, (1) to (3),
   and two more hold in the form that is stated with them, (4) and (5).
-  (1) You are asked every time, with the exact text of the command.
-  (2) Nothing else changes the workspace between the moment you are asked and the end of the
-  command. The workspace counts every change made through this app (a file tool, a script, a
+  (1) Each command is written to the activity log with its exact text. Since 5 December 2026
+  (the owner's choice) you are not asked before each command: it runs once the agent has the
+  permission "Run shell commands". Turn on Settings › Phone operator › "Ask me before each shell
+  command" to be asked every time again, with the exact text of the command (Termux commands
+  follow the same switch). Local-only mode, Phone operator off and Stop still stop commands.
+  Android's system commands (`am`, `pm`, `cmd`, `monkey`, `input`, `settings`, `svc`, `wm`,
+  `dumpsys`, `content`, `screencap` and a few more) are refused before they run, also behind
+  `env`, `toybox`, `sh -c` or in a script the command runs, because Android does not let an
+  ordinary app use them; the agent is told which tool to use instead. Read-only ones that do
+  work for an app (`getprop`, `logcat` for this app's own lines, `ps`) stay allowed. A command
+  that failed is refused if the agent repeats it unchanged in the same task while nothing in
+  the workspace changed; one that Android refused ("Permission Denial") is refused again in
+  that task whatever changed.
+  (2) Nothing else changes the workspace between the moment the command is checked (or you
+  are asked, when asking is on) and the end of the command. The workspace counts every change made through this app (a file tool, a script, a
   copy or a screenshot saved into it, your own file manager, another shell command). A command
   runs only if that count is still what it was when you were asked, and while it runs every
   other change waits; one shell command runs at a time. So a script cannot be swapped after you

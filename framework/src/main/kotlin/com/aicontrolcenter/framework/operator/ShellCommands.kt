@@ -270,7 +270,22 @@ internal object ShellCommands {
      * @property startsShell the text starts a shell. With [nameReference] in the same text that is a doubt ([DOUBT_NAME_REFERENCE]); the
      *   caller looks at the two across the texts of one command
      */
-    class Reading(val names: List<Name>, val doubts: List<String>, val unsettledBy: String?, val nameReference: Boolean = false, val startsShell: Boolean = false)
+    class Reading(
+        val names: List<Name>,
+        val doubts: List<String>,
+        val unsettledBy: String?,
+        val nameReference: Boolean = false,
+        val startsShell: Boolean = false,
+        /** Every program the text starts, as far as it was read: also behind wrappers (env, toybox, nohup …), in `sh -c`, `eval` and `$(…)`. */
+        val programs: List<Program> = emptyList(),
+    )
+
+    /**
+     * A program a command starts: its [name] as [Reading.programs] gives it (the last part of its
+     * path, lower case) and its arguments, each as plain text, or null when it is only known when
+     * the command runs.
+     */
+    class Program(val name: String, val args: List<String?>)
 
     /**
      * Reads [text], a command line or the text of a shell script. With [everyWord], every word
@@ -282,7 +297,7 @@ internal object ShellCommands {
         reader.read(text, Variables.NONE, depth = 0)
         if (everyWord) reader.splitFurther(text)
         val doubts = reader.doubts.distinct().let { if (reader.nameReference && reader.startsShell) it + DOUBT_NAME_REFERENCE else it }
-        return Reading(reader.names.filter { everyWord || it.asScript }, doubts, reader.unsettledBy, reader.nameReference, reader.startsShell)
+        return Reading(reader.names.filter { everyWord || it.asScript }, doubts, reader.unsettledBy, reader.nameReference, reader.startsShell, reader.programs)
     }
 
     // ---------------------------------------------------------------- reading commands
@@ -511,6 +526,9 @@ internal object ShellCommands {
         /** See [Reading.nameReference] and [Reading.startsShell]; over this text and every text read inside it. */
         var nameReference = false
         var startsShell = false
+
+        /** See [Reading.programs]. */
+        val programs = ArrayList<Program>()
         private var plain = 0
         private var scripts = 0
 
@@ -554,6 +572,7 @@ internal object ShellCommands {
                 // "xargs sh": the script's name is the first thing xargs reads.
                 val fedArguments = calls.firstOrNull()?.name in ARGUMENT_FEEDERS
                 for (call in calls) {
+                    programs += Program(call.name, call.args.map { it.plain })
                     // R3: env and the declarations take NAME=value as an argument, wherever they stand in a chain of commands that start
                     // a command ("nice env HOME=…", "command export …"), and with quotes or backslashes anywhere in the word.
                     if (call.name == "env" || call.name in DECLARATIONS) call.args.forEach { arg -> assignedArgument(arg)?.let { startUp(it.first, it.second) } }

@@ -106,16 +106,19 @@ object OperatorTools {
         ),
         info("scripts.run_js", C.SCRIPTS_JS, RiskLevel.MODIFYING, ToolCategory.SCRIPTS, rule = "Host functions reach the workspace only, through Workspace."),
         info(
-            "scripts.run_shell", C.SCRIPTS_SHELL, RiskLevel.CONSEQUENTIAL, ToolCategory.SCRIPTS, sendsDataOffDevice = true,
-            rule = "The command can use the network, so it is blocked in local-only mode. It runs only if nothing changed the workspace " +
+            "scripts.run_shell", C.SCRIPTS_SHELL, RiskLevel.MODIFYING, ToolCategory.SCRIPTS, sendsDataOffDevice = true,
+            rule = "$NO_ASKING Android's system commands (ShellSystemCommands) are refused before anything runs, and so is a command " +
+                "text that already failed in the same task while nothing changed since (FailedCommands). " +
+                "The command can use the network, so it is blocked in local-only mode. It runs only if nothing changed the workspace " +
                 "since it was assessed, and holds the workspace's change lock while it runs. Everything it starts is stopped when it ends. " +
                 "Only for the plain form \"sh file [arguments]\" is a file shown as the script that runs; the scripts found in any other " +
                 "command, and inside a script, are shown as a best reading. What is found is pinned, and many commands that cannot be " +
                 "read well are refused. A command asked for while another one runs is refused without a request to the owner.",
         ),
         info(
-            "termux.run", C.SCRIPTS_TERMUX, RiskLevel.CONSEQUENTIAL, ToolCategory.SCRIPTS, sendsDataOffDevice = true,
-            rule = "Termux can use the network, so it is blocked in local-only mode.",
+            "termux.run", C.SCRIPTS_TERMUX, RiskLevel.MODIFYING, ToolCategory.SCRIPTS, sendsDataOffDevice = true,
+            rule = "$NO_ASKING A command text that already failed in the same task is refused while no other Termux command ran " +
+                "since (FailedCommands). Termux can use the network, so it is blocked in local-only mode.",
         ),
         info(
             "permissions.request", Capabilities.BASIC_INFO, RiskLevel.SAFE, ToolCategory.SYSTEM,
@@ -134,6 +137,14 @@ object OperatorTools {
 
     private fun info(id: String, capability: Capability, risk: RiskLevel, category: ToolCategory, sendsDataOffDevice: Boolean = false, rule: String? = null) =
         OperatorToolInfo(ToolId(id), capability, risk, category, sendsDataOffDevice, rule)
+
+    /**
+     * The owner's decision of 5 December 2026 (applying that of 27 November): a shell or Termux command does not ask the
+     * owner each time. Only with the owner's setting `askBeforeEachShellCommand` on does the call's assessment raise
+     * its risk to CONSEQUENTIAL, so that every command waits for the owner's yes.
+     */
+    private const val NO_ASKING = "MODIFYING: runs without asking the owner, unless FrameworkSettings.askBeforeEachShellCommand is " +
+        "on, which raises the call's assessed risk to CONSEQUENTIAL."
 
     /** The rule of the tools that hand content to another app (round 2, B1). */
     private const val HAND_OVER = "Hands content to another app, which may send it on, so it is blocked in local-only mode. Each " +

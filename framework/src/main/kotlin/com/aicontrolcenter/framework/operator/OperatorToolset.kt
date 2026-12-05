@@ -123,6 +123,8 @@ class OperatorToolDependencies(
     val ownVersions: OwnVersions = OwnVersions(),
     /** The app each agent opened last: a screen tool waits a short while for an app that is still opening. */
     val launches: RecentLaunches = RecentLaunches(),
+    /** The shell and Termux commands that failed, per task: the same command is not run again unchanged ([FailedCommands]). */
+    val failedCommands: FailedCommands = FailedCommands(),
 )
 
 /**

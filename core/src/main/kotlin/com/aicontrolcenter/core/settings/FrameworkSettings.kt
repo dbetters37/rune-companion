@@ -100,6 +100,17 @@ data class FrameworkSettings(
     val onPhoneTeamInUse: Boolean = false,
     /** While the team is in use: what each agent used before, for going back. */
     val onPhoneTeamBefore: List<OnPhoneAgentBefore> = emptyList(),
+
+    // --- Shell commands (owner decision of 5 December 2026). Added last, with its default, so settings stored before it
+    // existed read as off. Not in the backup file (its settings are the allow-list `BackupSettings`), so a restore keeps
+    // what is set on this phone. ---
+
+    /**
+     * "Ask me before each shell command": on, every shell or Termux command waits for the owner's yes; off (the default),
+     * commands run without asking. Every other protection holds either way (local-only mode, the master switch, the
+     * workspace, one command at a time, the time and size limits, Stop and the activity log).
+     */
+    val askBeforeEachShellCommand: Boolean = false,
 ) {
     /** Today's limits as the daily limiter applies them (rule 6). */
     val dailyLimits: DailyLimits get() = DailyLimits(maxModelCallsPerDay, maxTokensPerDay, maxSpendPerDayMicros)

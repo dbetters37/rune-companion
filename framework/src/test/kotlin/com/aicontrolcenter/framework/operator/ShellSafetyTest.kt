@@ -92,7 +92,10 @@ class ShellSafetyTest {
         }
         assertTrue("Everything the command starts is stopped when it ends" in f.tool("scripts.run_shell").spec.description)
         assertTrue(f.tool("scripts.run_shell").spec.description.length <= 1024, "some providers refuse a tool description longer than 1024 characters")
-        assertFalse("refused" in f.tool("scripts.run_shell").spec.description.substringBefore("The owner approves"), "background work is not said to be refused")
+        assertFalse(
+            Regex("(background|nohup|&)[^.]*refused").containsMatchIn(f.tool("scripts.run_shell").spec.description),
+            "background work is not said to be refused",
+        )
 
         // What the runner reports is passed on.
         f.shell.respond = { _, _ -> CommandOutcome.Finished(0, "started", "", false, 12, stoppedLeftovers = true) }

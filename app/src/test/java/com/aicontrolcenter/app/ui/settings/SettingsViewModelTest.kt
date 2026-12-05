@@ -62,6 +62,24 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `asking before each shell command is off by default, and the owner's switch is stored and logged`() = runTest(mainRule.dispatcher) {
+        val app = TestApp(backgroundScope)
+        val viewModel = settings(app)
+        // Owner decision of 5 December 2026: shell commands run without asking unless the owner turns this on.
+        assertFalse(viewModel.uiState.value.settings.askBeforeEachShellCommand)
+        viewModel.setAskBeforeEachShellCommand(true)
+        viewModel.setAskBeforeEachShellCommand(true)
+        assertTrue(app.settings.get().askBeforeEachShellCommand)
+        viewModel.setAskBeforeEachShellCommand(false)
+        assertFalse(app.settings.get().askBeforeEachShellCommand)
+        assertEquals(
+            listOf("Asking before each shell command turned on", "Asking before each shell command turned off"),
+            app.activityLog.all.map { it.title }.filter { "shell command" in it },
+        )
+        assertEquals("Shell and Termux commands run without asking you.", app.activityLog.all.last().detail)
+    }
+
+    @Test
     fun `every limit is kept inside its range whatever is asked for`() = runTest(mainRule.dispatcher) {
         val app = TestApp(backgroundScope)
         val viewModel = settings(app)

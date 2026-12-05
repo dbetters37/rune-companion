@@ -84,7 +84,7 @@ class SettingsCodecTest {
     fun `any single field may be unreadable without costing the others, least of all local-only mode`() {
         val defaults = FrameworkSettings()
         val fields = SettingsCodec.encode(customised).removeSurrounding("{", "}").split(",")
-        assertEquals(40, fields.size)
+        assertEquals(41, fields.size)
         for (broken in fields) {
             val name = broken.substringBefore(':').trim('"')
             val stored = "{" + fields.joinToString(",") { if (it == broken) "\"$name\":[\"unreadable\"]" else it } + "}"
@@ -118,10 +118,28 @@ class SettingsCodecTest {
                 in PHASE6_FIELDS -> customised
                 // On this phone: at their defaults in `customised` too.
                 in ON_PHONE_FIELDS -> customised
+                // Unknown, so on: being asked once too often is visible and undone with one switch (see SettingsCodec).
+                "askBeforeEachShellCommand" -> customised.copy(askBeforeEachShellCommand = true)
                 else -> error("FrameworkSettings has a field this test does not know: $name")
             }
             assertEquals(expected, decoded.settings, "with $name unreadable")
         }
+    }
+
+    @Test
+    fun `settings stored before the shell switch existed read it as off, so commands run without asking`() {
+        val before = SettingsCodec.encode(customised).replace(",\"askBeforeEachShellCommand\":false", "")
+        assertFalse("askBeforeEachShellCommand" in before, before)
+        val decoded = SettingsCodec.decode(before)
+        assertTrue(decoded.complete)
+        assertFalse(decoded.settings.askBeforeEachShellCommand)
+        assertEquals(customised, decoded.settings)
+        // Stored on, it stays on; stored but unreadable, it comes back on.
+        assertTrue(SettingsCodec.decode(SettingsCodec.encode(customised.copy(askBeforeEachShellCommand = true))).settings.askBeforeEachShellCommand)
+        val unreadable = SettingsCodec.decode("""{"askBeforeEachShellCommand":"maybe","seedVersion":2}""")
+        assertTrue(unreadable.settings.askBeforeEachShellCommand)
+        assertEquals(setOf("askBeforeEachShellCommand"), unreadable.unreadableFields)
+        assertEquals(2, unreadable.settings.seedVersion)
     }
 
     @Test
