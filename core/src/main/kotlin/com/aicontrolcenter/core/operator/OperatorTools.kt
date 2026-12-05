@@ -26,12 +26,13 @@ data class OperatorToolInfo(
 object OperatorTools {
     private val C = OperatorCapabilities
     private const val NO_OVERWRITE = "Never overwrites a workspace file: an existing target is refused."
-    private const val BULK = "CONSEQUENTIAL once more than BULK_FILE_LIMIT existing files are replaced, edited or removed within " +
-        "BULK_WINDOW_MS (RecentFileChanges), counted across calls per agent and task, per agent across its tasks and per root objective."
+    private const val BULK = "Marked CONSEQUENTIAL in the log (it does not ask: OwnerAskRules) once more than BULK_FILE_LIMIT existing " +
+        "files are replaced, edited or removed within BULK_WINDOW_MS (RecentFileChanges), counted across calls per agent and task, per " +
+        "agent across its tasks and per root objective."
     private const val KEEP_REPLACED = "A replaced file is kept in the workspace trash. $BULK"
     private const val KEEP_EDITED = "The version before the edit is kept in the workspace trash, unless the same task wrote it itself within " +
         "BULK_WINDOW_MS and has not exported it since (OwnVersions). $BULK"
-    private const val REPLACE_IN_FOLDER = "Replacing an existing file is CONSEQUENTIAL: shared folders have no trash."
+    private const val REPLACE_IN_FOLDER = "Replacing an existing file is marked CONSEQUENTIAL in the log (shared folders have no trash); it does not ask."
 
     val all: List<OperatorToolInfo> = listOf(
         info("workspace.list", C.WORKSPACE_READ, RiskLevel.SAFE, ToolCategory.WORKSPACE),
@@ -63,8 +64,8 @@ object OperatorTools {
         info("apps.open", C.APPS_OPEN, RiskLevel.MODIFYING, ToolCategory.APPS),
         info(
             "apps.open_link", C.APPS_OPEN, RiskLevel.MODIFYING, ToolCategory.APPS, sendsDataOffDevice = true,
-            rule = "LinkPolicy.check first; only LinkPolicy.PLAIN_SCHEMES stay MODIFYING, any other scheme is CONSEQUENTIAL with the app " +
-                "that opens it named. dataGoesTo is the web host, or that app for other schemes.",
+            rule = "LinkPolicy.check first; asks (CONSEQUENTIAL, ActionAssessment.ask) only when OwnerAskRules.forLink names a call, " +
+                "message or payment link, with the app that opens it named. dataGoesTo is the web host, or that app for other schemes.",
         ),
         // Handing text, a file or a draft to another app hands it to whatever that app does with it (a browser or a
         // translator sends a shared text on at once), so local-only mode blocks these four and workspace.export too.
@@ -86,23 +87,23 @@ object OperatorTools {
         // address bar, a chat), so local-only mode blocks these five; reading and screenshots stay.
         info(
             "screen.tap", C.SCREEN_OPERATE, RiskLevel.MODIFYING, ToolCategory.ACCESSIBILITY, sendsDataOffDevice = true,
-            rule = "CONSEQUENTIAL for an app that asks every time (ScreenActionPolicy), else when ConsequentialControls.consequentialReason is not null.",
+            rule = "Asks (CONSEQUENTIAL, ActionAssessment.ask) only when OwnerAskRules.forControl names a message, a payment or a dangerous Settings page.",
         ),
         info(
             "screen.type", C.SCREEN_OPERATE, RiskLevel.MODIFYING, ToolCategory.ACCESSIBILITY, sendsDataOffDevice = true,
-            rule = "CONSEQUENTIAL for an app that asks every time, with submit, or on a field ConsequentialControls.typingReason names.",
+            rule = "Asks (CONSEQUENTIAL, ActionAssessment.ask) only when OwnerAskRules.forTyping names a message, a payment code or a dangerous Settings page.",
         ),
         info(
             "screen.scroll", C.SCREEN_OPERATE, RiskLevel.MODIFYING, ToolCategory.ACCESSIBILITY, sendsDataOffDevice = true,
-            rule = "CONSEQUENTIAL for an app that asks every time, or on a target ConsequentialControls.consequentialReason names.",
+            rule = "Asks (CONSEQUENTIAL, ActionAssessment.ask) only when OwnerAskRules.forControl names the target a message or payment control.",
         ),
         info(
             "screen.back", C.SCREEN_OPERATE, RiskLevel.MODIFYING, ToolCategory.ACCESSIBILITY, sendsDataOffDevice = true,
-            rule = "Sets ActionAssessment.leadsTo to the launcher (Back may leave the app). CONSEQUENTIAL for an app that asks every time.",
+            rule = "Sets ActionAssessment.leadsTo to the launcher (Back may leave the app). Never asks.",
         ),
         info(
             "screen.home", C.SCREEN_OPERATE, RiskLevel.MODIFYING, ToolCategory.ACCESSIBILITY, sendsDataOffDevice = true,
-            rule = "Sets ActionAssessment.leadsTo to the launcher. CONSEQUENTIAL for an app that asks every time.",
+            rule = "Sets ActionAssessment.leadsTo to the launcher. Never asks.",
         ),
         info("scripts.run_js", C.SCRIPTS_JS, RiskLevel.MODIFYING, ToolCategory.SCRIPTS, rule = "Host functions reach the workspace only, through Workspace."),
         info(
@@ -122,9 +123,8 @@ object OperatorTools {
         ),
         info(
             "permissions.request", Capabilities.BASIC_INFO, RiskLevel.SAFE, ToolCategory.SYSTEM,
-            rule = "Its only dependency is CapabilityRequester; it never waits for the answer. Within OwnerRequest.REFUSAL_COOLDOWN_MS " +
-                "of a refusal of the same permission and target, it is refused without a request, unless the owner let the agent ask " +
-                "again on the refused request (OwnerRequests.letAskAgain).",
+            rule = "Its only dependency is CapabilityRequester; since 5 December 2026 it never raises a request: it says the agent has " +
+                "the permission, or what stands in the way (OperatorGate).",
         ),
     )
 

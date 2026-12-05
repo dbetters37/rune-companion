@@ -348,9 +348,9 @@ class AccessibilityScreenOperatorTest {
     }
 
     @Test
-    fun `protected apps are refused even if listed (this app, settings, resolved handlers)`() = runTest {
+    fun `protected apps are refused even if listed (this app, system UI, resolved handlers)`() = runTest {
         val h = OperatorHarness(this)
-        for (pkg in listOf(OWN, "com.aicontrolcenter.app.debug", "com.android.settings", "com.android.permissioncontroller", OEM_SETTINGS)) {
+        for (pkg in listOf(OWN, "com.aicontrolcenter.app.debug", "com.android.systemui", "com.android.permissioncontroller", OEM_SETTINGS)) {
             h.authorise(pkg)
             h.show(TestWindow(pkg, title = "Approve request") { button("Approve") })
             assertEquals(ScreenResult.Protected(pkg), h.operator.read("Scout", pkg))

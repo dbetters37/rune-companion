@@ -102,17 +102,18 @@ import kotlinx.coroutines.withContext
  *    run's extra tools, and authorises nothing: every call goes to the tool executor as before.
  *  - Every model call names the run's agent, task, objective and chat ([CallContext]), so the
  *    gateway counts its tokens and cost against them (Phase 6, K8, K11).
- *  - A model on this phone ([AgentRunRequest.onPhone]) works under the owner's on-phone task limit;
- *    time its call spends waiting for the engine is not counted (the provider waits inside
- *    `WaitClock.pausedWhile`). What would not fit its window is cut in the copy it reads
+ *  - No run has a count of model or tool calls or a time limit of the framework's, for any model
+ *    (the owner's decision of 5 December 2026). The stuck-loop guard ends a run whose model makes
+ *    the same tool call with the same arguments and gets the same answer [Repeats.SAME_CALL_IN_A_ROW]
+ *    times in a row ([RunEnd.STUCK]); the owner's Stop ends any run.
+ *  - A model on this phone ([AgentRunRequest.onPhone]): what would not fit its window is cut in the copy it reads
  *    ([WindowFit]): oldest tool results first, each with a note; the stored transcript stays whole.
  *  - A tool call the output limit cut short ([ToolCallRequest.wasCutOff]) is answered with what
  *    happened and how to make it fit; it is never run and never shown as text. Two such calls in a
  *    row end the run as cut off, with no text: what was written before the call is not an answer.
  *
- * A request can narrow a run, never widen it: [AgentRunRequest.limits] lowers the model call,
- * tool call and time limits for one run (a teammate's short answer, a task with little time
- * left before its deadline); [AgentRunRequest.extraToolIds] adds tools the framework decided
+ * A request can narrow a run, never widen it: [AgentRunRequest.limits] sets a model call,
+ * tool call or time limit for one run (a task with little time left before a deadline); [AgentRunRequest.extraToolIds] adds tools the framework decided
  * on (the team tools inside an objective's task), authorised like the agent's own; the
  * delegation chain is handed to every tool call; JSON output is requested when asked for.
  *
@@ -149,17 +150,11 @@ class AgentRunner(
         synchronized(runningPerAgent) { runningPerAgent[request.agent.id] = (runningPerAgent[request.agent.id] ?: 0) + 1 }
         run.activity = monitor.runStarted(request.agent.id, request.activityLabel ?: "Preparing", request.taskId)
         try {
-            // A model on this phone has no time limit of the framework's (the owner's decision: it is slow, not stuck); the counts
-            // of model and tool calls, the repeat guard and the owner's Stop end a run that goes nowhere. A caller's own limit holds.
-            val timeoutMinutes = limits.taskTimeoutMinutes.coerceAtLeast(1)
-            val frameworkTimeoutMs = if (request.onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else timeoutMinutes * 60_000L
-            val timeoutMs = request.limits.timeoutMs?.coerceIn(1, frameworkTimeoutMs) ?: frameworkTimeoutMs
+            // No time limit of the framework's for any model (the owner's decision of 5 December 2026): the repeat guard and the
+            // owner's Stop end a run that goes nowhere. A caller's own limit (a deadline it has to keep) holds.
+            val timeoutMs = request.limits.timeoutMs?.coerceAtLeast(1) ?: ObjectiveLimits.NO_TIME_LIMIT_MS
             val ending = withPausableTimeout(timeoutMs, timeSource) { run.loop() }
-                ?: Ending(
-                    RunEnd.TIMED_OUT,
-                    if (timeoutMs == frameworkTimeoutMs) "Stopped: the turn ran longer than $timeoutMinutes minutes, the time limit for one task."
-                    else "Stopped: the turn reached its time limit of ${describeDuration(timeoutMs)}.",
-                )
+                ?: Ending(RunEnd.TIMED_OUT, "Stopped: the turn reached its time limit of ${describeDuration(timeoutMs)}.")
             run.closeOpenWork(ending.notice ?: "the turn ended")
             return run.result(ending)
         } finally {
@@ -246,8 +241,9 @@ class AgentRunner(
         }
         private val produced = ArrayList<ChatMessage>()
         private var callContext = CallContext(agent.id, request.taskId, request.rootTaskId, request.purpose, request.conversationId)
-        private val maxModelCalls = limits.maxModelCallsPerTask.coerceAtLeast(1).let { cap -> request.limits.maxModelCalls?.coerceIn(1, cap) ?: cap }
-        private val maxToolCalls = limits.maxToolCallsPerTask.coerceAtLeast(0).let { cap -> request.limits.maxToolCalls?.coerceIn(0, cap) ?: cap }
+        // No count of model or tool calls of the framework's (the owner's decision of 5 December 2026); a caller's own count holds.
+        private val maxModelCalls = request.limits.maxModelCalls?.coerceAtLeast(1) ?: Int.MAX_VALUE
+        private val maxToolCalls = request.limits.maxToolCalls?.coerceAtLeast(0) ?: Int.MAX_VALUE
         private val budget = request.callBudget?.also { it.limits(maxModelCalls, maxToolCalls) }
 
         private var modelCalls = 0
@@ -278,7 +274,7 @@ class AgentRunner(
         /** Model calls in a row whose tool call was cut short by the output limit ([ToolCallRequest.wasCutOff]). */
         private var cutCallsInARow = 0
 
-        /** The last tool call with its result, and how many times in a row it came back the same (on-phone repeat guard). */
+        /** The last tool call with its result, and how many times in a row it came back the same (the stuck-loop guard). */
         private var lastCallAndResult: String? = null
         private var sameInARow = 0
 
@@ -287,7 +283,7 @@ class AgentRunner(
                 val chargedModelCalls = budget?.chargedModelCalls ?: 0
                 if (modelCalls + chargedModelCalls >= maxModelCalls) {
                     val helpers = if (chargedModelCalls > 0) " and $chargedModelCalls by teammates answering its questions" else ""
-                    return Ending(RunEnd.MODEL_CALL_LIMIT, "Stopped after $modelCalls model calls$helpers, the limit for one task.")
+                    return Ending(RunEnd.MODEL_CALL_LIMIT, "Stopped after $modelCalls model calls$helpers, the limit set for this turn.")
                 }
                 val profile = when (val now = current()) {
                     is Outcome.Stop -> return now.ending
@@ -430,7 +426,7 @@ class AgentRunner(
                 val chargedToolCalls = budget?.chargedToolCalls ?: 0
                 if (!opening && toolCalls + chargedToolCalls >= maxToolCalls) {
                     val helpers = if (chargedToolCalls > 0) " and $chargedToolCalls by teammates answering its questions" else ""
-                    return Ending(RunEnd.TOOL_CALL_LIMIT, "Stopped after $toolCalls tool calls$helpers, the limit for one task.")
+                    return Ending(RunEnd.TOOL_CALL_LIMIT, "Stopped after $toolCalls tool calls$helpers, the limit set for this turn.")
                 }
                 val profile = when (val now = current()) {
                     is Outcome.Stop -> return now.ending
@@ -468,14 +464,12 @@ class AgentRunner(
                 val stored = references.storedForm(execution)?.let { ChatMessage.toolResult(call.id, call.name, it, isError = false) } ?: result
                 append(result, null, null, stored)
                 listener.onToolFinished(execution)
-                // A model on this phone that has no time limit must not go round in circles until its call count runs out: the same
-                // call with the same arguments, answered the same way, several times in a row is a loop, and the run ends with it.
-                if (request.onPhone) {
-                    val key = call.name + '\u0000' + call.arguments.toString() + '\u0000' + execution.outcome.content
-                    sameInARow = if (key == lastCallAndResult) sameInARow + 1 else 1
-                    lastCallAndResult = key
-                    if (sameInARow >= Repeats.SAME_CALL_IN_A_ROW) return Ending(RunEnd.TOOL_CALL_LIMIT, Repeats.NOTICE)
-                }
+                // The stuck-loop guard, for every model (no count or time limit ends a run any more): the same call with the same
+                // arguments, answered the same way, several times in a row is a loop, and the run ends with it.
+                val key = call.name + '\u0000' + call.arguments.toString() + '\u0000' + execution.outcome.content
+                sameInARow = if (key == lastCallAndResult) sameInARow + 1 else 1
+                lastCallAndResult = key
+                if (sameInARow >= Repeats.SAME_CALL_IN_A_ROW) return Ending(RunEnd.STUCK, Repeats.NOTICE)
             }
             return null
         }
@@ -613,6 +607,6 @@ class AgentRunner(
     internal object Repeats {
         /** The same tool call, answered the same way, this many times in a row ends the run. */
         const val SAME_CALL_IN_A_ROW = 3
-        const val NOTICE = "Stopped: it made the same tool call $SAME_CALL_IN_A_ROW times in a row and got the same answer each time, so it was not getting anywhere."
+        const val NOTICE = "Stopped because it was going round in circles: it made the same tool call $SAME_CALL_IN_A_ROW times in a row and got the same answer each time."
     }
 }

@@ -340,7 +340,7 @@ class DefaultAgentChat(
                 // The gateway has already logged the failed model call.
                 failed(id, agent.id, "${agent.name} could not answer. ${run.notice}", run.error?.retryable ?: false, log = false)
             }
-            RunEnd.REFUSED, RunEnd.MODEL_CALL_LIMIT, RunEnd.TOOL_CALL_LIMIT, RunEnd.TIMED_OUT ->
+            RunEnd.REFUSED, RunEnd.MODEL_CALL_LIMIT, RunEnd.TOOL_CALL_LIMIT, RunEnd.TIMED_OUT, RunEnd.STUCK ->
                 failed(id, agent.id, run.notice ?: "The turn was stopped.", retryable = false, log = true)
             // The owner switched the agent off or deleted it: their decision, not a failure, and the note says so.
             RunEnd.STOPPED_BY_OWNER -> stoppedByOwner(id, agent.id, run.notice ?: "Stopped: ${agent.name} was switched off.")

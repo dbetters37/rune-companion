@@ -200,19 +200,21 @@ class ProviderWaitTest {
     }
 
     @Test
-    fun `the objective's own time limit ends a wait, and the task says what it was waiting for`() = runTest {
+    fun `no time limit ends a wait - the task keeps saying what it waits for until the owner stops it`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 5) }.setUp()
         team.script.work = { ScriptStep.Fail(LlmException.Server("Service unavailable", 503)) }
         val objective = team.start()
         repeat(10) { team.pass(MINUTE_MS) }
-        team.settle()
 
-        val work = team.work(objective.id).single()
-        assertEquals(TaskStatus.CANCELLED, work.status)
-        assertEquals(0, work.attempt)
-        assertEquals("Stopped: the objective reached its time limit of 5 minutes. It was waiting: Test server on this phone is not answering.", work.error)
-        val ended = team.objective(objective.id)
-        assertTrue(ended.status.isFinished, ended.statusDetail)
+        val waiting = team.work(objective.id).single()
+        assertEquals(TaskStatus.QUEUED, waiting.status, "ten minutes on, an old five-minute setting has stopped nothing")
+        assertEquals(0, waiting.attempt, "waiting for the provider uses no attempt")
+        assertTrue(waiting.statusDetail!!.startsWith("Waiting: Test server on this phone is not answering"), waiting.statusDetail)
+        assertEquals(TaskStatus.RUNNING, team.objective(objective.id).status)
+
+        team.orchestrator.cancel(objective.id)
+        team.settle()
+        assertTrue(team.objective(objective.id).status.isFinished)
         assertNull(team.orchestrator.timedWaits.nextDueAt.value)
     }
 

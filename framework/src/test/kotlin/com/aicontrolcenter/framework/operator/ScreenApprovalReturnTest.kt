@@ -147,55 +147,25 @@ class ScreenApprovalReturnTest {
     }
 
     @Test
-    fun `a read allowed just this once in the app runs once the app is back`() = runTest {
+    fun `a read runs without asking - no permission is asked any more`() = runTest {
         val w = world(this, ScreenActionPolicy.ASK_EVERY_ACTION, "screen.read")
-        val call = async { w.executor.execute(ToolCallRequest("r1", "screen_read", json()), w.broker.context()) }
-        runCurrent()
-        val ask = w.broker.pending()
-        assertEquals(OwnerRequestKind.PERMISSION, ask.kind)
-        answerInApp(w, back = 3_000) { w.broker.owner.grant(ask.id, GrantScope.ONCE) }
-        val done = call.await()
+        val done = w.executor.execute(ToolCallRequest("r1", "screen_read", json()), w.broker.context())
         assertEquals(ToolCallEnd.OK, done.end, done.outcome.content)
         assertTrue("Chat with Sam" in done.outcome.content, done.outcome.content)
+        assertTrue(w.broker.allRequests().isEmpty())
     }
 
     @Test
-    fun `an always for one waiting read lets the other waiting read go on too, each once the app is back`() = runTest {
-        // Two tasks of the agent wait for the same permission on the same app (INT-5). The owner answers one of the
-        // two questions inside this app; both reads then wait for the operated app to be in front again (A1).
-        val w = world(this, ScreenActionPolicy.ASK_EVERY_ACTION, "screen.read")
-        val first = async { w.executor.execute(ToolCallRequest("r1", "screen_read", json()), w.broker.context(task = "tsk_a")) }
-        val second = async { w.executor.execute(ToolCallRequest("r2", "screen_read", json()), w.broker.context(task = "tsk_b")) }
-        runCurrent()
-        val (asked, other) = w.broker.requests.observePending().first()
-        assertEquals(listOf(OwnerRequestKind.PERMISSION, OwnerRequestKind.PERMISSION), listOf(asked.kind, other.kind))
-
-        answerInApp(w, back = 3_000) { w.broker.owner.grant(asked.id, GrantScope.ALWAYS) }
-
-        val one = first.await()
-        val two = second.await()
-        assertEquals(ToolCallEnd.OK, one.end, one.outcome.content)
-        assertEquals(ToolCallEnd.OK, two.end, two.outcome.content)
-        assertTrue("Chat with Sam" in two.outcome.content, two.outcome.content)
-        val settled = assertNotNull(w.broker.requests.get(other.id))
-        assertEquals(OwnerRequestStatus.APPROVED, settled.status)
-        assertEquals(GrantScope.ONCE, settled.decisionScope, "the other question is settled for its own call; the lasting grant is the one the owner gave")
-        assertTrue(w.broker.requests.observePending().first().isEmpty())
-    }
-
-    @Test
-    fun `a tap allowed just this once and then approved runs once the app is back`() = runTest {
+    fun `a Send tap asks one approval, with no permission first, and runs once the app is back`() = runTest {
         val w = world(this, ScreenActionPolicy.ASK_EVERY_ACTION, "screen.tap")
         val call = tapSend(w)
-        val ask = w.broker.pending()
-        assertEquals(OwnerRequestKind.PERMISSION, ask.kind)
-        answerInApp(w, back = 1_000) { w.broker.owner.grant(ask.id, GrantScope.ONCE) }
         val approval = w.broker.pending()
         assertEquals(OwnerRequestKind.APPROVAL, approval.kind)
         answerInApp(w, back = 1_000) { w.broker.owner.approve(approval.id) }
         val done = call.await()
         assertEquals(ToolCallEnd.OK, done.end, done.outcome.content)
         assertEquals(1, w.taps.size)
+        assertEquals(1, w.broker.allRequests().size)
     }
 
     @Test

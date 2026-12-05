@@ -20,8 +20,8 @@ import com.aicontrolcenter.framework.agents.RunLimits
  * transaction as the review's completion, with the next step ([ReviewPolicy]) already decided:
  * accepted, back to its author for a revision or a new attempt, or on to the Director.
  *
- * When a review cannot be done at all (no reviewer can run, its runs keep failing, the task
- * limit is reached), the result is used as it is and the task's status line says that it was
+ * When a review cannot be done at all (no reviewer can run, its runs keep failing the same way,
+ * a task limit the owner set is reached), the result is used as it is and the task's status line says that it was
  * not reviewed and why, so the final document can say so. Holding back a finished result
  * because nobody could check it would lose work the owner asked for.
  *
@@ -51,6 +51,11 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
             is Readiness.NotReady -> {
                 if (choice.transient) {
                     ctx.waitForProvider(rt, review, ProviderWaits.named(choice.provider, "The provider"), null, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING))
+                    return
+                }
+                // Local-only mode stops the reviewer's cloud model: the objective pauses and says so once, using no attempt.
+                if (choice.localOnly) {
+                    ctx.pauseForLocalOnly(rt, "Nobody could review \"${reviewed.title}\": ${choice.reason}.")
                     return
                 }
                 return couldNotReview(rt, review, reviewed, kind, choice.reason)
@@ -143,7 +148,8 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         )
         return when (selection) {
             is Selection.Chosen -> ctx.steps.prepare(selection.agent.id)
-            is Selection.NoneSuitable -> Readiness.NotReady(selection.reason)
+            is Selection.NoneSuitable -> (assigned as? Readiness.NotReady)?.takeIf { it.localOnly }?.let { Readiness.NotReady(it.reason, localOnly = true) }
+                ?: Readiness.NotReady(selection.reason)
         }
     }
 
@@ -262,8 +268,10 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
 
     private suspend fun runFailed(rt: ObjectiveRuntime, review: TaskRecord, reviewed: TaskRecord, kind: ReviewKind, result: StepResult, maxAttempts: Int) {
         val reason = result.failure ?: "The review did not produce an answer."
+        // No count of attempts; the stuck guard stops a review that fails the same way several times in a row.
+        val stuck = rt.failedTheSameWay(review.id, reason) >= WorkSteps.SAME_FAILURE_IN_A_ROW
         val retried = ctx.change(rt, review.id, setOf(TaskStatus.RUNNING)) {
-            if (it.attempt + 1 < maxAttempts) it.copy(status = TaskStatus.QUEUED, attempt = it.attempt + 1, error = reason, statusDetail = "Trying the review again. $reason")
+            if (!stuck && it.attempt + 1 < maxAttempts) it.copy(status = TaskStatus.QUEUED, attempt = it.attempt + 1, error = reason, statusDetail = "Trying the review again. $reason")
             else it
         }
         if (retried != null && retried.status == TaskStatus.QUEUED) {

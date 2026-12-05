@@ -25,8 +25,41 @@ enum class RiskLevel {
     /** Changes data in a way the owner can see and undo. */
     MODIFYING,
 
-    /** Hard to undo, or reaches other people, money or installed software. Always confirmed by the owner. */
+    /**
+     * Hard to undo, or reaches other people, money or installed software. A label for the owner's log and screens: it does
+     * not decide whether the owner is asked; only [ActionAssessment.ask] does ([OwnerAsk]).
+     */
     CONSEQUENTIAL,
+}
+
+/**
+ * The only reasons a call waits for the owner's yes: the owner's rule of 27 November 2026, applied everywhere on
+ * 5 December 2026. Everything else an agent's tools allow runs without asking (and is logged). Set by a tool's
+ * assessment ([ActionAssessment.ask]); the permission broker asks exactly when it is set.
+ */
+enum class OwnerAsk(
+    /** Why the owner is asked, as a phrase for the owner ("it sends a message to another person"). */
+    val because: String,
+) {
+    /** A text message, a phone call, an email or any other message to another person. */
+    MESSAGE("it sends a message to another person (a text, a call, an email or a chat message)"),
+
+    /** Buying or paying for anything, in any app. */
+    PAYMENT("it buys or pays for something"),
+
+    /** Factory reset, screen lock and passwords, removing accounts, or giving other apps special powers in Settings. */
+    DANGEROUS_SETTING("it changes a dangerous setting (reset, screen lock and passwords, accounts, or special powers for other apps)"),
+
+    /** Only while the owner's own setting "Ask me before each shell command" is on. */
+    OWNER_SETTING("you turned on \"Ask me before each shell command\" in Settings"),
+    ;
+
+    /** The sentence agents are told up front (system prompt and tool descriptions). */
+    companion object {
+        const val AGENT_RULE: String =
+            "You do not need permission for anything except messages to people, purchases/payments and dangerous settings; " +
+                "those wait for the owner."
+    }
 }
 
 enum class ToolCategory { SYSTEM, MEMORY, COMMUNICATION, WORKSPACE, FILES, MEDIA, APPS, BROWSER, ACCESSIBILITY, SCRIPTS, WEB }
@@ -88,6 +121,11 @@ data class ActionAssessment(
      * for a HOME action). The broker refuses the call unless that app is authorised too.
      */
     val leadsTo: String? = null,
+    /**
+     * Why this call must wait for the owner's yes, or null: it runs without asking. Only the three cases of the owner's
+     * rule ([OwnerAsk]) and the owner's own shell setting set it.
+     */
+    val ask: OwnerAsk? = null,
 )
 
 /**

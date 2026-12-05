@@ -18,7 +18,6 @@ import com.aicontrolcenter.framework.operator.OperatorFixture.Companion.json
 import com.aicontrolcenter.framework.operator.OwnerAttentionGate
 import com.aicontrolcenter.framework.operator.OwnerQuestions
 import com.aicontrolcenter.framework.operator.OwnerWaitLedger
-import com.aicontrolcenter.framework.operator.PermissionBroker
 import com.aicontrolcenter.framework.orchestration.TeamScript.Companion.planJson
 import com.aicontrolcenter.framework.orchestration.TeamScript.Companion.task
 import com.aicontrolcenter.framework.orchestration.TeamScript.Companion.titleOf
@@ -39,14 +38,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Phase 6, rule 32 (security review of wave 2a, SEC-W2A-1): the owner's answer to a question
- * leaves the task that asked (to the task that delegated it, to the tasks that depend on it, and
- * to the Director's synthesis), so each of those asks the owner before its first call that may
- * send information off the phone. Over a real objective, the real broker and the real question tool.
+ * The owner's answer to a question leaves the task that asked (to the task that delegated it, to
+ * the tasks that depend on it, and to the Director's synthesis). Rule 32 once made each of those ask
+ * the owner before its first call that may send information off the phone; the ask-only rule
+ * (5 December 2026) removed that question: such calls now run without asking, and are logged. Over
+ * a real objective, the real broker and the real question tool.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AnswerReachTest {
-    /** A SAFE tool, granted by default, that sends what it is given off the phone: only rule 32 asks for it. */
+    /** A SAFE tool, granted by default, that sends what it is given off the phone: rule 32 once asked for it. */
     private class SendOut : Tool {
         val sent = CopyOnWriteArrayList<String>()
         override val spec = ToolSpec(
@@ -92,21 +92,17 @@ class AnswerReachTest {
         test.runCurrent()
     }
 
-    /** The call waiting now is [title]'s after-answer approval; the owner approves it. */
-    private suspend fun TeamFixture.approveAfterAnswer(objective: com.aicontrolcenter.core.tasks.TaskRecord, title: String, sendOut: SendOut) {
-        val approval = pending()
-        assertEquals(OwnerRequestKind.APPROVAL, approval.kind, "the call of \"$title\" waits for the owner")
-        assertEquals(PermissionBroker.AFTER_ANSWER, approval.details.first())
-        val task = byTitle(objective.id, title)
-        assertEquals(task.id, approval.taskId)
-        assertTrue(task.id.value !in sendOut.sent, "nothing was sent before the owner saw it")
-        world.ownerRequests.approve(approval.id)
+    /** Nothing waits for the owner: the call of [title] went on without an after-answer approval. */
+    private suspend fun TeamFixture.noApprovalFor(objective: com.aicontrolcenter.core.tasks.TaskRecord, title: String) {
         test.advanceTimeBy(5_000)
         test.runCurrent()
+        val waiting = world.requests.observePending().first()
+        assertTrue(waiting.none { it.kind == OwnerRequestKind.APPROVAL }, "the call of \"$title\" did not wait for the owner: $waiting")
+        byTitle(objective.id, title)
     }
 
     @Test
-    fun `the task that depends on the one that asked, and the synthesis, each ask before sending anything off the phone`() = runTest {
+    fun `the task that depends on the one that asked, and the synthesis, send off the phone without asking`() = runTest {
         val (team, sendOut) = team()
         team.script.plan = { _, _ ->
             ScriptStep.Reply(
@@ -134,15 +130,15 @@ class AnswerReachTest {
         // "Fetch the report" has the owner's answer in its brief.
         val brief = team.script.seenBy(OrchestrationProtocol.TASK).last { titleOf(it.brief) == "Fetch the report" }.brief
         assertTrue(brief.lines().any { "482913" in it }, brief)
-        team.approveAfterAnswer(objective, "Fetch the report", sendOut)
-        team.approveAfterAnswer(objective, "Final result", sendOut)
+        team.noApprovalFor(objective, "Fetch the report")
+        team.noApprovalFor(objective, "Final result")
         team.settle()
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
         assertEquals(2, sendOut.sent.size)
     }
 
     @Test
-    fun `the task that delegated the work in which the owner answered asks before sending anything off the phone`() = runTest {
+    fun `the task that delegated the work in which the owner answered sends off the phone without asking`() = runTest {
         val (team, sendOut) = team()
         team.world.agents.upsert(team.world.agents.get(team.researcher.id)!!.copy(delegation = DelegationPolicy(canDelegate = true, canRequestAssistance = true, maxDepth = 3)))
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", skills = listOf("research"))))) }
@@ -164,7 +160,7 @@ class AnswerReachTest {
         advanceTimeBy(5_000)
         runCurrent()
         team.answer()
-        team.approveAfterAnswer(objective, "Find apps", sendOut)
+        team.noApprovalFor(objective, "Find apps")
         team.settle()
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
         assertEquals(listOf(team.byTitle(objective.id, "Find apps").id.value), sendOut.sent.toList())

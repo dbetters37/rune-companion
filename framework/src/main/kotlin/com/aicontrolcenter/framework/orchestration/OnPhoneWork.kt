@@ -17,14 +17,11 @@ import kotlinx.coroutines.sync.Mutex
  * while an objective runs.
  *
  * What holds where (the rule is always "the model in use"):
- *  - a step whose own model is on the phone: no tools on calls that only answer, the short briefs,
- *    the on-phone task time limit, the plan's cap when it is the Director's;
- *  - a task whose author or reviewer is on the phone: the on-phone number of revision rounds;
+ *  - a step whose own model is on the phone: no tools on calls that only answer, the short briefs;
+ *    no count or time limit, as for every model (the owner's decision of 5 December 2026);
  *  - an objective with any switched-on agent on the phone: at most one of its tasks at a time among
  *    those whose agent is on the phone;
- *  - a team whose every switched-on agent is on the phone ([all], what "Use my on-phone team" makes):
- *    no objective time limit. One agent on the phone beside a cloud team does not lift the limit of
- *    the cloud models' work.
+ *  - a team whose every switched-on agent is on the phone ([all], what "Use my on-phone team" makes).
  */
 internal class OnPhoneSide(private val agents: Set<AgentId>, val limits: OnPhoneLimits, private val enabledAgents: Int = agents.size) {
     /** Some switched-on agent of the team works on a model on this phone. */

@@ -66,19 +66,21 @@ class RoutineRunReachesBrokerTest {
         val denied = assertIs<Authorization.Denied>(f.broker.authorize(f.tap, f.assessment(RiskLevel.MODIFYING, constraint = f.inNotes), f.context()))
         assertEquals(ObjectiveOptions.SCREEN_ACTIONS_NOT_ALLOWED, denied.reason)
         assertTrue(f.allRequests().isEmpty(), "nothing is put to the owner")
-        // Any other permission is asked as for an objective the owner started, with the routine's time-out.
-        val write = f.start(f.writeFolder, f.assessment(RiskLevel.MODIFYING))
+        // A call on the owner's list asks as in an objective the owner started, with the routine's time-out; others just run.
+        assertIs<Authorization.Allowed>(f.broker.authorize(f.writeFolder, f.assessment(RiskLevel.MODIFYING), f.context()))
+        val send = f.start(f.writeFolder, f.assessment(RiskLevel.CONSEQUENTIAL))
         val request = f.pending()
         assertEquals(OperatorCapabilities.FOLDERS_WRITE, request.capability)
         assertEquals(90 * BrokerFixture.MINUTE, request.expiresAt - request.createdAt)
-        write.cancel()
+        send.cancel()
     }
 
     @Test
-    fun `a routine the owner ticked asks for screens as an objective started by hand does`() = runTest {
+    fun `a routine the owner ticked uses screens as an objective started by hand does`() = runTest {
         val f = ranRoutine(draft(screens = true))
-        val call = f.start(f.tap, f.assessment(RiskLevel.MODIFYING, constraint = f.inNotes))
+        assertIs<Authorization.Allowed>(f.broker.authorize(f.tap, f.assessment(RiskLevel.MODIFYING, constraint = f.inNotes), f.context()))
+        val send = f.start(f.tap, f.assessment(RiskLevel.CONSEQUENTIAL, constraint = f.inNotes))
         assertEquals(OperatorCapabilities.SCREEN_OPERATE, f.pending().capability)
-        call.cancel()
+        send.cancel()
     }
 }

@@ -72,7 +72,11 @@ fun PermissionsTab(state: PermissionsUiState, actions: PermissionsActions) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (state.allowedForEveryone.isNotEmpty()) {
-                    Caption("Every agent may, without asking: ${state.allowedForEveryone.joinToString(", ")}.")
+                    Caption(
+                        "Every agent may, without asking, use whatever its switched-on tools need: " +
+                            "${state.allowedForEveryone.joinToString(", ")}. Only messages to people, buying or paying, and dangerous " +
+                            "settings ask you first. The permissions listed below were given by earlier versions and are no longer needed.",
+                    )
                 }
                 AgentFilter(state.agents, state.selected, actions.onSelect)
             }
@@ -101,7 +105,7 @@ fun PermissionsTab(state: PermissionsUiState, actions: PermissionsActions) {
         ConfirmDialog(
             title = "Remove all of ${confirming.agent.name}'s permissions?",
             message = "${plural(confirming.grants.size, "permission")} end now, including any for a task in progress. " +
-                "${confirming.agent.name} asks you again when it needs one. Its tools stay switched on.",
+                "Agents have every permission their tools need, so this changes nothing ${confirming.agent.name} can do. Its tools stay switched on.",
             confirmLabel = "Remove all",
             destructive = true,
             icon = AppIcons.Key,

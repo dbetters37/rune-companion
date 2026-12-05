@@ -126,12 +126,12 @@ class PermissionsViewModel(
     fun select(agentId: AgentId?) = local.update { it.copy(selected = agentId) }
 
     fun revoke(id: GrantId) = run {
-        if (grants.revoke(id)) "Removed. The agent asks you again the next time it needs this." else "That permission had already ended. Nothing changed."
+        if (grants.revoke(id)) "Removed. Agents have every permission their tools need, so this changes nothing they can do." else "That permission had already ended. Nothing changed."
     }
 
     fun revokeAll(agentId: AgentId) = run {
         val count = grants.revokeAll(agentId)
-        if (count == 0) "Nothing to remove." else "${plural(count, "permission")} removed. The agent asks you again when it needs one."
+        if (count == 0) "Nothing to remove." else "${plural(count, "permission")} removed. Agents have every permission their tools need, so this changes nothing they can do."
     }
 
     fun messageShown() = local.update { it.copy(message = null) }

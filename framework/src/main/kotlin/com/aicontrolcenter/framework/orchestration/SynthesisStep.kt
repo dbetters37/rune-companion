@@ -34,6 +34,11 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
                     ctx.waitForProvider(rt, synthesis, ProviderWaits.named(readiness.provider, "The provider"), null, setOf(TaskStatus.QUEUED))
                     return
                 }
+                // Local-only mode stops the Director's cloud model: the objective pauses and says so once, using no attempt.
+                if (readiness.localOnly) {
+                    ctx.pauseForLocalOnly(rt, "The Director cannot write the final result: ${readiness.reason}.")
+                    return
+                }
                 return fail(rt, synthesis, "The Director cannot write the final result: ${readiness.reason}.", limits.maxTaskAttempts, retry = false)
             }
         }
@@ -95,8 +100,10 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
         (ctx.tasks.get(objective.id)?.deadlineAt ?: objective.deadlineAt)?.let { ctx.clock.now() < it } ?: true
 
     private suspend fun fail(rt: ObjectiveRuntime, synthesis: TaskRecord, reason: String, maxAttempts: Int, retry: Boolean) {
+        // No count of attempts; the stuck guard stops a synthesis that fails the same way several times in a row.
+        val stuck = retry && rt.failedTheSameWay(synthesis.id, reason) >= WorkSteps.SAME_FAILURE_IN_A_ROW
         val stored = ctx.change(rt, synthesis.id, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING)) {
-            if (retry && it.attempt + 1 < maxAttempts) it.copy(status = TaskStatus.QUEUED, attempt = it.attempt + 1, error = reason, statusDetail = "Trying again. $reason")
+            if (retry && !stuck && it.attempt + 1 < maxAttempts) it.copy(status = TaskStatus.QUEUED, attempt = it.attempt + 1, error = reason, statusDetail = "Trying again. $reason")
             else it.copy(status = TaskStatus.FAILED, error = reason, statusDetail = reason, finishedAt = ctx.clock.now())
         } ?: return
         ctx.journal.taskChanged(stored, if (stored.status == TaskStatus.FAILED) "Synthesis failed" else "Synthesis will be retried", Severity.WARNING)

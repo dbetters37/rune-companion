@@ -15,8 +15,8 @@ import java.util.concurrent.FutureTask
 /**
  * Builds [ProtectedPackages] for this device at start-up: the static floor
  * ([ConsequentialControls.PROTECTED_PACKAGES] and this app) plus every app that handles one of
- * [ConsequentialControls.PROTECTED_HANDLER_ACTIONS] here (OEM settings, installers, permission and
- * device-admin screens), plus the default autofill service, which is the password manager or
+ * [ConsequentialControls.PROTECTED_HANDLER_ACTIONS] here (installers, permission screens, file
+ * pickers), plus the default autofill service, which is the password manager or
  * credential provider the owner chose.
  *
  * The lock screen has no package of its own to resolve (it is part of the system UI, which the
@@ -36,7 +36,14 @@ object ProtectedPackagesResolver {
             }
         }
         defaultAutofillService(app)?.let(found::add)
-        return ProtectedPackages(ownPackage = app.packageName, resolved = found)
+        // The Settings app is operated like any authorised app since 5 December 2026; its dangerous pages ask the owner.
+        val settings = sortedSetOf<String>()
+        try {
+            pm.activitiesFor(QueriedIntent.SETTINGS.intent()).mapNotNullTo(settings) { it.activityInfo?.packageName }
+        } catch (_: RuntimeException) {
+            // The static list of Settings packages still applies.
+        }
+        return ProtectedPackages(ownPackage = app.packageName, resolved = found, settings = settings - found)
     }
 
     suspend fun resolveOn(context: Context, dispatcher: CoroutineDispatcher = Dispatchers.IO): ProtectedPackages =

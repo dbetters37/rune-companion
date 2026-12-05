@@ -167,8 +167,15 @@ data class OperatorAppUi(
     val policy: ScreenActionPolicy = ScreenActionPolicy.ASK_EVERY_ACTION,
 )
 
-/** The two ways an authorised app's screen actions can ask the owner, in the owner's words. */
+/** When an authorised app's screen actions ask the owner, in the owner's words. */
 object ScreenPolicyText {
+    /** The one rule since 5 December 2026: no per-app choice. */
+    fun rule(app: String): String =
+        "Agents tap, type and scroll in $app without asking you. They ask you first only before sending a message, calling, " +
+            "buying or paying, recognised by words on the control or its screen (Send, Call, Buy, Pay…), a price or a code field. " +
+            "A control worded some other way can be missed. Password fields are never typed into."
+
+    /** The per-app setting of versions before 5 December 2026, as the activity log of that time named it. */
     fun title(policy: ScreenActionPolicy): String = when (policy) {
         ScreenActionPolicy.ASK_EVERY_ACTION -> "Ask before every action"
         ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY -> "Ask only before buying, sending, deleting and similar"
@@ -350,10 +357,10 @@ class ScreenControlViewModel(
         "Stopped. No agent can read or use any app's screen until you resume."
     }
 
-    /** Lets agents use authorised apps again, each still with its permission. */
+    /** Lets agents use authorised apps again. */
     fun resume() = run {
         control.resume()
-        "Resumed. Agents can use the authorised apps again, with your permission."
+        "Resumed. Agents can use the authorised apps again."
     }
 
     /** Opens the picker with the phone's launchable apps. */
@@ -405,14 +412,10 @@ class ScreenControlViewModel(
         }
     }
 
-    /** Sets how often [packageName]'s screen actions ask the owner. */
+    /** Stores the per-app setting of earlier versions; since 5 December 2026 it no longer changes what asks. */
     fun setPolicy(packageName: String, policy: ScreenActionPolicy) = run {
         val app = apps.setPolicy(packageName, policy) ?: return@run "That app is not authorised any more."
-        when (policy) {
-            ScreenActionPolicy.ASK_EVERY_ACTION -> "Every action in ${app.label} asks you first now."
-            ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY ->
-                "Only actions recognised as buying, sending, deleting and similar ask you first in ${app.label} now."
-        }
+        ScreenPolicyText.rule(app.label)
     }
 
     /** Removes every permission for the app, then takes it off the list. */

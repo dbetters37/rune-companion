@@ -20,6 +20,7 @@ import com.aicontrolcenter.core.llm.TokenUsage
 import com.aicontrolcenter.core.registry.Locality
 import com.aicontrolcenter.core.registry.ModelCapabilities
 import com.aicontrolcenter.core.tools.ToolOutcome
+import com.aicontrolcenter.framework.agents.AgentRunner
 import com.aicontrolcenter.framework.LambdaTool
 import com.aicontrolcenter.framework.StreamingClient
 import com.aicontrolcenter.framework.TestWorld
@@ -480,24 +481,26 @@ class AgentChatTest {
     }
 
     @Test
-    fun `a turn stopped by a limit fails visibly and leaves a history the next turn can use`() = runTest {
+    fun `a turn stopped by the stuck guard fails visibly and leaves a history the next turn can use`() = runTest {
         val world = TestWorld(scope = this)
+        // An old low setting is not read: only the repeat of the same call with the same answer stops the turn.
         world.settings.update { it.copy(maxModelCallsPerTask = 2) }
-        val client = ScriptedLlmClient { _, index -> if (index < 2) ScriptStep.Calls(listOf(call("call_$index"))) else ScriptStep.Reply("Now I answer.") }
-        val conversation = world.conversation(client)
+        world.register(LambdaTool("check") { ToolOutcome.success("Nothing new.") })
+        val client = ScriptedLlmClient { _, index -> if (index < 3) ScriptStep.Calls(listOf(call("call_$index", "test_check"))) else ScriptStep.Reply("Now I answer.") }
+        val conversation = world.conversation(client, tools = setOf(ToolId("test.check")))
 
-        val stopped = assertIs<TurnResult.Failed>(world.chat.send(conversation.id, "Keep checking the time"))
+        val stopped = assertIs<TurnResult.Failed>(world.chat.send(conversation.id, "Keep checking"))
 
-        assertEquals(TurnResult.Failed("Stopped after 2 model calls, the limit for one task.", retryable = false), stopped)
+        assertEquals(TurnResult.Failed(AgentRunner.Repeats.NOTICE, retryable = false), stopped)
         val entries = world.entries(conversation)
         assertEquals(
-            listOf(ChatRole.USER, ChatRole.ASSISTANT, ChatRole.TOOL, ChatRole.ASSISTANT, ChatRole.TOOL, ChatRole.SYSTEM),
+            listOf(ChatRole.USER, ChatRole.ASSISTANT, ChatRole.TOOL, ChatRole.ASSISTANT, ChatRole.TOOL, ChatRole.ASSISTANT, ChatRole.TOOL, ChatRole.SYSTEM),
             entries.map { it.message.role },
         )
         assertEquals(stopped.message, entries.last().error)
 
         assertEquals(TurnResult.Completed("Now I answer.", TokenUsage(10, 5), modelCalls = 1, toolCalls = 0), world.chat.send(conversation.id, "And?"))
-        val resumed = client.requests[2].messages.drop(1)
+        val resumed = client.requests[3].messages.drop(1)
         assertEquals(entries.dropLast(1).map { it.message } + ChatMessage.user("And?"), resumed)
     }
 

@@ -61,11 +61,12 @@ class QueriesManifestTest {
     private val protectedPackages: Set<String> = ConsequentialControls.PROTECTED_PACKAGES - "android"
 
     @Test
-    fun `package entries are exactly the catalog, the companion packages and the protected packages`() {
+    fun `package entries are exactly the catalog, the companion packages, the protected packages and Settings`() {
         val declared = queries.children("package").mapNotNull { it.android("name") }
         assertEquals(declared.size, declared.toSet().size, "duplicate <package> entries")
         assertEquals(
-            (KnownAiApps.packageNames + CompanionPackages.notInCatalog + protectedPackages).distinct().sorted(),
+            // Plus Android's own Settings app: no longer protected (5 December 2026), still queried to tell it apart.
+            (KnownAiApps.packageNames + CompanionPackages.notInCatalog + protectedPackages + "com.android.settings").distinct().sorted(),
             declared.sorted(),
         )
     }

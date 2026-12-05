@@ -23,10 +23,13 @@ internal sealed interface ReviewStep {
  * is the same however often it is made (after a restart, for example).
  *
  *  - Approved: the result is accepted.
- *  - Revise: the author revises, up to [maxRevisionRounds] rounds. When the rounds are used up,
- *    or the reviewer asks for the same changes as in the previous round (the author did not or
- *    would not make them: a disagreement), the Director arbitrates.
- *  - Rejected: a new attempt with the issues, while attempts are left; then the Director arbitrates.
+ *  - Revise: the author revises. There is no count of rounds by default (the owner's decision of
+ *    5 December 2026; [maxRevisionRounds] is [com.aicontrolcenter.core.tasks.ObjectiveLimits.NO_COUNT_LIMIT]).
+ *    When the reviewer asks for the same changes as in an earlier round (the author did not or
+ *    would not make them: a disagreement), the Director arbitrates; so it does when an older
+ *    limit of rounds, if one is given, is used up.
+ *  - Rejected: a new attempt with the issues. When the reviewer rejects it again for the same
+ *    reasons, or an older limit of attempts is used up, the Director arbitrates.
  *  - An unreadable verdict counts as "revise" once; a second one goes to the Director.
  *
  * [work] is the task before [verdict] was added to its reviews.
@@ -42,18 +45,25 @@ internal object ReviewPolicy {
         return when (verdict.decision) {
             ReviewDecision.APPROVED -> ReviewStep.Accept
             ReviewDecision.REVISE -> {
-                val previous = work.reviews.lastOrNull()
+                // Any earlier round, not just the last: a reviewer going round a circle of requests is stopped too.
+                val asked = work.reviews.filter { it.decision == ReviewDecision.REVISE }
                 when {
-                    !unreadable && previous?.decision == ReviewDecision.REVISE && sameIssues(previous.issues, verdict.issues) ->
+                    !unreadable && asked.any { sameIssues(it.issues, verdict.issues) } ->
                         ReviewStep.Arbitrate("the reviewer asked again for the same changes, so the author and the reviewer still disagree.")
                     work.revisionRound >= maxRevisionRounds ->
                         ReviewStep.Arbitrate("the result was revised $maxRevisionRounds times, the limit, and the reviewer still asks for changes.")
                     else -> ReviewStep.Revise(work.revisionRound + 1)
                 }
             }
-            ReviewDecision.REJECTED ->
-                if (work.attempt + 1 < maxTaskAttempts) ReviewStep.NewAttempt(work.attempt + 1)
-                else ReviewStep.Arbitrate("the reviewer rejected the result and no attempts are left.")
+            ReviewDecision.REJECTED -> {
+                val rejected = work.reviews.filter { it.decision == ReviewDecision.REJECTED }
+                when {
+                    !unreadable && rejected.any { sameIssues(it.issues, verdict.issues) } ->
+                        ReviewStep.Arbitrate("the reviewer rejected the result again for the same reasons, so another attempt would not settle it.")
+                    work.attempt + 1 < maxTaskAttempts -> ReviewStep.NewAttempt(work.attempt + 1)
+                    else -> ReviewStep.Arbitrate("the reviewer rejected the result and no attempts are left.")
+                }
+            }
         }
     }
 

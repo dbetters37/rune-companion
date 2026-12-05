@@ -128,7 +128,7 @@ class AndroidAppActionsTest {
         device.install("com.example.zebra", label = "zebra", version = "2.0") { launcher() }
         device.install("com.example.alpha", label = "Alpha") { launcher() }
         device.install("com.example.service", label = "No icon")
-        device.install("com.android.settings", label = "Settings", system = true) { launcher() }
+        device.install("com.android.systemui", label = "System UI", system = true) { launcher() }
         device.manifestOf(app.packageName).launcher()
 
         assertEquals(
@@ -153,11 +153,11 @@ class AndroidAppActionsTest {
 
     @Test
     fun `open refuses protected apps, this app and bad names, and reports missing ones`() = runTest {
-        device.install("com.android.settings", system = true) { launcher() }
+        device.install("com.android.systemui", system = true) { launcher() }
         device.install("com.oem.settings") { launcher() }
         resolvedProtected = setOf("com.oem.settings")
 
-        assertTrue("protected" in refusedReason(actions.open("com.android.settings")))
+        assertTrue("protected" in refusedReason(actions.open("com.android.systemui")))
         assertTrue("protected" in refusedReason(actions.open("com.oem.settings")), "handlers resolved at start-up count too")
         assertTrue("protected" in refusedReason(actions.open(app.packageName)))
         assertTrue("protected" in refusedReason(actions.open("com.aicontrolcenter.other")))
@@ -312,7 +312,7 @@ class AndroidAppActionsTest {
     fun `sharing refuses protected apps and reports apps that take no text`() = runTest {
         device.install("com.example.viewer") { launcher() }
 
-        assertIs<AppActionResult.Refused>(actions.shareText("x", null, "com.android.settings"))
+        assertIs<AppActionResult.Refused>(actions.shareText("x", null, "com.android.systemui"))
         assertEquals(AppActionResult.NotFound("com.example.gone"), actions.shareText("x", null, "com.example.gone"))
         assertTrue("accepts text" in assertIs<AppActionResult.NotFound>(actions.shareText("x", null, "com.example.viewer")).what)
         assertIs<AppActionResult.Failed>(actions.shareText("", null, null))
@@ -427,7 +427,7 @@ class AndroidAppActionsTest {
 
     @Test
     fun `a message only a protected app takes is refused`() = runTest {
-        handles("com.android.settings", Intent.ACTION_DIAL, "tel")
+        handles("com.android.systemui", Intent.ACTION_DIAL, "tel")
 
         assertIs<AppActionResult.Refused>(actions.dial("123"))
         assertNothingStarted()
@@ -529,15 +529,15 @@ class AndroidAppActionsTest {
     @Test
     fun `uninstall refuses protected apps and this app, and asks nothing in the background`() = runTest {
         device.install("com.example.old") { launcher() }
-        device.install("com.android.settings", system = true)
+        device.install("com.android.systemui", system = true)
 
-        assertIs<AppActionResult.Refused>(actions.uninstall("com.android.settings"))
+        assertIs<AppActionResult.Refused>(actions.uninstall("com.android.systemui"))
         assertIs<AppActionResult.Refused>(actions.uninstall(app.packageName))
         assertEquals(AppActionResult.NotFound("com.example.none"), actions.uninstall("com.example.none"))
         mayStart = false
         assertTrue("nothing was started" in assertIs<AppActionResult.Deferred>(actions.uninstall("com.example.old")).reason)
         assertNull(shadowOf(installer).getLastUninstalledStatusReceiver("com.example.old"))
-        assertNull(shadowOf(installer).getLastUninstalledStatusReceiver("com.android.settings"))
+        assertNull(shadowOf(installer).getLastUninstalledStatusReceiver("com.android.systemui"))
     }
 
     // --- Install ----------------------------------------------------------------------------------
@@ -632,7 +632,7 @@ class AndroidAppActionsTest {
         assertIs<AppActionResult.Failed>(actions.install(apk()))
         apkPackage = app.packageName
         assertIs<AppActionResult.Refused>(actions.install(apk()), "an agent never replaces this app")
-        apkPackage = "com.android.settings"
+        apkPackage = "com.android.systemui"
         assertIs<AppActionResult.Refused>(actions.install(apk()))
         apkPackage = "com.example.newapp"
         mayStart = false

@@ -212,10 +212,7 @@ internal fun ToolsEditor(state: AgentEditorUiState, actions: AgentEditorActions)
         AppCard {
             Column {
                 Text(
-                    "Switching a tool on makes it available to this agent. It does not give the permission the tool needs: the " +
-                        "agent asks you the first time it needs one, and deleting or installing asks you every time, as does each " +
-                        "action on another app's screen unless you set that app to ask less. Shell commands run without asking, " +
-                        "unless you turn on \"Ask me before each shell command\" in Settings.",
+                    "Switching a tool on makes it available to this agent. " + OWNER_ASK_RULE,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -280,16 +277,19 @@ internal fun ToolsEditor(state: AgentEditorUiState, actions: AgentEditorActions)
     }
 }
 
+/** What the owner is told about asking, wherever tools are switched on (the owner's rule of 27 November 2026). */
+internal const val OWNER_ASK_RULE = "Agents have every permission their tools need and do not ask you for any. They ask you only before sending a message to someone (a text, a call, an email or a chat), buying or paying, and dangerous settings (reset, screen lock and passwords, accounts, special powers for other apps). Shell commands also ask while \"Ask me before each shell command\" is on in Settings."
+
 /** How much a tool can do, in the app's one set of risk words ([toRiskLabel]). */
 internal val RiskLevel.label: String
-    get() = toRiskLabel().text + if (this == RiskLevel.CONSEQUENTIAL) ": asks you every time" else ""
+    get() = toRiskLabel().text
 
 /** The tools that ask before each command only while the owner's setting "Ask me before each shell command" is on. */
 internal val ASK_PER_COMMAND_TOOLS = setOf("scripts.run_shell", "termux.run")
 
 /** [ToolOptionUi.risk]'s words, saying that the tool asks every time while [askBeforeEachShellCommand] makes it. */
 internal fun ToolOptionUi.riskLabel(askBeforeEachShellCommand: Boolean): String =
-    if (askBeforeEachShellCommand && id.value in ASK_PER_COMMAND_TOOLS && risk != RiskLevel.CONSEQUENTIAL) {
+    if (askBeforeEachShellCommand && id.value in ASK_PER_COMMAND_TOOLS) {
         risk.toRiskLabel().text + ": asks you every time"
     } else {
         risk.label

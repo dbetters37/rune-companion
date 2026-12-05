@@ -62,16 +62,17 @@ class PlanningAndSchedulingTest {
     }
 
     @Test
-    fun `two unusable plans fail the objective with the reason, and nothing is planned`() = runTest {
+    fun `two unusable plans do not fail the objective - it is done as one task, and the log says why`() = runTest {
         val team = TeamFixture(this).setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply("I would rather not plan.") }
         val objective = team.start()
         team.settle()
-        val failed = team.objective(objective.id)
-        assertEquals(TaskStatus.FAILED, failed.status)
-        assertTrue(failed.error!!.contains("could not produce a usable plan") && failed.error!!.contains("no JSON object"), failed.error)
-        assertTrue(team.tree(objective.id).none { it.kind == TaskKind.WORK })
-        assertEquals(1, team.messagesOf(objective.id, MessageType.FAILURE).size)
+        val done = team.objective(objective.id)
+        assertEquals(TaskStatus.COMPLETED, done.status, done.error)
+        val work = team.tree(objective.id).single { it.kind == TaskKind.WORK }
+        assertTrue(work.instructions.contains("Do everything the owner's objective asks"), work.instructions)
+        val logged = team.world.log.all.single { it.title == PlanningStep.ONE_TASK_PLAN }
+        assertTrue(logged.detail.contains("could not produce a usable plan") && logged.detail.contains("no JSON object"), logged.detail)
         assertTrue(team.orchestrator.running.value.isEmpty())
     }
 
@@ -110,7 +111,7 @@ class PlanningAndSchedulingTest {
     }
 
     @Test
-    fun `a failed task is retried with the failure quoted, and finally fails, and its dependents are cancelled with the reason`() = runTest {
+    fun `a failed task is retried with the failure quoted, stops after the same failure 3 times, and its dependents are cancelled with the reason`() = runTest {
         val team = TeamFixture(this) { copy(maxTaskAttempts = 2) }.setUp()
         team.script.plan = { _, _ ->
             ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research")), task("b", "Compare apps", listOf("comparison"), dependsOn = listOf("a")), task("w", "Write notes", listOf("writing")))))
@@ -122,14 +123,14 @@ class PlanningAndSchedulingTest {
         team.settle()
         val (find, compare, write) = team.work(objective.id)
         assertEquals(TaskStatus.FAILED, find.status)
-        assertEquals(1, find.attempt)
+        assertEquals(2, find.attempt, "no count of attempts: the same failure 3 times in a row stops it (an old setting of 2 is not read)")
         assertTrue(find.error!!.contains("refused the request"))
         val second = team.script.seenBy(OrchestrationProtocol.TASK).filter { it.agent == "Researcher" }[1].brief
         assertTrue(second.contains(BriefWriter.H_PREVIOUS_FAILURE) && second.contains("refused the request"), second)
         assertEquals(TaskStatus.CANCELLED, compare.status)
         assertTrue(compare.error!!.contains("\"Find apps\", which did not complete"))
         assertEquals(TaskStatus.COMPLETED, write.status)
-        assertEquals(2, team.messagesOf(objective.id, MessageType.FAILURE).size)
+        assertEquals(3, team.messagesOf(objective.id, MessageType.FAILURE).size)
         val synthesis = team.script.seenBy(OrchestrationProtocol.SYNTHESIS).single().brief
         assertTrue(synthesis.contains("Find apps — failed") && synthesis.contains("Compare apps — was cancelled"), synthesis)
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status, "one task produced a result")
@@ -151,7 +152,11 @@ class PlanningAndSchedulingTest {
     @Test
     fun `one objective failing does not affect another running at the same time`() = runTest {
         val team = TeamFixture(this).setUp()
-        team.script.plan = { s, _ -> ScriptStep.Reply(if (s.request.messages.any { it.text.contains("> Broken") }) "no plan" else planJson(listOf(task("t", "Research it", listOf("research"))))) }
+        // The broken objective's Director call is refused by its provider: that fails the objective.
+        team.script.plan = { s, _ ->
+            if (s.request.messages.any { it.text.contains("> Broken") }) ScriptStep.Fail(LlmException.InvalidRequest("The server refused the request."))
+            else ScriptStep.Reply(planJson(listOf(task("t", "Research it", listOf("research")))))
+        }
         val broken = team.start("Broken objective")
         val fine = team.start("Fine objective")
         team.settle()

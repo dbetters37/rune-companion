@@ -8,6 +8,7 @@ import com.aicontrolcenter.core.activity.ActivityLog
 import com.aicontrolcenter.core.activity.ActivityRecorder
 import com.aicontrolcenter.core.activity.Severity
 import com.aicontrolcenter.core.agents.AgentAvailability
+import com.aicontrolcenter.core.agents.UnavailableReason
 import com.aicontrolcenter.core.backup.MaintenanceGate
 import com.aicontrolcenter.core.chat.ConversationRepository
 import com.aicontrolcenter.core.health.TimedWaits
@@ -175,7 +176,14 @@ class DefaultOrchestrator(
         when (val availability = director?.availability) {
             null, is AgentAvailability.Ready -> Unit
             is AgentAvailability.Disabled -> throw IllegalStateException("The Director, ${director.profile.name}, is switched off. Switch it on to give it an objective.")
-            is AgentAvailability.Unavailable -> throw IllegalStateException("The Director, ${director.profile.name}, cannot run right now. ${availability.detail}")
+            is AgentAvailability.Unavailable -> throw IllegalStateException(
+                if (availability.reason == UnavailableReason.BLOCKED_BY_LOCAL_ONLY_MODE) {
+                    "The Director, ${director.profile.name}, cannot run while Local-only mode is on: its model would send data off the phone. " +
+                        "Turn off Local-only in Settings, or use your on-phone team."
+                } else {
+                    "The Director, ${director.profile.name}, cannot run right now. ${availability.detail}"
+                },
+            )
         }
         val now = clock.now()
         val id = ids.taskId()
@@ -456,9 +464,9 @@ class DefaultOrchestrator(
                     val planning = objective.status in WORKING && tree.none { it.kind == TaskKind.WORK || it.kind == TaskKind.SYNTHESIS }
                     // Planning that waited for the Director's provider used no attempt (INT-3).
                     val attempt = objective.attempt + if (planning && objective.retryAt == null) 1 else 0
-                    if (planning && attempt >= limits.maxTaskAttempts) {
+                    if (planning && (attempt >= limits.maxTaskAttempts || attempt >= WorkSteps.SAME_FAILURE_IN_A_ROW)) {
                         planningFailed = true
-                        val reason = "Planning was interrupted $attempt time(s): the app stopped while the Director was planning, and no attempts are left."
+                        val reason = "Planning was interrupted $attempt times: the app stopped each time while the Director was planning, so it is not started again."
                         objective.copy(status = TaskStatus.FAILED, attempt = attempt, error = reason, statusDetail = reason, finishedAt = now, updatedAt = now)
                     } else {
                         // Nothing but the objective itself was running (finishing, say, or between two steps): no task's attempt
@@ -588,8 +596,11 @@ class DefaultOrchestrator(
     private fun interrupted(task: TaskRecord, maxAttempts: Int, now: Long, cause: String?): TaskRecord {
         val times = (INTERRUPTIONS.find(task.error.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 0) + 1
         val what = "Interrupted $times time(s): ${cause?.let { "$it while this was running" } ?: "the app stopped while this was running"}"
-        return if (task.attempt + 1 >= maxAttempts) {
-            task.copy(status = TaskStatus.FAILED, error = "$what, and no attempts are left.", statusDetail = "$what, and no attempts are left.", finishedAt = now, updatedAt = now)
+        // No count of attempts; the stuck guard: a task the app stopped under it this many times is not started again.
+        val stuck = times >= WorkSteps.SAME_FAILURE_IN_A_ROW
+        return if (stuck || task.attempt + 1 >= maxAttempts) {
+            val end = if (stuck) "$what, so it is not started again." else "$what, and no attempts are left."
+            task.copy(status = TaskStatus.FAILED, error = end, statusDetail = end, finishedAt = now, updatedAt = now)
         } else {
             task.copy(status = TaskStatus.INTERRUPTED, attempt = task.attempt + 1, error = "$what.", statusDetail = interruptedText(cause), updatedAt = now)
         }

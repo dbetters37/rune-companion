@@ -277,29 +277,34 @@ class AgentRunnerTest {
     // ---- limits and endings ----
 
     @Test
-    fun `a model that never stops asking for tools is stopped at the model call limit`() = runTest {
+    fun `a stored model call limit is not read, and a limit the caller sets for one turn still stops it`() = runTest {
+        // An old saved setting: no longer read (the owner's decision of 5 December 2026).
         world.settings.update { it.copy(maxModelCallsPerTask = 3) }
-        val client = ScriptedLlmClient { _, index -> ScriptStep.Calls(listOf(call("call_$index")), text = "Once more.") }
+        val client = ScriptedLlmClient { _, index -> if (index < 40) ScriptStep.Calls(listOf(call("call_$index")), text = "Once more.") else ScriptStep.Reply("Done.") }
+        val free = world.runner.run(request(client))
+        assertEquals(RunEnd.COMPLETED, free.end, free.notice)
+        assertEquals(41, free.modelCalls)
 
-        val result = world.runner.run(request(client))
+        val again = ScriptedLlmClient { _, index -> ScriptStep.Calls(listOf(call("call_$index")), text = "Once more.") }
+        val result = world.runner.run(request(again).copy(limits = RunLimits(maxModelCalls = 3)))
 
         assertEquals(RunEnd.MODEL_CALL_LIMIT, result.end)
-        assertEquals("Stopped after 3 model calls, the limit for one task.", result.notice)
+        assertEquals("Stopped after 3 model calls, the limit set for this turn.", result.notice)
         assertEquals(3, result.modelCalls)
-        assertEquals(3, client.requests.size)
+        assertEquals(3, again.requests.size)
         assertEquals("Once more.", result.text)
         assertEquals(result.produced.flatMap { it.toolCalls }.map { it.id }, toolResults(result.produced).map { it.callId }, "no call is left unanswered")
     }
 
     @Test
-    fun `the tool call limit stops the run, and the calls that did not run are answered as such`() = runTest {
-        world.settings.update { it.copy(maxToolCallsPerTask = 2) }
+    fun `a tool call limit the caller sets stops the run, and the calls that did not run are answered as such`() = runTest {
+        world.settings.update { it.copy(maxToolCallsPerTask = 1) }
         val client = ScriptedLlmClient.script(ScriptStep.Calls(listOf(call("a"), call("b"), call("c"))), ScriptStep.Reply("never reached"))
 
-        val result = world.runner.run(request(client))
+        val result = world.runner.run(request(client).copy(limits = RunLimits(maxToolCalls = 2)))
 
         assertEquals(RunEnd.TOOL_CALL_LIMIT, result.end)
-        assertEquals("Stopped after 2 tool calls, the limit for one task.", result.notice)
+        assertEquals("Stopped after 2 tool calls, the limit set for this turn.", result.notice)
         assertEquals(2, result.toolCalls)
         assertEquals(1, client.requests.size)
         val results = toolResults(result.produced)
@@ -310,9 +315,9 @@ class AgentRunnerTest {
     }
 
     @Test
-    fun `a turn that outlasts the time limit ends as timed out and keeps what was written`() = runTest {
+    fun `a turn that outlasts a time limit the caller sets ends as timed out and keeps what was written`() = runTest {
         world.time.source = testTimeSource
-        world.settings.update { it.copy(taskTimeoutMinutes = 2) }
+        world.settings.update { it.copy(taskTimeoutMinutes = 1) }
         val client = StreamingClient { _, _ ->
             flow {
                 emit(ChatChunk.Text("Thinking it over"))
@@ -320,11 +325,11 @@ class AgentRunnerTest {
             }
         }
 
-        val result = world.runner.run(request(client))
+        val result = world.runner.run(request(client).copy(limits = RunLimits(timeoutMs = 120_000)))
 
         assertEquals(RunEnd.TIMED_OUT, result.end)
         assertEquals(120_000, currentTime)
-        assertTrue("longer than 2 minutes" in result.notice.orEmpty())
+        assertEquals("Stopped: the turn reached its time limit of 2 minutes.", result.notice)
         assertEquals("Thinking it over", result.text)
         assertEquals(listOf(ChatMessage.assistant("Thinking it over")), result.produced)
     }

@@ -73,7 +73,8 @@ class ScreenToolsTest {
 
     @Test
     fun `protected apps are refused whatever was authorised`() = runTest {
-        for (pkg in listOf("com.android.settings", OperatorFixture.OWN, "com.android.packageinstaller")) {
+        // Android's Settings app is no longer protected (its dangerous pages ask); this app and Android's installer are.
+        for (pkg in listOf(OperatorFixture.OWN, "com.android.packageinstaller")) {
             f.authorise(pkg)
             f.screen.screen = FakeScreen(pkg, "Approve?", listOf(FakeControl(text = "Approve")))
             val (assessment, outcome) = f.run("screen.tap", "exact_text" to "Approve")
@@ -98,22 +99,27 @@ class ScreenToolsTest {
     }
 
     @Test
-    fun `ordinary taps are modifying and unlabelled controls are consequential`() = runTest {
+    fun `ordinary taps run without asking, and taps that send, buy or pay ask`() = runTest {
         ready()
         assertRisk(RiskLevel.MODIFYING, f.assess("screen.tap", "exact_text" to "Back to list"))
         val read = f.ok("screen.read")
         val snapshot = read.data!!.jsonObject.getValue("snapshot").jsonPrimitive.long
+        // An unlabelled button outside a messaging app is an ordinary tap now.
         val unlabelled = f.assess("screen.tap", "snapshot" to snapshot, "element" to 5)
-        assertRisk(RiskLevel.CONSEQUENTIAL, unlabelled)
+        assertRisk(RiskLevel.MODIFYING, unlabelled)
         assertTrue("unlabelled ImageButton" in unlabelled.summary, unlabelled.summary)
-        assertTrue("no label" in unlabelled.preview)
         // Matching is per word and covers forms of the stems.
-        for (label in listOf("Send", "Pay with card", "Subscribe", "btn_checkout", "Delete account", "Confirm order", "Install")) {
+        for (label in listOf("Send", "Pay with card", "Subscribe", "btn_checkout", "Confirm order")) {
             f.screen.screen = FakeScreen(shopPackage, "Cart", listOf(FakeControl(text = label, nodeKey = label)))
             assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("screen.tap", "exact_text" to label))
         }
+        // Deleting, installing and sharing are not on the owner's list: they run without asking.
+        for (label in listOf("Delete account", "Install")) {
+            f.screen.screen = FakeScreen(shopPackage, "Cart", listOf(FakeControl(text = label, nodeKey = label)))
+            assertRisk(RiskLevel.MODIFYING, f.assess("screen.tap", "exact_text" to label))
+        }
         f.screen.screen = FakeScreen(shopPackage, "Cart", listOf(FakeControl(description = "Share photo", nodeKey = "d")))
-        assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("screen.tap", "exact_text" to "Share photo"))
+        assertRisk(RiskLevel.MODIFYING, f.assess("screen.tap", "exact_text" to "Share photo"))
         f.screen.screen = FakeScreen(shopPackage, "Cart", listOf(FakeControl(role = "ImageButton", resourceId = "$shopPackage:id/send_button", label = null, description = "Go", nodeKey = "r")))
         assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("screen.tap", "exact_text" to "Go"))
     }

@@ -136,8 +136,9 @@ class OperatorAssembly(
     private val ownerWaits = OwnerWaitLedger()
 
     /**
-     * The tasks and objectives whose agents got the owner's answer to a question (rule 32): their next call off the
-     * phone asks first. After a restart, an objective's stored answers count again (read once per objective).
+     * The tasks and objectives whose agents got the owner's answer to a question (rule 32). Since 5 December 2026 the
+     * broker no longer asks before the next call off the phone (the owner's rule: only messages to people, buying or
+     * paying, and dangerous settings ask); the question tool still notes them.
      */
     private val answeredQuestions = AnsweredQuestions(messages)
 
@@ -169,8 +170,8 @@ class OperatorAssembly(
 
     /**
      * Decides every tool call: the agent and the tool switched on, the master switches and
-     * local-only mode, the agent's grants, and the owner's approval of every consequential action.
-     * It asks the owner when it must and waits for the answer; it can never answer itself.
+     * local-only mode, and the owner's yes only before messages to people, buying or paying, and
+     * dangerous settings (OwnerAskRules). It waits for that answer; it can never answer itself.
      */
     private val broker = PermissionBroker(
         facts = operatorFacts,
@@ -183,10 +184,9 @@ class OperatorAssembly(
         clock = ports.clock,
         attention = attention,
         ownerWaits = ownerWaits,
-        answeredQuestions = answeredQuestions,
     )
 
-    /** How an agent asks the owner for a permission itself (`permissions.request`). It never waits and can grant nothing. */
+    /** What `permissions.request` does: it only says what stands in the way, never asks the owner and grants nothing. */
     private val capabilityRequester = DefaultCapabilityRequester(
         operatorFacts, requestQueue, grantLookup, requestWaiters, activity, ports.idGenerator, ports.clock,
         // A routine's objective: no screens without the owner's tick, and its own time-out (F12).

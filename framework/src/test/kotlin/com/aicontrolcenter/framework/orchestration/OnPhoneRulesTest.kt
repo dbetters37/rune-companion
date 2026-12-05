@@ -3,6 +3,7 @@ package com.aicontrolcenter.framework.orchestration
 import com.aicontrolcenter.core.agents.AgentProfile
 import com.aicontrolcenter.core.localbrain.OnPhoneModels
 import com.aicontrolcenter.core.settings.FrameworkSettings
+import com.aicontrolcenter.core.tasks.ObjectiveOptions
 import com.aicontrolcenter.core.tasks.ReviewDecision
 import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.core.tasks.WaitClock
@@ -143,12 +144,12 @@ class OnPhoneRulesTest {
     // --- rules 3 and 9: a small plan ---
 
     @Test
-    fun `rules 3 and 9 - the on-phone plan brief asks for few tasks with a hard cap, one task for a simple objective, and review only where it matters`() = runTest {
+    fun `rules 3 and 9 - the on-phone plan brief asks for few tasks, one task for a simple objective, and review only where it matters`() = runTest {
         val team = team()
         team.start("Write a three-item packing list and save it as packing.md")
         team.settle()
         val brief = team.calls(OrchestrationProtocol.PLAN).first().brief
-        assertTrue("Plan as FEW tasks as possible, at most 5." in brief, brief)
+        assertTrue("Plan as FEW tasks as possible. A task is real work" in brief, "no count of tasks unless the owner set one: $brief")
         assertTrue(BriefWriter.ONE_TASK_RULE in brief)
         assertTrue("ONE task is the right plan when one agent can do the whole objective with its tools. Example:" in brief)
         assertTrue("\"needs_review\": true only where a mistake would matter to the owner" in brief)
@@ -172,12 +173,12 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `rule 3 - a plan over the cap is sent back once, and the owner's setting is the cap`() = runTest {
-        val team = team(settings = { copy(onPhoneMaxPlanTasks = 2) })
+    fun `rule 3 - a plan over the number of tasks the owner set on the objective is sent back once, and an old setting is not read`() = runTest {
+        val team = team(settings = { copy(onPhoneMaxPlanTasks = 1) })
         val three = planJson(listOf(task("a", "One"), task("b", "Two"), task("c", "Three")))
         val two = planJson(listOf(task("a", "One"), task("b", "Two")))
         team.script.plan = { _, attempt -> ScriptStep.Reply(if (attempt == 0) three else two) }
-        val objective = team.start()
+        val objective = team.start(options = ObjectiveOptions(maxTasks = 2, reviewResults = false))
         team.settle()
         val (first, second) = team.calls(OrchestrationProtocol.PLAN)
         assertTrue("at most 2." in first.brief)
@@ -221,12 +222,13 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `a Director elsewhere that cannot plan fails the objective as before`() = runTest {
+    fun `a Director elsewhere that cannot plan also gets the work done as one task`() = runTest {
         val team = team(onPhone = false)
         team.script.plan = { _, _ -> ScriptStep.Reply("No JSON here.") }
         val objective = team.start()
         team.settle()
-        assertEquals(TaskStatus.FAILED, team.objective(objective.id).status)
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+        assertTrue(team.world.log.all.any { it.title == PlanningStep.ONE_TASK_PLAN })
     }
 
     // --- rule 4 as the owner decided it: no time limits on the phone, one task at a time ---
@@ -266,38 +268,38 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `rule 4 - a team elsewhere keeps the general limits`() = runTest {
+    fun `rule 4 - a team elsewhere has no time limit either`() = runTest {
         val team = team(onPhone = false)
         team.script.work = {
             delay(50 * TeamFixture.MINUTE_MS)
-            ScriptStep.Reply("Too slow.")
+            ScriptStep.Reply("Slow but done.")
         }
         val objective = team.start()
-        assertEquals(90 * TeamFixture.MINUTE_MS, objective.deadlineAt!! - objective.startedAt!!)
+        assertNull(objective.deadlineAt)
         team.settle()
-        assertEquals(TaskStatus.TIMED_OUT, team.work(objective.id).single().status)
+        assertEquals(TaskStatus.COMPLETED, team.work(objective.id).single().status)
     }
 
     @Test
-    fun `rule 4 - one agent on the phone beside a team elsewhere keeps the objective's time limit`() = runTest {
+    fun `rule 4 - one agent on the phone beside a team elsewhere - no time limit for the objective`() = runTest {
         val team = team(onPhone = false)
         team.moveToPhone(team.reviewer)
         val side = OnPhoneSide.of(team.world.directory.snapshot(), team.world.settings.get())
         assertTrue(side.any)
         assertFalse(side.all)
         val objective = team.start()
-        assertEquals(90 * TeamFixture.MINUTE_MS, objective.deadlineAt!! - objective.startedAt!!)
+        assertNull(objective.deadlineAt)
     }
 
     @Test
-    fun `rule 4 - a team moved to the phone while its objective runs is not stopped by the deadline it started with`() = runTest {
+    fun `rule 4 - a team moved to the phone while its objective runs completes, with no deadline`() = runTest {
         val team = team(onPhone = false, settings = { copy(objectiveTimeoutMinutes = 5) })
         team.script.work = {
             delay(10 * TeamFixture.MINUTE_MS)
             ScriptStep.Reply("Done after ten minutes.")
         }
         val objective = team.start()
-        assertEquals(5 * TeamFixture.MINUTE_MS, objective.deadlineAt!! - objective.startedAt!!)
+        assertNull(objective.deadlineAt, "an old five-minute setting is not read")
         team.settle(TeamFixture.MINUTE_MS)
         team.moveToPhone(team.director, team.researcher, team.analyst, team.writer, team.reviewer)
         team.settle()
@@ -537,7 +539,7 @@ class OnPhoneRulesTest {
     // --- rule 9: at most one revision round on the phone ---
 
     @Test
-    fun `rule 9 - on the phone the checker sends work back once, then the Director decides`() = runTest {
+    fun `rule 9 - there is no count of rounds - a checker going round its requests is stopped, then the Director decides`() = runTest {
         val team = team()
         team.disputed("accept")
         var issue = 0
@@ -545,13 +547,13 @@ class OnPhoneRulesTest {
         val objective = team.start()
         team.settle()
         val defined = team.byTitle(objective.id, "Define three packing items")
-        assertEquals(1, defined.revisionRound, "one revision, where the general limit allows two")
-        assertEquals(2, defined.reviews.size)
-        assertTrue("revised 1 times, the limit" in team.calls(OrchestrationProtocol.ARBITRATE).single().brief)
+        assertEquals(DIFFERENT_ISSUES.size, defined.revisionRound, "a revision for each new request; the first one asked again ends it")
+        assertEquals(DIFFERENT_ISSUES.size + 1, defined.reviews.size)
+        assertTrue("still disagree" in team.calls(OrchestrationProtocol.ARBITRATE).single().brief)
     }
 
     @Test
-    fun `rule 9 - the owner's number of on-phone revision rounds holds, and a team elsewhere keeps two`() = runTest {
+    fun `rule 9 - old numbers of revision rounds are not read, on the phone or elsewhere`() = runTest {
         suspend fun rounds(onPhone: Boolean, settings: FrameworkSettings.() -> FrameworkSettings = { this }): Int {
             val team = TeamFixture(this, settings).setUp()
             if (onPhone) team.moveToPhone(team.director, team.researcher, team.analyst, team.writer, team.reviewer)
@@ -562,9 +564,9 @@ class OnPhoneRulesTest {
             team.settle()
             return team.byTitle(objective.id, "Define three packing items").revisionRound
         }
-        assertEquals(0, rounds(onPhone = true) { copy(onPhoneMaxRevisionRounds = 0) })
-        assertEquals(3, rounds(onPhone = true) { copy(onPhoneMaxRevisionRounds = 3) })
-        assertEquals(2, rounds(onPhone = false))
+        assertEquals(DIFFERENT_ISSUES.size, rounds(onPhone = true) { copy(onPhoneMaxRevisionRounds = 0) })
+        assertEquals(DIFFERENT_ISSUES.size, rounds(onPhone = true) { copy(onPhoneMaxRevisionRounds = 3) })
+        assertEquals(DIFFERENT_ISSUES.size, rounds(onPhone = false) { copy(maxRevisionRounds = 1) })
     }
 
     // --- what the registry says ---

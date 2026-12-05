@@ -267,7 +267,7 @@ internal class ObjectiveDriver(
         rt.scheduledDue = waitingForProvider.mapNotNull { it.retryAt }.minOrNull()
         ctx.waits.publish()
         var starting = emptyList<TaskRecord>()
-        if (runnable.isNotEmpty() && ctx.countedMessages(rt.rootId, limits.maxMessages) >= limits.maxMessages) {
+        if (runnable.isNotEmpty() && ObjectiveLimits.isLimited(limits.maxMessages) && ctx.countedMessages(rt.rootId, limits.maxMessages) >= limits.maxMessages) {
             val limit = "the objective reached its limit of ${limits.maxMessages} messages"
             stoppedByLimit(byId, scheduled.filter { it.status == TaskStatus.QUEUED }, limit, "Not started: $limit.", now).forEach(::put)
             ctx.tasks.upsertAll(changed)
@@ -543,7 +543,7 @@ internal class ObjectiveDriver(
             val left = (objective.deadlineAt ?: Long.MAX_VALUE) - ctx.clock.now()
             val skipped = when {
                 left <= 0 -> "the objective had no time left"
-                tried >= limits.maxTaskAttempts -> "saving it was interrupted $tried time(s), and no attempts are left"
+                tried >= limits.maxTaskAttempts || tried >= WorkSteps.SAME_FAILURE_IN_A_ROW -> "saving it was interrupted $tried times, so it is not tried again"
                 else -> null
             }
             if (skipped != null) return storedNote(objective, document, written, skipped)
@@ -556,12 +556,14 @@ internal class ObjectiveDriver(
             val revision = startRevision?.let { ", summary at revision $it" }.orEmpty()
             ctx.journal.send(
                 objective.id, objective, Participant.System, Participant.Owner, MessageType.STATUS,
-                "$KNOWLEDGE_SAVING ${resultOf(number)} (attempt ${tried + 1} of ${limits.maxTaskAttempts}$revision).",
+                "$KNOWLEDGE_SAVING ${resultOf(number)} (attempt ${tried + 1}$revision).",
                 id = recordId(objective.id, round, SAVING_TAG, attempts.size),
             )
-            // What the attempt did; null: the round reached its time limit.
+            // What the attempt did; null: the round reached its time limit. Saving is a write to the app's own memory store,
+            // not an agent's work: it keeps a bound of its own ([KNOWLEDGE_SAVE_MS]) so a store that never answers cannot hold
+            // a finished objective open for ever.
             val saved = try {
-                withPausableTimeout(minOf(left, limits.taskTimeoutMs), ctx.timeSource) { knowledge.save(objective, document, written, finalResult(number), startRevision) }
+                withPausableTimeout(minOf(left, limits.taskTimeoutMs, KNOWLEDGE_SAVE_MS), ctx.timeSource) { knowledge.save(objective, document, written, finalResult(number), startRevision) }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) { recordIfStoppedByOwner(objective, round, number, records.count { isRecord(it, KNOWLEDGE_STOPPED, round) }) }
                 throw e
@@ -823,6 +825,9 @@ internal class ObjectiveDriver(
 
         /** Opens the status line of a result a limit made the objective use without the changes its review asked for. */
         const val UNREVISED = "Used without the changes its review asked for"
+
+        /** How long one attempt to write the objective's knowledge to the memory store may take (a store write, no model call). */
+        const val KNOWLEDGE_SAVE_MS: Long = 15 * 60_000L
 
         /** Opens the record (a STATUS message from the system) written before each attempt to save knowledge from a final result. */
         const val KNOWLEDGE_SAVING = "Saving what the team learned"

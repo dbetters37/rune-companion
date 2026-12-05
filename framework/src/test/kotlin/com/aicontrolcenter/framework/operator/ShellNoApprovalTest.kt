@@ -129,7 +129,7 @@ class ShellNoApprovalTest {
     }
 
     @Test
-    fun `local-only mode, Phone operator off and a missing permission still stop a command`() = runTest {
+    fun `local-only mode and Phone operator off still stop a command, and no permission is needed`() = runTest {
         val w = world()
         w.b.settings.update { it.copy(localOnlyMode = true) }
         val local = w.shell("echo one")
@@ -140,13 +140,12 @@ class ShellNoApprovalTest {
         assertEquals(OperatorGate.OPERATOR_OFF_CODE, off.outcome.refusal)
         assertTrue(w.runs.isEmpty())
         assertTrue(w.b.allRequests().isEmpty())
-        // Without the permission, the agent is asked for it once (a permission, not a question per command).
+        // Without the old grant, the command runs: no permission is asked any more.
         w.b.settings.update { it.copy(operatorEnabled = true) }
         w.b.grants.revoke(GrantId("grt_shell"), START)
-        val asked = async { w.shell("echo three") }
-        runCurrent()
-        assertEquals(OwnerRequestKind.PERMISSION, w.b.pending().kind)
-        asked.cancel()
+        assertEquals(ToolCallEnd.OK, w.shell("echo three").end)
+        assertEquals(listOf("echo three"), w.runs.toList())
+        assertTrue(w.b.allRequests().isEmpty())
     }
 
     @Test

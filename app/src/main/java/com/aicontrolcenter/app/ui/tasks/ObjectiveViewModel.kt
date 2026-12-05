@@ -49,6 +49,7 @@ import com.aicontrolcenter.core.tasks.MessageRepository
 import com.aicontrolcenter.core.tasks.Orchestrator
 import com.aicontrolcenter.core.tasks.OwnerConversation
 import com.aicontrolcenter.core.tasks.TaskKind
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.TaskRecord
 import com.aicontrolcenter.core.tasks.TaskRepository
 import com.aicontrolcenter.core.tasks.TaskStatus
@@ -101,6 +102,9 @@ enum class PauseKind {
 
     /** The phone is almost full (R8): free some room, then Resume. */
     STORAGE,
+
+    /** Local-only mode is on and the team's models would send data off the phone: turn it off, or use the on-phone team. */
+    LOCAL_ONLY,
 
     /** The Director or a step waits for a provider that is not answering or asked the app to slow down (R4). */
     PROVIDER_WAIT,
@@ -156,8 +160,8 @@ data class LimitsUi(
     val endsAt: String?,
     val reached: List<String>,
     /**
-     * The objective has no stored deadline: its team works on this phone (the owner's decision: such work has no time
-     * limit). Read from the stored deadline alone, so it says what the orchestrator does even after the team changed.
+     * The objective has no stored deadline: no objective has a time limit any more (the owner's decision of 5 December
+     * 2026; an objective started before may still carry one until it runs again). Read from the stored deadline alone, so it says what the orchestrator does even after the team changed.
      * The card then says "Time limit: none" and, while it runs, how long it has been working ([ObjectiveViewModel.workingFor]).
      */
     val noTimeLimit: Boolean = false,
@@ -606,9 +610,10 @@ class ObjectiveViewModel(
         val settings = stored.settings
         return LimitsUi(
             tasksUsed = stored.tree.summaries.count { it.kind == TaskKind.WORK || it.kind == TaskKind.REVIEW },
-            maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
+            // No count of tasks or messages (the owner's decision of 5 December 2026); only a number set on the objective itself.
+            maxTasks = objective.options?.maxTasks?.coerceAtLeast(1) ?: ObjectiveLimits.NO_COUNT_LIMIT,
             messagesUsed = stored.messages.size,
-            maxMessages = settings.maxMessagesPerObjective,
+            maxMessages = ObjectiveLimits.NO_COUNT_LIMIT,
             timeLimitMinutes = settings.objectiveTimeoutMinutes,
             endsAt = objective.deadlineAt?.takeIf { stored.live && it > now }?.let { formatTimeOfDay(it, zone) },
             reached = limitsReached(stored.messages),
@@ -746,8 +751,8 @@ fun progressOf(summaries: List<TaskSummary>): ObjectiveProgress {
 }
 
 /**
- * Why [objective] is not moving, when the owner should know: paused by today's limit (Q2), paused because the phone is
- * almost full (R8), or the Director waiting for a provider while it plans (R4). Null otherwise.
+ * Why [objective] is not moving, when the owner should know: paused by today's limit (Q2), paused because Local-only
+ * mode stops its team's models, paused because the phone is almost full (R8), or the Director waiting for a provider while it plans (R4). Null otherwise.
  */
 fun pauseOf(objective: TaskRecord): PauseNoticeUi? {
     val detail = objective.statusDetail
@@ -757,6 +762,12 @@ fun pauseOf(objective: TaskRecord): PauseNoticeUi? {
             "Paused: today's limit is reached",
             "The app stops asking models for the rest of today, so nothing more is spent. Resume after midnight, or raise today's " +
                 "limit in Daily limits and resume now. What the team did so far is kept.",
+        )
+        objective.status == TaskStatus.PAUSED && detail == com.aicontrolcenter.core.tasks.ObjectivePauses.LOCAL_ONLY_TEXT -> PauseNoticeUi(
+            PauseKind.LOCAL_ONLY,
+            "Paused: Local-only mode is on",
+            "This team's models would send data off the phone, so nothing was sent and no attempt was used. Turn off " +
+                "Local-only in Settings, or use your on-phone team, then resume. What the team did so far is kept.",
         )
         objective.status == TaskStatus.PAUSED && detail == com.aicontrolcenter.app.work.WorkResult.STORAGE_PAUSED_DETAIL -> PauseNoticeUi(
             PauseKind.STORAGE,

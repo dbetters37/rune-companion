@@ -3,6 +3,7 @@ package com.aicontrolcenter.framework.orchestration
 import com.aicontrolcenter.core.agents.DelegationPolicy
 import com.aicontrolcenter.core.memory.MemoryScope
 import com.aicontrolcenter.core.settings.FrameworkSettings
+import com.aicontrolcenter.core.tasks.ObjectiveOptions
 import com.aicontrolcenter.core.tasks.MessageType
 import com.aicontrolcenter.core.tasks.Participant
 import com.aicontrolcenter.core.tasks.TaskKind
@@ -117,7 +118,7 @@ class TeamToolsTest {
     }
 
     @Test
-    fun `delegation deeper than the objective's limit is refused and reported`() = runTest {
+    fun `delegation has no hop limit of the objective - an old setting of one hop is not read`() = runTest {
         val team = team(
             settings = { copy(maxDelegationDepth = 1) },
             calls = mapOf(
@@ -129,11 +130,9 @@ class TeamToolsTest {
         val objective = team.start()
         team.settle()
         val writerRun = team.script.seen.last { it.agent == "Writer" }
-        assertTrue(team.script.lastToolResult(writerRun).startsWith("Refused: this would be hop 2"), team.script.lastToolResult(writerRun))
-        assertEquals(2, team.tree(objective.id).count { it.kind == TaskKind.WORK })
-        val limit = team.limitMessages(objective.id).single()
-        assertEquals(Participant.System, limit.from)
-        assertTrue(limit.body.contains("Writer was refused"))
+        assertTrue(team.script.lastToolResult(writerRun).startsWith("Analyst completed the delegated task"), team.script.lastToolResult(writerRun))
+        assertEquals(3, team.tree(objective.id).count { it.kind == TaskKind.WORK })
+        assertTrue(team.limitMessages(objective.id).isEmpty())
     }
 
     @Test
@@ -171,22 +170,29 @@ class TeamToolsTest {
     }
 
     @Test
-    fun `delegation beyond the objective's task limit is refused`() = runTest {
-        val team = team(settings = { copy(maxTasksPerObjective = 1) }, calls = mapOf("Researcher" to ("team_delegate" to delegate("Writer", "Draft", "Summarise"))))
-        team.allowDelegation("Researcher")
-        val objective = team.start()
-        team.settle()
-        assertTrue(team.work(objective.id).single().result!!.contains("Refused: the objective already has 1 tasks, the limit is 1."))
-        assertEquals(1, team.limitMessages(objective.id).size)
+    fun `an old task limit is not read, and only a number of tasks the owner sets on the objective itself holds`() = runTest {
+        val free = team(settings = { copy(maxTasksPerObjective = 1) }, calls = mapOf("Researcher" to ("team_delegate" to delegate("Writer", "Draft", "Summarise"))))
+        free.allowDelegation("Researcher")
+        val unlimited = free.start()
+        free.settle()
+        assertEquals(2, free.work(unlimited.id).size, "the delegated task was made")
+        assertTrue(free.limitMessages(unlimited.id).isEmpty())
+
+        val capped = team(calls = mapOf("Researcher" to ("team_delegate" to delegate("Writer", "Draft", "Summarise"))))
+        capped.allowDelegation("Researcher")
+        val objective = capped.start(options = ObjectiveOptions(maxTasks = 1))
+        capped.settle()
+        assertTrue(capped.work(objective.id).single().result!!.contains("Refused: the objective already has 1 tasks, the limit is 1."))
+        assertEquals(1, capped.limitMessages(objective.id).size)
     }
 
     @Test
-    fun `asking beyond the objective's message limit is refused`() = runTest {
+    fun `asking has no message limit - an old setting of 4 messages is not read`() = runTest {
         val team = team(settings = { copy(maxMessagesPerObjective = 4) }, calls = mapOf("Researcher" to ("team_ask_agent" to ask("Analyst", "Which?"))))
         val objective = team.start()
         team.settle()
-        assertTrue(team.work(objective.id).single().result!!.contains("Refused: the objective already has 3 messages, the limit is 4."))
-        assertTrue(team.messagesOf(objective.id, MessageType.ASSISTANCE_REQUEST).isEmpty())
+        assertEquals(1, team.messagesOf(objective.id, MessageType.ASSISTANCE_REQUEST).size)
+        assertTrue(team.limitMessages(objective.id).isEmpty())
     }
 
     @Test

@@ -39,9 +39,21 @@ class OperatorTaskHooks(
 ) {
     private val withdrawals = RequestWithdrawals(requests, activity, clock)
 
-    /** Closes every pending request nothing in this process waits for, as CANCELLED. Returns those it closed. */
-    suspend fun startUp(): List<OwnerRequest> =
-        withdrawals.withdraw("Request withdrawn at start-up", STOPPED_NOTE) { !waiters.isWaiting(it.id) }
+    /**
+     * At start-up: first every pending permission question (left by a version of the app before 5 December 2026) is
+     * closed as allowed, since agents now have every permission their tools need, and each is logged; then every
+     * other pending request nothing in this process waits for is closed as CANCELLED. Returns those it closed.
+     */
+    suspend fun startUp(): List<OwnerRequest> {
+        val allowed = try {
+            requests.closePermissionsNoLongerNeeded(clock.now(), NO_LONGER_NEEDED_NOTE)
+        } catch (e: Exception) {
+            com.aicontrolcenter.framework.llm.rethrowIfCancelled(e)
+            emptyList()
+        }
+        allowed.forEach { withdrawals.log(it, "Closed as allowed, no longer asked", NO_LONGER_NEEDED_NOTE, com.aicontrolcenter.core.activity.Severity.INFO) }
+        return allowed + withdrawals.withdraw("Request withdrawn at start-up", STOPPED_NOTE) { !waiters.isWaiting(it.id) }
+    }
 
     /** Withdraws [task]'s pending asks and revokes its TASK and ONCE grants. Safe to call more than once. */
     suspend fun taskEnded(task: TaskRecord) {
@@ -80,6 +92,11 @@ class OperatorTaskHooks(
     /** Texts. */
     companion object {
         const val STOPPED_NOTE = "The app stopped while waiting for your answer."
+
+        /** Why a permission question of an earlier version was closed as allowed at start-up. */
+        const val NO_LONGER_NEEDED_NOTE =
+            "No longer needed: agents have every permission their tools need. You are asked only before messages to people, " +
+                "buying or paying, and dangerous settings."
 
         /** Why a request no one answered in time was closed. */
         const val EXPIRED_NOTE = "No answer in time."

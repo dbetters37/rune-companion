@@ -1,5 +1,6 @@
 package com.aicontrolcenter.framework.orchestration
 
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 import com.aicontrolcenter.core.tasks.ReviewDecision
 import com.aicontrolcenter.core.tasks.ReviewVerdict
 import com.aicontrolcenter.core.tasks.TaskRecord
@@ -121,15 +122,17 @@ internal class BriefWriter {
                 }
                 line()
                 line("## Rules")
-                if (reviewResults) {
-                    line("- Break the objective into the smallest set of tasks that fully covers it. You may plan at most $maxTasks tasks, $REVIEW_ROOM: its review takes a task place of its own.")
-                } else {
-                    line("- Break the objective into the smallest set of tasks that fully covers it. You may plan at most $maxTasks tasks.")
+                val limited = ObjectiveLimits.isLimited(maxTasks)
+                when {
+                    !limited -> line("- Break the objective into the smallest set of tasks that fully covers it.")
+                    reviewResults -> line("- Break the objective into the smallest set of tasks that fully covers it. You may plan at most $maxTasks tasks, $REVIEW_ROOM: its review takes a task place of its own.")
+                    else -> line("- Break the objective into the smallest set of tasks that fully covers it. You may plan at most $maxTasks tasks.")
                 }
                 line("- Every task needs a unique short \"key\", a \"title\", self-contained \"instructions\" and concrete \"completion_criteria\".")
                 line("- Give each task the \"skills\" it needs, using the team's skill words where they fit. Name an \"assignee\" only when one agent is clearly right; otherwise leave it out and the best fit is chosen.")
                 line("- Do not assign tasks to yourself. Use \"depends_on\" (a list of keys) when a task needs another task's result; dependencies must not form a cycle.")
-                if (reviewResults) line("- Set \"needs_review\": true for results that matter most; a different agent will check them against the criteria. $REVIEW_ORDER: beyond $maxTasks task places, later tasks marked for review are used without review.")
+                if (reviewResults && limited) line("- Set \"needs_review\": true for results that matter most; a different agent will check them against the criteria. $REVIEW_ORDER: beyond $maxTasks task places, later tasks marked for review are used without review.")
+                else if (reviewResults) line("- Set \"needs_review\": true for results that matter most; a different agent will check them against the criteria.")
                 else line("- The owner switched reviews off for this objective; set \"needs_review\" to false.")
                 line("- \"final_instructions\" tell you later how to combine the results into the final document.")
                 line()
@@ -143,8 +146,8 @@ internal class BriefWriter {
      * The planning brief for a Director whose model runs on this phone: the same answer shape in fewer, plainer words,
      * and three rules a small model needs said outright. Left alone it plans nine to thirteen tasks where three do,
      * splits "write it and save it" into a task that thinks, one that writes and one that saves, and marks most of
-     * them for review; every task is then several slow model calls. So: as few tasks as possible with [maxPlanTasks]
-     * as the hard cap, ONE task when one agent can do it all (with an example), and a review only where a mistake would
+     * them for review; every task is then several slow model calls. So: as few tasks as possible (a limit only when the
+     * owner set one on the objective, [maxPlanTasks]), ONE task when one agent can do it all (with an example), and a review only where a mistake would
      * matter. The "skills" field is left out of the shape (the reader does not need it; the assignee is chosen by name
      * or by fit), which shortens every task of the answer.
      */
@@ -171,7 +174,8 @@ internal class BriefWriter {
                 for (agent in team) line("- ${agent.name} (${agent.role}): ${agent.description.ifBlank { "no description" }}")
                 line()
                 line("## Rules")
-                line("- Plan as FEW tasks as possible, at most $maxPlanTasks. A task is real work by one agent: it writes, looks something up or does something on the phone.")
+                val most = if (ObjectiveLimits.isLimited(maxPlanTasks)) ", at most $maxPlanTasks" else ""
+                line("- Plan as FEW tasks as possible$most. A task is real work by one agent: it writes, looks something up or does something on the phone.")
                 line("- $ONE_TASK_RULE")
                 line("- Do not plan a task that only thinks, defines, prepares, checks or hands over. Put that into the task that does the work.")
                 line("- \"instructions\" must be complete: the agent sees only its own task and the results of the tasks in its \"depends_on\".")
@@ -190,7 +194,8 @@ internal class BriefWriter {
         line(OrchestrationProtocol.PLAN)
         line("Your plan could not be used:")
         line(StoredText.capChars(problems.joinToString("\n") { "- $it" }, StoredText.MAX_REASON_CHARS))
-        line("Answer again with ONE corrected JSON object in the same shape, with 1 to $maxTasks tasks, and nothing else.")
+        val count = if (ObjectiveLimits.isLimited(maxTasks)) "with 1 to $maxTasks tasks" else "with at least 1 task"
+        line("Answer again with ONE corrected JSON object in the same shape, $count, and nothing else.")
     }
 
     fun work(brief: WorkBrief, budget: Int = UNLIMITED): String {

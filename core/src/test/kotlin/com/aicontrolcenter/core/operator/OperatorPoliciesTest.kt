@@ -186,13 +186,14 @@ class OperatorPoliciesTest {
             facts(settings = on.copy(accessibilityOperatorEnabled = false)),
             facts(stopped = true),
             facts(apps = emptySet()),
-            facts(constraint = CapabilityConstraint.App("com.android.settings"), apps = setOf("com.android.settings")),
             facts(constraint = CapabilityConstraint.App("com.aicontrolcenter.app"), apps = setOf("com.aicontrolcenter.app")),
             facts(leadsTo = "com.android.launcher3"),
             facts(ToolId("folders.read"), OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(FolderId("fld_gone"))),
             facts(null, OperatorCapabilities.WEB_READ, CapabilityConstraint.None, settings = on.copy(localOnlyMode = true), sendsData = true),
         )
         for ((i, f) in refused.withIndex()) assertNotNull(OperatorGate.refusal(f), "case $i")
+        // Settings, once authorised, is operable (since 5 December 2026): its dangerous pages ask the owner instead.
+        assertNull(OperatorGate.refusal(facts(constraint = CapabilityConstraint.App("com.android.settings"), apps = setOf("com.android.settings"))))
         assertNull(OperatorGate.refusal(facts(leadsTo = "com.android.launcher3", apps = setOf("com.example.notes", "com.android.launcher3"))))
         // Built-in capabilities do not need the operator switch.
         assertNull(OperatorGate.refusal(facts(null, Capabilities.BASIC_INFO, CapabilityConstraint.None, settings = FrameworkSettings())))

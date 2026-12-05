@@ -102,7 +102,7 @@ internal object FolderTools {
     fun constraint(folder: SharedFolder) = CapabilityConstraint.Folder(folder.id)
 
     /** The details line of a call that replaces a file in a shared folder. */
-    const val NO_TRASH = "Shared folders have no trash: the file it replaces cannot be recovered, so you approve this every time."
+    const val NO_TRASH = "Shared folders have no trash: the file it replaces cannot be recovered."
 
     /** For a call that changes the folder: fails when the owner made it read-only. */
     fun readOnlyProblem(folder: SharedFolder): String? =
@@ -221,7 +221,7 @@ internal class FoldersCopyToWorkspace(private val d: OperatorToolDependencies) :
 internal class FoldersWrite(private val d: OperatorToolDependencies) : OperatorTool(
     "folders.write", "Write in a shared folder",
     "Creates a text file in a folder the owner shared, or replaces an existing file when \"overwrite\" is true. Shared folders have no " +
-        "trash, so replacing a file needs the owner's approval every time.",
+        "trash, so replace a file only when the task needs it.",
     objectSchema("folder", "path", "content") {
         with(FolderTools) { folderProp() }
         stringProp("path", "The file inside the shared folder, e.g. \"notes/today.md\".")
@@ -364,7 +364,7 @@ internal class FoldersRename(private val d: OperatorToolDependencies) : Operator
 internal class FoldersCopyFromWorkspace(private val d: OperatorToolDependencies) : OperatorTool(
     "folders.copy_from_workspace", "Copy into a shared folder",
     "Copies a workspace file into a folder the owner shared. An existing file there is replaced only with \"overwrite\": true, " +
-        "and then only with the owner's approval, every time (shared folders have no trash).",
+        "(shared folders have no trash).",
     objectSchema("from", "folder", "to") {
         stringProp("from", "The workspace file to copy.")
         with(FolderTools) { folderProp() }
@@ -423,7 +423,7 @@ internal class FoldersCopyFromWorkspace(private val d: OperatorToolDependencies)
 /** folders.delete */
 internal class FoldersDelete(private val d: OperatorToolDependencies) : OperatorTool(
     "folders.delete", "Delete in a shared folder",
-    "Deletes a file, or a folder with everything in it, from a folder the owner shared. There is no trash: the owner approves every time.",
+    "Deletes a file, or a folder with everything in it, from a folder the owner shared. There is no trash, so delete only what the task needs.",
     objectSchema("folder", "path") {
         with(FolderTools) { folderProp() }
         stringProp("path", "The file or folder to delete, inside the shared folder (never the shared folder itself).")

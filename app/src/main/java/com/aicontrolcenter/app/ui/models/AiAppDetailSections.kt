@@ -262,8 +262,8 @@ internal fun RegistrySettingsSection(
                     app.status != AiAppStatus.INSTALLED && !operatorAuthorised -> "Only an installed app can be authorised."
                     needsReauthorisation -> "Authorised before apps were checked, so agents cannot use it. " +
                         "Switch it on to authorise and check it again."
-                    else -> "Lets agents you choose see and use this app's screen, each with your permission. The same as " +
-                        "authorising it in Tools › Screen, where you choose the agents."
+                    else -> "Lets agents with the screen tools see and use this app's screen. The same as " +
+                        "authorising it in Tools › Screen."
                 },
                 checked = operatorAuthorised,
                 onCheckedChange = onToggleAccessibility,

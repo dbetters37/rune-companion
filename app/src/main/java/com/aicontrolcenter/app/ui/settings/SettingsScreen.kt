@@ -331,11 +331,10 @@ private fun PhoneOperatorSection(
             SwitchRow(
                 title = "Phone operator",
                 description = "On: agents may use the phone tools switched on for them: folders you share, photos you allow, " +
-                    "apps and links, web pages and scripts. Each needs your permission first. Deleting and installing ask you " +
-                    "every time, as does each action on another app's screen unless you set that app to ask less in Tools › " +
-                    "Screen control. Shell commands run without asking, unless you turn on asking below. Off: agents can still read " +
-                    "and save files in their own workspace (a folder inside this app, saving asks your permission first), but " +
-                    "cannot touch anything else on the phone.",
+                    "apps and links, web pages and scripts, without asking you. They ask you first only before sending a message " +
+                    "to someone, buying or paying, and dangerous settings. Shell commands also ask while you turn on asking below. " +
+                    "Off: agents can still read and save files in their own workspace (a folder inside this app), but cannot " +
+                    "touch anything else on the phone.",
                 checked = settings.operatorEnabled,
                 onCheckedChange = actions.onOperatorEnabledChange,
             )
@@ -386,14 +385,19 @@ private fun MemorySection(info: MemoryInfoUi) {
     }
 }
 
+/** What the "Running work" card says about limits: there are none on counts or time, and what still stops work. */
+internal const val NO_LIMITS_TEXT =
+    "No limit on tasks, messages, model calls, tool calls, revisions, attempts or time. Work stops when you press Stop, " +
+        "when today's money limit for cloud models is reached, or when an agent goes round in circles: the same step with " +
+        "the same answer 3 times in a row."
+
 @Composable
 private fun OrchestrationSection(settings: FrameworkSettings, actions: SettingsActions) {
     Column {
-        SectionHeader("Orchestration limits")
+        SectionHeader("Running work")
         AppCard {
             Text(
-                "Loop and runaway protection for agent runs. Model calls, tool calls and the task time-out apply to every " +
-                    "chat turn and task; the others apply when the Director runs objectives.",
+                NO_LIMITS_TEXT,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = Spacing.sm),

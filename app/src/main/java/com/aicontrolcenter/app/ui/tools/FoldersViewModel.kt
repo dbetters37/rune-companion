@@ -175,7 +175,7 @@ class FoldersViewModel(
         applyAccess(grants, agentId, CapabilityConstraint.Folder(folderId), KIND, level) ?: when (level) {
             AccessLevel.NONE -> "No access any more. Its permissions for this folder were removed."
             AccessLevel.READ -> "May now read this folder."
-            AccessLevel.CHANGE -> "May now read and change this folder. Deleting still asks you every time."
+            AccessLevel.CHANGE -> "May now read and change this folder."
         }
     }
 

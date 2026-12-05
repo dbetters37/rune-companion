@@ -70,47 +70,55 @@ class OnPhoneRunTest {
     }
 
     @Test
-    fun `on the phone the same call answered the same way three times in a row ends the run, and the counts still hold`() = runTest {
+    fun `on the phone the same call answered the same way three times in a row ends the run as stuck, with a plain notice`() = runTest {
         var calls = 0
         val looping = ScriptedLlmClient { _, _ -> ScriptStep.Calls(listOf(call("c${calls++}", "test_same"))) }
         world.register(LambdaTool("same") { ToolOutcome.success("Nothing new.") })
         val looped = world.runner.run(onPhone(looping, tools = setOf(ToolId("test.same"))))
-        assertEquals(RunEnd.TOOL_CALL_LIMIT, looped.end)
+        assertEquals(RunEnd.STUCK, looped.end)
         assertEquals(AgentRunner.Repeats.NOTICE, looped.notice)
+        assertTrue("going round in circles" in looped.notice.orEmpty())
         assertEquals(3, looped.toolCalls)
     }
 
     @Test
-    fun `on the phone the same call with a new answer each time is not a loop, and the count of model calls still ends it`() = runTest {
+    fun `the same call with a new answer each time is not a loop, and there is no count of model calls of the framework's`() = runTest {
         var tick = 0
         world.register(LambdaTool("ticker") { ToolOutcome.success("Tick ${tick++}") })
         var more = 0
-        val polling = ScriptedLlmClient { _, _ -> ScriptStep.Calls(listOf(call("p${more++}", "test_ticker"))) }
+        val polling = ScriptedLlmClient { _, _ -> if (more >= 60) ScriptStep.Reply("Done polling.") else ScriptStep.Calls(listOf(call("p${more++}", "test_ticker"))) }
         val polled = world.runner.run(onPhone(polling, tools = setOf(ToolId("test.ticker"))))
-        assertEquals(RunEnd.MODEL_CALL_LIMIT, polled.end, polled.notice)
+        // 61 model calls and 60 tool calls: far past the old 24 and 40, and nothing stopped it.
+        assertEquals(RunEnd.COMPLETED, polled.end, polled.notice)
+        assertEquals(60, polled.toolCalls)
+        // A caller's own count still holds.
+        more = 0
+        val bounded = world.runner.run(onPhone(polling, tools = setOf(ToolId("test.ticker"))).copy(limits = RunLimits(maxModelCalls = 5)))
+        assertEquals(RunEnd.MODEL_CALL_LIMIT, bounded.end, bounded.notice)
     }
 
     @Test
-    fun `a model elsewhere is not judged by the repeat guard`() = runTest {
+    fun `a model elsewhere is judged by the same repeat guard`() = runTest {
         world.register(LambdaTool("same") { ToolOutcome.success("Nothing new.") })
-        // A model elsewhere is not judged by the repeat guard (its time limit and counts are as before).
         var cloudCalls = 0
         val cloud = world.serve(ScriptedLlmClient { _, _ -> ScriptStep.Calls(listOf(call("k${cloudCalls++}", "test_same"))) }, ModelCapabilities(toolCalling = true))
         val elsewhere = world.runner.run(AgentRunRequest(world.agent(cloud, setOf(ToolId("test.same"))), cloud.id, listOf(ChatMessage.user("Hello"))))
-        assertEquals(RunEnd.MODEL_CALL_LIMIT, elsewhere.end, elsewhere.notice)
+        assertEquals(RunEnd.STUCK, elsewhere.end, elsewhere.notice)
+        assertEquals(AgentRunner.Repeats.NOTICE, elsewhere.notice)
+        assertEquals(3, elsewhere.toolCalls)
     }
 
     @Test
-    fun `a model elsewhere keeps the general task limit`() = runTest {
+    fun `a model elsewhere has no time limit of the framework's either`() = runTest {
         world.time.source = testTimeSource
+        world.settings.update { it.copy(taskTimeoutMinutes = 15) }
         val slow = ScriptedLlmClient { _, _ ->
-            delay(25 * 60_000L)
+            delay(5 * 60 * 60_000L)
             ScriptStep.Reply("Done.")
         }
         val model = world.serve(slow, ModelCapabilities(toolCalling = true))
         val elsewhere = world.runner.run(AgentRunRequest(world.agent(model), model.id, listOf(ChatMessage.user("Hello"))))
-        assertEquals(RunEnd.TIMED_OUT, elsewhere.end)
-        assertEquals("Stopped: the turn ran longer than 15 minutes, the time limit for one task.", elsewhere.notice)
+        assertEquals(RunEnd.COMPLETED, elsewhere.end, elsewhere.notice)
     }
 
     // --- rule 5: what does not fit the window is cut, not failed ---

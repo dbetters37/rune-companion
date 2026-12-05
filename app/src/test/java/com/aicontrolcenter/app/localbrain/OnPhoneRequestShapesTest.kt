@@ -138,14 +138,15 @@ class OnPhoneRequestShapesTest {
             assertEquals("""{"type":"json_object"}""", planCall.body["response_format"].toString())
             assertEquals(512, planCall.body.int("reasoning_budget_tokens"))
             assertEquals(worker.settings.answerCap, planCall.body.int("max_tokens"))
-            // Rules 3 and 9: few tasks, a cap, one task for a simple objective.
+            // Rules 3 and 9: few tasks (no cap since 5 December 2026), one task for a simple objective.
             val planBrief = planCall.userTexts.last()
-            assertTrue("Plan as FEW tasks as possible, at most 5." in planBrief, planBrief)
+            assertTrue("Plan as FEW tasks as possible. A task is real work by one agent" in planBrief, planBrief)
+            assertTrue("at most 5" !in planBrief, "no task limit any more")
             assertTrue("ONE task is the right plan when one agent can do the whole objective with its tools." in planBrief)
 
             // Rules 1, 2 and 7: the review goes to the checker without tools, as JSON, judging the task's own assignment.
             val reviewCalls = of(OrchestrationProtocol.REVIEW)
-            assertEquals(2, reviewCalls.size, "one review, one after the revision; then the Director decides (rule 9: one round)")
+            assertEquals(3, reviewCalls.size, "no count of rounds: the reviewer asks for the same change twice in a row, then the Director decides")
             for (review in reviewCalls) {
                 assertEquals("Reviewer", review.agent)
                 assertEquals(checker.id.value, review.model)
@@ -157,7 +158,7 @@ class OnPhoneRequestShapesTest {
                 assertTrue("- \"Save the list as packing.md\" (Operator)" in brief, brief)
                 assertTrue(OBJECTIVE !in brief, "the whole objective is not put in front of the checker")
             }
-            assertTrue("## The review before this one" in reviewCalls[1].userTexts.last())
+            assertTrue(reviewCalls.drop(1).all { "## The review before this one" in it.userTexts.last() })
 
             // Rule 8: the Director decides without tools, and the result goes on with the checker's note.
             val decide = of(OrchestrationProtocol.ARBITRATE).single()
@@ -166,7 +167,7 @@ class OnPhoneRequestShapesTest {
             assertEquals("""{"type":"json_object"}""", decide.body["response_format"].toString())
             assertTrue("## What uses this result" in decide.userTexts.last() && "- \"Save the list as packing.md\" (Operator)" in decide.userTexts.last())
             val defined = tree.first { it.title == "Define three packing items" }
-            assertEquals(1, defined.revisionRound)
+            assertEquals(2, defined.revisionRound)
             assertTrue(defined.statusDetail.orEmpty().startsWith("Used with the checker's note"), defined.statusDetail)
 
             // A task done with tools: tools, no JSON mode (the engine refuses both together), a small thinking budget.

@@ -253,7 +253,7 @@ class ScreenshotTest {
     fun settings() {
         val robot = app().openSectionViaMore("Settings")
         shoot("settings_1_privacy")
-        robot.scrollTo("Objective time-out")
+        robot.scrollTo("Approval time-out")
         shoot("settings_2_limits")
         robot.scrollTo("Everything is stored on this device")
         shoot("settings_3_device_about")

@@ -44,7 +44,7 @@ class ApprovedCallTest {
             val prepared = object : PreparedAction {
                 override suspend fun changedSince(): String? = if (files != seen) "the folder now holds $files files" else null
             }
-            return ActionAssessment(RiskLevel.CONSEQUENTIAL, "Delete $seen files in Reports", listOf("$seen files"), constraint, prepared = prepared).also { assessed += it }
+            return ActionAssessment(RiskLevel.CONSEQUENTIAL, "Delete $seen files in Reports", listOf("$seen files"), constraint, prepared = prepared, ask = com.aicontrolcenter.core.tools.OwnerAsk.MESSAGE).also { assessed += it }
         }
 
         override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolOutcome = error("the framework runs the assessment it authorised")

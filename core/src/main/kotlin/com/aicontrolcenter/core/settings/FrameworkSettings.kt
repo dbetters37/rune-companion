@@ -18,14 +18,15 @@ data class FrameworkSettings(
     /** Days of activity history to keep. 0 keeps everything. */
     val activityRetentionDays: Int = 30,
 
-    // --- orchestration limits (loop and runaway protection) ---
+    // --- orchestration ---
     val directorAgentId: AgentId? = null,
     val maxConcurrentTasks: Int = 2,
-    /** Deepest allowed chain of agent-to-agent delegation. */
+    // Not used: there are no count or time limits on work for any team (the owner's decision of 5 December 2026). The
+    // nine fields below are kept only so stored settings and backups still read; whatever they hold, the framework works
+    // without a limit ([com.aicontrolcenter.core.tasks.ObjectiveLimits.NO_COUNT_LIMIT]) and no screen shows them. What
+    // still stops work: the owner's Stop, Pause and Cancel, today's limits ([dailyLimits]) and the stuck-loop guards.
     val maxDelegationDepth: Int = 3,
-    /** Hard cap on tasks created under one objective. */
     val maxTasksPerObjective: Int = 24,
-    /** Hard cap on agent-to-agent messages under one objective. */
     val maxMessagesPerObjective: Int = 200,
     val maxModelCallsPerTask: Int = 24,
     val maxToolCallsPerTask: Int = 40,
@@ -85,9 +86,9 @@ data class FrameworkSettings(
     val onPhoneTaskTimeoutMinutes: Int = OnPhoneLimits.DEFAULT_TASK_TIMEOUT_MINUTES,
     /** Not used: on-phone work has no time limit ([OnPhoneLimits.objectiveTimeoutMinutes]). Kept because it is stored. */
     val onPhoneObjectiveTimeoutMinutes: Int = OnPhoneLimits.DEFAULT_OBJECTIVE_TIMEOUT_MINUTES,
-    /** The most tasks a plan made by a model on this phone may have. */
+    /** Not used: no count of plan tasks for any model (the owner's decision of 5 December 2026). Kept because it is stored. */
     val onPhoneMaxPlanTasks: Int = OnPhoneLimits.DEFAULT_MAX_PLAN_TASKS,
-    /** How many times the checker may send the same work back when the work is done on this phone. */
+    /** Not used: no count of revision rounds for any model (the owner's decision of 5 December 2026). Kept because it is stored. */
     val onPhoneMaxRevisionRounds: Int = OnPhoneLimits.DEFAULT_MAX_REVISION_ROUNDS,
     /** A team on this phone runs one task at a time. */
     val onPhoneOneTaskAtATime: Boolean = true,

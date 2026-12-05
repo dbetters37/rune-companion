@@ -156,7 +156,7 @@ class TestWorld(
     val waiters = RequestWaiters()
     /** The tasks and objectives whose agents got the owner's answer to a question (rule 32), shared with a question tool a test adds. */
     val answeredQuestions = AnsweredQuestions()
-    val broker = PermissionBroker(facts, requests, grants, waiters, tasks, activity, ids, clock, answeredQuestions = answeredQuestions)
+    val broker = PermissionBroker(facts, requests, grants, waiters, tasks, activity, ids, clock)
     val requester = DefaultCapabilityRequester(facts, requests, grants, waiters, activity, ids, clock)
     val operatorHooks = OperatorTaskHooks(requests, grants, waiters, activity, clock)
 

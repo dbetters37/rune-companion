@@ -26,6 +26,7 @@ import com.aicontrolcenter.core.tools.Authorization
 import com.aicontrolcenter.core.tools.Capabilities
 import com.aicontrolcenter.core.tools.Capability
 import com.aicontrolcenter.core.tools.CapabilityConstraint
+import com.aicontrolcenter.core.tools.OwnerAsk
 import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.ToolCategory
 import com.aicontrolcenter.core.tools.ToolContext
@@ -121,7 +122,13 @@ class BrokerFixture(val test: TestScope, private val queue: (OwnerRequestQueue) 
         details: List<String> = listOf("12 bytes"),
         dataGoesTo: String? = null,
         leadsTo: String? = null,
-    ) = ActionAssessment(risk, summary, details, constraint, dataGoesTo, leadsTo = leadsTo)
+        /**
+         * Why the call waits for the owner. By default a CONSEQUENTIAL call here asks as a message to a person would, so the
+         * tests of the approval machinery keep an approval to work with; the ask-only rule itself is tested with explicit
+         * values ([OwnerAskRuleTest]).
+         */
+        ask: OwnerAsk? = if (risk == RiskLevel.CONSEQUENTIAL) OwnerAsk.MESSAGE else null,
+    ) = ActionAssessment(risk, summary, details, constraint, dataGoesTo, leadsTo = leadsTo, ask = ask)
 
     /** Starts [spec]'s authorisation and lets it run until it waits or ends. */
     fun start(spec: ToolSpec, assessment: ActionAssessment = assessment(), context: ToolContext = context()): Deferred<Authorization> =

@@ -42,6 +42,7 @@ import kotlinx.serialization.json.put
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -99,7 +100,7 @@ class BoundedAutonomyTest {
     // #1
 
     @Test
-    fun `repeated crashes with auto-resume count as attempts, and the objective ends`() = runTest {
+    fun `a task the app stops under 3 times in a row is not started again, and the objective ends`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
         team.script.work = { awaitCancellation() } // the process dies while the task runs (OOM, Android kill)
@@ -116,36 +117,34 @@ class BoundedAutonomyTest {
         }
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.FAILED, work.status)
-        assertTrue(work.error!!.startsWith("Interrupted 2 time(s)"), work.error)
-        assertEquals(2, team.script.seenBy(OrchestrationProtocol.TASK).size, "one brief per attempt, no more")
+        assertTrue(work.error!!.startsWith("Interrupted 3 time(s)") && work.error!!.endsWith("so it is not started again."), work.error)
+        assertEquals(3, team.script.seenBy(OrchestrationProtocol.TASK).size, "one brief per attempt, no more")
         assertTrue(team.objective(objective.id).status.isFinished)
     }
 
     @Test
-    fun `the objective time budget survives crashes, each recovery resuming with the time that was left`() = runTest {
+    fun `an objective has no time budget to carry across crashes - no deadline is stored, and the crash guard ends it`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 10, taskTimeoutMinutes = 600, objectiveTimeoutMinutes = 90) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
         team.script.work = { awaitCancellation() }
         var app = app()
         val objective = team.newOrchestrator(app).startObjective("Research note apps")
-        val left = ArrayList<Double>()
         repeat(5) {
             if (team.objective(objective.id).status.isFinished) return@repeat
             team.alive(30)
             app.cancel()
-            team.world.clock.advance(5 * 60 * MINUTE_MS) // the app is not running: that time is not the objective's
+            team.world.clock.advance(5 * 60 * MINUTE_MS)
             app = app()
             team.newOrchestrator(app).recoverInterrupted()
             team.settle(1_000)
-            if (!team.objective(objective.id).status.isFinished) left += team.minutesLeft(objective.id)
+            if (!team.objective(objective.id).status.isFinished) assertNull(team.objective(objective.id).deadlineAt, "an old 90-minute setting is not read")
         }
-        assertTrue(left.size == 2 && left[0] in 58.0..60.5 && left[1] in 28.0..30.5, "time left after each recovery: $left")
-        assertTrue(team.objective(objective.id).status.isFinished, "the objective ended within its 90 minutes")
+        assertTrue(team.objective(objective.id).status.isFinished, "the same interruption 3 times in a row ended it")
         assertTrue(team.script.seenBy(OrchestrationProtocol.TASK).size <= 3)
     }
 
     @Test
-    fun `a pause keeps the time that was left, and is not an attempt`() = runTest {
+    fun `a pause is not an attempt, and there is no deadline to keep`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 90, taskTimeoutMinutes = 600) }.setUp()
         team.script.work = { awaitCancellation() }
         val objective = team.start()
@@ -154,7 +153,7 @@ class BoundedAutonomyTest {
         team.world.clock.advance(3 * 60 * MINUTE_MS)
         team.settle()
         team.orchestrator.resume(objective.id)
-        assertTrue(team.minutesLeft(objective.id) in 69.0..70.5, "minutes left: ${team.minutesLeft(objective.id)}")
+        assertNull(team.objective(objective.id).deadlineAt)
         team.settle(MINUTE_MS)
         assertEquals(0, team.work(objective.id).single().attempt)
     }
@@ -199,49 +198,47 @@ class BoundedAutonomyTest {
     }
 
     @Test
-    fun `a crash while knowledge is saved counts as an attempt, and the objective then completes without it`() = runTest {
+    fun `a crash while knowledge is saved counts, and after 3 in a row the objective completes without it`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true) }.setUp()
         val memory = HangingMemory(team.world.memory)
         val (id, restarts) = dieWhileSaving(team, memory) { settle(MINUTE_MS) } // probe v1b
         val ended = team.objective(id)
         assertEquals(TaskStatus.COMPLETED, ended.status)
         assertEquals("# Final\nAll done.", ended.result)
-        assertEquals("Completed: 1 of 1 tasks produced results. Knowledge was not saved: saving it was interrupted 2 time(s), and no attempts are left.", ended.statusDetail)
-        assertEquals(2, restarts)
-        assertEquals(2, memory.calls.get())
+        assertEquals("Completed: 1 of 1 tasks produced results. Knowledge was not saved: saving it was interrupted 3 times, so it is not tried again.", ended.statusDetail)
+        assertEquals(3, restarts)
+        assertEquals(3, memory.calls.get())
     }
 
     @Test
-    fun `the app dying again and again while knowledge is saved, its deadline passing, ends the objective after a bounded number of restarts`() = runTest {
+    fun `the app dying again and again while knowledge is saved, its deadline passing, ends the objective after at most 3 restarts`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true) }.setUp()
         val memory = HangingMemory(team.world.memory)
         val (id, restarts) = dieWhileSaving(team, memory) { alive(20) } // probe v1c: each life lasts 20 minutes
         val ended = team.objective(id)
         assertEquals(TaskStatus.COMPLETED, ended.status)
         assertEquals("# Final\nAll done.", ended.result)
-        assertTrue(restarts <= 2 && memory.calls.get() <= 2, "restarts=$restarts, saves=${memory.calls.get()}")
+        assertTrue(restarts <= 3 && memory.calls.get() <= 3, "restarts=$restarts, saves=${memory.calls.get()}")
         assertTrue(ended.statusDetail!!.contains("Knowledge"), ended.statusDetail)
     }
 
     @Test
-    fun `an objective interrupted again and again while no task runs is restarted at most three times in a row, then ended from what exists`() = runTest {
+    fun `an objective interrupted again and again while no task runs is ended from what exists after 3 interruptions in a row`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 10) }.setUp()
         val memory = HangingMemory(team.world.memory)
         val (id, restarts) = dieWhileSaving(team, memory) { settle(MINUTE_MS) }
         val ended = team.objective(id)
         assertEquals(TaskStatus.COMPLETED, ended.status)
         assertEquals("# Final\nAll done.", ended.result)
-        assertEquals(
-            "Completed: 1 of 1 tasks produced results. Ended early: the objective was interrupted 4 times in a row without progress. Knowledge was not saved.",
-            ended.statusDetail,
-        )
-        assertEquals(4, restarts, "three restarts, and the fourth interruption ends it")
-        assertEquals(4, memory.calls.get())
-        assertEquals(4, team.messagesOf(id, MessageType.STATUS).count { it.body.startsWith("Interrupted while no task was running") })
+        // The save's own guard (the same interruption 3 times in a row) ends it before the objective's cap on restarts.
+        assertEquals("Completed: 1 of 1 tasks produced results. Knowledge was not saved: saving it was interrupted 3 times, so it is not tried again.", ended.statusDetail)
+        assertEquals(3, restarts)
+        assertEquals(3, memory.calls.get())
+        assertEquals(3, team.messagesOf(id, MessageType.STATUS).count { it.body.startsWith("Interrupted while no task was running") })
     }
 
     @Test
-    fun `a knowledge save that never answers ends within one task time limit`() = runTest {
+    fun `a knowledge save that never answers ends within the store's own 15 minutes`() = runTest {
         val team = TeamFixture(this) { copy(taskTimeoutMinutes = 15) }.setUp()
         val memory = HangingMemory(team.world.memory)
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
@@ -296,7 +293,7 @@ class BoundedAutonomyTest {
         messagesOf(id, MessageType.STATUS).count { it.from is Participant.Agent && it.body.startsWith(KnowledgeKeeper.SAVED_SUMMARY) }
 
     @Test
-    fun `the app dying after the summary is saved, before the save ends, saves one summary and says so (two attempts)`() = runTest {
+    fun `the app dying after the summary is saved, before the save ends, saves one summary and says so (an old setting of two attempts)`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 2) }.setUp()
         val memory = DiesAfterSummary(team.world.memory)
         val (id, restarts) = dieWhileSaving(team, memory, taskMemory = true) { settle(MINUTE_MS) } // probe W1, default attempts
@@ -304,18 +301,18 @@ class BoundedAutonomyTest {
         assertEquals(TaskStatus.COMPLETED, ended.status)
         assertEquals("# Final\nAll done.", ended.result)
         assertEquals(
-            "Completed: 1 of 1 tasks produced results. ${partly(team.summaryId(), "saving it was interrupted 2 time(s), and no attempts are left")}",
+            "Completed: 1 of 1 tasks produced results. ${partly(team.summaryId(), "saving it was interrupted 3 times, so it is not tried again")}",
             ended.statusDetail,
         )
-        assertEquals(2, restarts)
+        assertEquals(3, restarts)
         assertEquals(1, memory.remembers.get(), "the second attempt finds the stored summary")
         assertEquals(1, team.summaries())
         assertEquals(1, team.notices(id))
-        assertEquals(2, team.messagesOf(id, MessageType.STATUS).count { it.body.startsWith(ObjectiveDriver.KNOWLEDGE_SAVING) })
+        assertEquals(3, team.messagesOf(id, MessageType.STATUS).count { it.body.startsWith(ObjectiveDriver.KNOWLEDGE_SAVING) })
     }
 
     @Test
-    fun `the app dying after the summary is saved, before the save ends, saves one summary and is capped by restarts without progress (ten attempts)`() = runTest {
+    fun `the app dying after the summary is saved, before the save ends, saves one summary and is stopped by the same interruption 3 times (an old setting of ten attempts)`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 10) }.setUp()
         val memory = DiesAfterSummary(team.world.memory)
         val (id, restarts) = dieWhileSaving(team, memory, taskMemory = true) { settle(MINUTE_MS) } // probe W1 with ten attempts
@@ -323,16 +320,15 @@ class BoundedAutonomyTest {
         assertEquals(TaskStatus.COMPLETED, ended.status)
         assertEquals("# Final\nAll done.", ended.result)
         assertEquals(
-            "Completed: 1 of 1 tasks produced results. Ended early: the objective was interrupted 4 times in a row without progress. ${partly(team.summaryId(), null)}",
+            "Completed: 1 of 1 tasks produced results. ${partly(team.summaryId(), "saving it was interrupted 3 times, so it is not tried again")}",
             ended.statusDetail,
         )
-        // Ended early, it logs what the status says, as a save that ran out of attempts does.
         assertEquals(1, team.world.log.all.count { it.title == "Knowledge saved in part" && it.rootTaskId == id })
-        assertEquals(4, restarts, "three restarts, and the fourth interruption ends it")
+        assertEquals(3, restarts, "the same interruption 3 times in a row ends it")
         assertEquals(1, memory.remembers.get())
         assertEquals(1, team.summaries())
         assertEquals(1, team.notices(id))
-        assertEquals(4, team.messagesOf(id, MessageType.STATUS).count { it.body.startsWith("Interrupted while no task was running") })
+        assertEquals(3, team.messagesOf(id, MessageType.STATUS).count { it.body.startsWith("Interrupted while no task was running") })
     }
 
     @Test
@@ -344,10 +340,10 @@ class BoundedAutonomyTest {
         val ended = team.objective(id)
         assertEquals(TaskStatus.COMPLETED, ended.status)
         assertEquals(
-            "Completed: 1 of 1 tasks produced results. Ended early: the objective was interrupted 4 times in a row without progress. ${partly(team.summaryId(), null)}",
+            "Completed: 1 of 1 tasks produced results. ${partly(team.summaryId(), "saving it was interrupted 3 times, so it is not tried again")}",
             ended.statusDetail,
         )
-        assertEquals(4, restarts, "the message written while finishing does not reset the count")
+        assertEquals(3, restarts, "the message written while finishing does not reset the count")
         assertEquals(2, memory.remembers.get())
         assertEquals(1, team.summaries())
         assertEquals(1, team.notices(id))
@@ -389,7 +385,7 @@ class BoundedAutonomyTest {
         assertEquals(1, team.summaries())
         val records = team.messagesOf(objective.id, MessageType.STATUS).map { it.body }
         assertEquals(2, records.count { it.startsWith(ObjectiveDriver.KNOWLEDGE_STOPPED) })
-        assertEquals(3, records.count { it.startsWith("${ObjectiveDriver.KNOWLEDGE_SAVING} from final result 1 (attempt 1 of 2)") })
+        assertEquals(3, records.count { it.startsWith("${ObjectiveDriver.KNOWLEDGE_SAVING} from final result 1 (attempt 1") })
     }
 
     @Test
@@ -419,7 +415,7 @@ class BoundedAutonomyTest {
     }
 
     @Test
-    fun `finishing with no time left completes from what exists and does not save knowledge, saying so`() = runTest {
+    fun `finishing late still saves knowledge - an old time limit is not read`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 20, taskTimeoutMinutes = 15) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
         team.script.work = { delay(10 * MINUTE_MS); ScriptStep.Reply("THE-RESULT") }
@@ -429,15 +425,15 @@ class BoundedAutonomyTest {
         val ended = team.objective(objective.id)
         assertEquals(TaskStatus.COMPLETED, ended.status)
         assertEquals("# Final\nLate but done.", ended.result)
-        assertEquals("Completed: 1 of 1 tasks produced results. Knowledge was not saved: the objective had no time left.", ended.statusDetail)
-        assertTrue(team.world.memory.repository.list().none { it.kind == MemoryKind.SUMMARY })
-        assertTrue(team.world.log.all.any { it.title == "Knowledge not saved" && it.rootTaskId == objective.id && it.detail.contains("no time left") })
+        assertEquals("Completed: 1 of 1 tasks produced results.", ended.statusDetail)
+        assertEquals(1, team.world.memory.repository.list().count { it.kind == MemoryKind.SUMMARY })
+        assertTrue(team.world.log.all.none { it.title == "Knowledge not saved" && it.rootTaskId == objective.id })
     }
 
     // #2
 
     @Test
-    fun `the objective's time limit uses a result that waits for its review instead of throwing it away`() = runTest {
+    fun `an old time limit does not cut a review short - the result waits for its review and is approved`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 20, taskTimeoutMinutes = 15) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"), needsReview = true)))) }
         team.script.work = { delay(10 * MINUTE_MS); ScriptStep.Reply("THE-RESULT: Alpha, Beta, Gamma") }
@@ -446,14 +442,14 @@ class BoundedAutonomyTest {
         team.settle()
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, work.status)
-        assertEquals("Used without review: the objective reached its time limit of 20 minutes.", work.statusDetail)
-        assertEquals(TaskStatus.CANCELLED, team.reviews(objective.id).single().status)
+        assertEquals("Approved by Reviewer (same model as the author).", work.statusDetail)
+        assertEquals(TaskStatus.COMPLETED, team.reviews(objective.id).single().status)
         assertTrue(team.script.seenBy(OrchestrationProtocol.SYNTHESIS).single().brief.contains("THE-RESULT"))
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 
     @Test
-    fun `the message limit uses a result queued for revision instead of throwing it away`() = runTest {
+    fun `no message limit cuts a revision short - a reviewer asking the same again goes to the Director`() = runTest {
         val team = TeamFixture(this) { copy(maxMessagesPerObjective = 6) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"), needsReview = true)))) }
         team.script.work = { ScriptStep.Reply("THE-RESULT v1") }
@@ -462,30 +458,27 @@ class BoundedAutonomyTest {
         team.settle()
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, work.status)
-        assertEquals("THE-RESULT v1", work.result)
-        assertEquals("${ObjectiveDriver.UNREVISED}: the objective reached its limit of 6 messages.", work.statusDetail)
+        assertEquals("Accepted by the Director: Good enough.", work.statusDetail)
+        assertEquals(1, work.revisionRound, "one revision, then the same request again: a disagreement")
+        assertTrue(team.limitMessages(objective.id).isEmpty())
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
-        // The synthesis brief says, inside the framed data, that the result lacks the changes asked for, and lists them.
-        val brief = team.script.seenBy(OrchestrationProtocol.SYNTHESIS).single().brief
-        assertTrue(brief.contains("THE-RESULT v1"))
-        val note = brief.substringAfter("label=\"${BriefWriter.UNADDRESSED_LABEL} 1\">\n").substringBefore("</${DataBlock.TAG}")
-        assertTrue(note.contains(BriefWriter.UNADDRESSED_NOTE) && note.contains("Add prices"), brief)
-        assertTrue(outsideBlocks(brief).none { it.contains("Add prices") || it.contains(BriefWriter.UNADDRESSED_NOTE) }, brief)
     }
 
     @Test
-    fun `a limit never uses a result its review rejected`() = runTest {
+    fun `a result rejected again for the same reasons goes to the Director instead of round again`() = runTest {
         val team = TeamFixture(this) { copy(maxMessagesPerObjective = 6, maxTaskAttempts = 3) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"), needsReview = true)))) }
         team.script.work = { ScriptStep.Reply("THE-RESULT v1") }
         team.script.review = { ScriptStep.Reply(verdict("rejected", "Wrong subject entirely.", "Not about note apps")) }
+        team.script.arbitrate = { ScriptStep.Reply("""{"decision": "fail", "reason": "Not about note apps."}""") }
         val objective = team.start()
         team.settle()
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.FAILED, work.status)
-        assertEquals("Rejected by review; stopped by a limit: the objective reached its limit of 6 messages.", work.error)
+        assertEquals(1, work.attempt, "one new attempt, then the same rejection: the Director decides")
+        assertTrue(team.script.seenBy(OrchestrationProtocol.ARBITRATE).single().brief.contains("rejected the result again for the same reasons"))
         val brief = team.script.seenBy(OrchestrationProtocol.SYNTHESIS).single().brief
-        assertTrue(!brief.contains("THE-RESULT v1") && brief.contains("Find apps — failed: Rejected by review"), brief)
+        assertTrue(!brief.contains("THE-RESULT v1"), brief)
         assertEquals(TaskStatus.FAILED, team.objective(objective.id).status)
     }
 
@@ -616,7 +609,7 @@ class BoundedAutonomyTest {
     // #5
 
     @Test
-    fun `a delegated task ends when the task that delegated it stops, and never outlives its time`() = runTest {
+    fun `a delegated task ends when the task that delegated it stops`() = runTest {
         val team = TeamFixture(this).setUp()
         team.world.agents.upsert(team.researcher.copy(delegation = DelegationPolicy(canDelegate = true, maxDepth = 2)))
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
@@ -629,14 +622,19 @@ class BoundedAutonomyTest {
             }
         }
         val objective = team.start()
+        team.settle(5 * 60 * MINUTE_MS)
+        // No time limit: five hours on, the slow part still runs, and the objective says it is working.
+        assertEquals(TaskStatus.RUNNING, team.objective(objective.id).status)
+        team.orchestrator.cancelTask(team.byTitle(objective.id, "Find apps").id)
         team.settle()
         val tree = team.tree(objective.id)
         assertTrue(tree.all { it.status.isFinished }, tree.joinToString { "${it.title}=${it.status}" })
         val children = tree.filter { it.kind == TaskKind.WORK && it.delegationChain.isNotEmpty() }
         assertTrue(children.isNotEmpty())
         children.forEach { child ->
-            assertTrue(child.status == TaskStatus.TIMED_OUT || child.status == TaskStatus.CANCELLED, "${child.status}")
-            assertTrue(child.error!!.startsWith("Its delegating task stopped"), child.error)
+            assertEquals(TaskStatus.CANCELLED, child.status)
+            // Cancelled with the task that delegated it ("Cancelled with \"Find apps\"."), or as its delegating task stopped.
+            assertTrue(child.error!!.startsWith("Its delegating task stopped") || "\"Find apps\"" in child.error!!, child.error)
         }
         assertTrue(team.orchestrator.running.value.isEmpty())
     }
@@ -699,38 +697,24 @@ class BoundedAutonomyTest {
     // #7
 
     @Test
-    fun `answers to a task's questions count against its model and tool call limits`() = runTest {
-        val team = TeamFixture(this) { copy(maxModelCallsPerTask = 2, maxToolCallsPerTask = 40) }.setUp()
+    fun `a task may ask its teammates as many different questions as it needs, and the answers are counted in its usage`() = runTest {
+        val team = TeamFixture(this).setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
         val names = listOf("Analyst", "Writer", "Reviewer", "Director")
         team.script.work = { s ->
             if (s.agent == "Researcher" && !team.script.afterTools(s)) {
-                ScriptStep.Calls((0 until 40).map { i -> call("q$i", "team_ask_agent", buildJsonObject { put("agent", names[i % 4]); put("question", "Topic $i: what is the price of app number $i in region ${i * 7}?") }) })
+                ScriptStep.Calls((0 until 12).map { i -> call("q$i", "team_ask_agent", buildJsonObject { put("agent", names[i % 4]); put("question", "Question $i about subject ${i * 13} and region ${i * 7}?") }) })
             } else ScriptStep.Reply("${s.agent} done")
         }
         team.script.ask = { s -> if (!team.script.afterTools(s)) ScriptStep.Calls(listOf(call("c", "clock_now"))) else ScriptStep.Reply("I do not know.") }
         val objective = team.start()
         team.settle()
+        // No count of questions, model calls or tool calls (the owner's decision of 5 December 2026).
+        assertEquals(12, team.messagesOf(objective.id, MessageType.ASSISTANCE_REQUEST).size)
+        assertTrue(team.limitMessages(objective.id).none { "questions" in it.body || "model calls" in it.body }, team.limitMessages(objective.id).toString())
         val work = team.work(objective.id).single()
-        assertTrue(work.usage.modelCalls <= 2 * 2, "at most the limit per attempt, answers included: ${work.usage}")
-        assertTrue(team.limitMessages(objective.id).any { "model calls it may make" in it.body })
-        assertTrue(team.limitMessages(objective.id).size < 10, "each refusal is reported once per task")
-    }
-
-    @Test
-    fun `a task may ask its teammates only a few questions`() = runTest {
-        val team = TeamFixture(this) { copy(maxModelCallsPerTask = 50, maxToolCallsPerTask = 40) }.setUp()
-        team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
-        val names = listOf("Analyst", "Writer", "Reviewer", "Director")
-        team.script.work = { s ->
-            if (s.agent == "Researcher" && !team.script.afterTools(s)) {
-                ScriptStep.Calls((0 until 20).map { i -> call("q$i", "team_ask_agent", buildJsonObject { put("agent", names[i % 4]); put("question", "Question $i about subject ${i * 13} and region ${i * 7}?") }) })
-            } else ScriptStep.Reply("${s.agent} done")
-        }
-        val objective = team.start()
-        team.settle()
-        assertEquals(TeamDesk.MAX_ASKS_PER_TASK, team.messagesOf(objective.id, MessageType.ASSISTANCE_REQUEST).size)
-        assertEquals(1, team.limitMessages(objective.id).count { "asked its teammates 5 questions" in it.body })
+        assertTrue(work.usage.modelCalls >= 12 * 2, "each answer's model calls are added to the task's own: ${work.usage}")
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 
     // #8
@@ -763,9 +747,10 @@ class BoundedAutonomyTest {
         team.settle()
         val correction = team.script.seenBy(OrchestrationProtocol.PLAN)[1].brief
         assertTrue(correction.length < 3_000, "${correction.length} characters")
-        val failed = team.objective(objective.id)
-        assertEquals(TaskStatus.FAILED, failed.status)
-        assertTrue(failed.error!!.length <= StoredText.MAX_REASON_CHARS, "${failed.error!!.length} characters")
+        // Two unusable plans: the objective is done as one task, and what is logged about the plan is short.
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+        val logged = team.world.log.all.single { it.title == PlanningStep.ONE_TASK_PLAN }
+        assertTrue(logged.detail.length <= StoredText.MAX_REASON_CHARS + 200, "${logged.detail.length} characters")
     }
 
     // #10

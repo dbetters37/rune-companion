@@ -166,7 +166,7 @@ class ApprovalViewModelsTest {
     @Test
     fun `an approval is approved or denied, never granted for longer`() = runTest(mainRule.dispatcher) {
         val app = TestApp(backgroundScope).started()
-        app.raise(sampleApproval(app.operatorId()))
+        app.raise(sampleApproval(app.operatorId(), createdAt = app.clock.current, minutes = 240))
         val vm = approval(app, "req_approval")
         assertEquals(listOf(RequestChoice.DENY, RequestChoice.APPROVE), vm.uiState.value.request?.choices, "the safe answer leads")
 
@@ -276,9 +276,8 @@ class ApprovalViewModelsTest {
             com.aicontrolcenter.core.tools.ToolContext(agent.copy(toolIds = agent.toolIds + ToolId("permissions.request")), task.id, task.rootId),
         )
         assertTrue(asked.outcome.ok, asked.outcome.content)
-        val ask = app.graph.ownerRequests.pending.first().single()
-        assertNull(ask.toolId, "the agent's own ask: no call waits for it")
-        assertEquals(task.id, ask.taskId)
+        // Owner decision of 5 December 2026: the agent already has the permission, so nobody is asked.
+        assertTrue(app.graph.ownerRequests.pending.first().isEmpty(), "nothing is put to the owner")
         val detail = TaskDetailViewModel(
             task.id, app.graph.tasks, app.graph.messages, app.graph.registryDirectory, app.graph.agentChat, app.graph.toolRegistry,
             app.graph.orchestrator, app.graph.activityMonitor, app.clock, ZoneOffset.UTC,
@@ -289,7 +288,7 @@ class ApprovalViewModelsTest {
         assertEquals(TaskStatus.RUNNING, app.tasks.get(task.id)?.status)
         assertTrue("times out at" in running.timing, running.timing)
         assertFalse("paused" in running.timing, running.timing)
-        assertEquals(listOf(ask.id), detail.uiState.value.waitingFor.map { it.id }, "the ask is still shown with the task, for the owner to answer")
+        assertEquals(emptyList(), detail.uiState.value.waitingFor, "nothing waits for the owner")
 
         // A request a call waits for does not pause a task that is not waiting either: only a waiting task's limit is paused.
         app.raise(samplePermission(agent.id, id = "req_call", taskId = task.id, rootId = task.rootId, createdAt = app.clock.current, minutes = 100_000))
@@ -356,7 +355,8 @@ class ApprovalViewModelsTest {
     }
 
     @Test
-    fun `U1 - the refused request's own screen stops saying its calls are refused once the owner gave the permission directly`() = runTest(mainRule.dispatcher) {
+    fun `U1 - the refused request's own screen never says its calls are refused, as a refusal holds nothing back`() = runTest(mainRule.dispatcher) {
+        // Owner decision of 5 December 2026: agents have every permission their tools need; a refusal holds nothing back.
         val app = TestApp(backgroundScope).started()
         val operator = app.operatorId()
         val folder = CapabilityConstraint.Folder(com.aicontrolcenter.core.FolderId("fld_documents"))
@@ -369,20 +369,13 @@ class ApprovalViewModelsTest {
         vm.choose(RequestChoice.DENY)
         app.clock.current = refusedAt + 60_000
         vm.messageShown()
-        val held = assertNotNull(assertNotNull(vm.uiState.value.request).askAgain)
-        assertTrue(held.canLetAskAgain && "refused without asking you" in held.text, held.text)
-
-        // Tools > Folders: the owner switches the agent on for the folder.
-        app.clock.current = refusedAt + 120_000
-        val given = app.graph.ownerGrants.grant(operator, OperatorCapabilities.FOLDERS_WRITE, folder)
-        assertTrue(given is com.aicontrolcenter.core.operator.OwnerResult.Done, given.toString())
         val shown = assertNotNull(vm.uiState.value.request)
-        assertNull(shown.askAgain, "its calls run now, so nothing says they are refused and there is nothing to let it ask for")
+        assertNull(shown.askAgain, "nothing says its calls are refused, and there is nothing to let it ask for")
         assertEquals("Denied", shown.status.text)
     }
 
     @Test
-    fun `B2 - on the refused request's own screen the owner lets the agent ask again`() = runTest(mainRule.dispatcher) {
+    fun `B2 - the refused request's own screen offers nothing, and an earlier let-ask-again is still recorded`() = runTest(mainRule.dispatcher) {
         val app = TestApp(backgroundScope).started()
         val operator = app.operatorId()
         app.raise(samplePermission(operator, agentName = "Operator", id = "req_refused", createdAt = app.clock.current, minutes = 240))
@@ -395,14 +388,12 @@ class ApprovalViewModelsTest {
         vm.choose(RequestChoice.DENY)
         app.clock.current = refusedAt + 60_000
         vm.messageShown()
-        val refused = assertNotNull(vm.uiState.value.request)
-        val held = assertNotNull(refused.askAgain, "a refused permission says how long its agent is held, and offers to end that")
-        assertTrue(held.canLetAskAgain)
-        assertTrue(held.text.startsWith("Operator cannot ask you for this permission again until "), held.text)
-        assertNotNull(app.ownerRequestStore.lastRefusal(operator, OperatorCapabilities.WEB_READ, CapabilityConstraint.None, 0))
+        // Owner decision of 5 December 2026: a refusal holds nothing back, so nothing is offered. The port still records
+        // the change for a refusal stored by an earlier version.
+        assertNull(assertNotNull(vm.uiState.value.request).askAgain, "nothing is held back")
 
         vm.letAskAgain()
-        assertEquals("Operator can ask again. Its next call or request for this permission is put to you.", vm.uiState.value.message?.text)
+        assertEquals("Operator can ask again. Nothing is held back: agents have every permission their tools need.", vm.uiState.value.message?.text)
         val opened = assertNotNull(assertNotNull(vm.uiState.value.request).askAgain)
         assertFalse(opened.canLetAskAgain, "done once, nothing more to tap")
         assertTrue(opened.text.startsWith("You let Operator ask again ("), opened.text)

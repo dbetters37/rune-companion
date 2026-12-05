@@ -4,19 +4,15 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * The single source of the operator's risk vocabulary: which on-screen controls make an action
- * consequential, which apps are never operated, and the bulk-file threshold. Used by the tools in
- * `:framework` (assessment). Multilingual matching is not attempted; false positives only cost
- * the owner one extra confirmation.
- *
- * A word list cannot be complete, so it is not the owner's only protection: every authorised app
- * asks before every screen action by default ([ScreenActionPolicy.ASK_EVERY_ACTION]); this
- * classification decides only for apps the owner switched to
- * [ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY].
+ * The operator's word lists: the stems that name buying, sending, deleting and similar, prices and amounts, yes-controls,
+ * which apps are never operated, and the bulk-file count. Which of these ask the owner is decided in one place,
+ * [OwnerAskRules]: since 5 December 2026 only messages to people, buying or paying, and dangerous Settings pages do
+ * (the owner's rule of 27 November). Multilingual matching is not attempted.
  */
 object ConsequentialControls {
     /**
-     * Replacing, editing or deleting more than this many existing files is consequential: counted
+     * Replacing, editing or deleting more than this many existing files is marked consequential in the log (it no
+     * longer asks the owner): counted
      * over [BULK_WINDOW_MS], not per call, so many small calls add up, and counted per agent and
      * task, per agent across its tasks and per root objective across its agents, so neither a
      * new task nor a helper agent starts again at zero.
@@ -248,15 +244,16 @@ object ConsequentialControls {
     }
 
     /**
-     * Apps no agent may operate through the screen, whatever the owner authorised: system
-     * settings and their permission, installer, sharing and credential screens, the system UI
-     * (notifications, lock screen, dialogs) and Google's account and payment sheets. This app
-     * itself is protected through [isProtectedPackage].
+     * Apps no agent may operate through the screen, whatever the owner authorised: Android's
+     * permission, installer, sharing and credential screens, the system UI (notifications, lock
+     * screen, dialogs) and Google's account and payment sheets. This app itself is protected
+     * through [isProtectedPackage]. Android's Settings app is not on this list since 5 December
+     * 2026 (the owner's rule of 27 November): agents may operate it once the owner authorised it,
+     * and its dangerous pages ask the owner first ([OwnerAskRules]).
      */
     val PROTECTED_PACKAGES: Set<String> = setOf(
         "android",
         "com.android.systemui",
-        "com.android.settings",
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
         "com.android.packageinstaller",
@@ -276,16 +273,12 @@ object ConsequentialControls {
      * every device, not only those named in [PROTECTED_PACKAGES].
      */
     val PROTECTED_HANDLER_ACTIONS: List<String> = listOf(
-        "android.settings.SETTINGS",
-        "android.settings.ACCESSIBILITY_SETTINGS",
-        "android.settings.SECURITY_SETTINGS",
-        "android.settings.APPLICATION_DETAILS_SETTINGS",
-        "android.settings.MANAGE_UNKNOWN_APP_SOURCES",
+        // The Settings screens (android.settings.*, device admin, new password) are handled by the Settings app, which
+        // agents may operate since 5 December 2026; its dangerous pages ask the owner ([OwnerAskRules]). `:device`
+        // resolves the handler of [SETTINGS_ACTION] into [ProtectedPackages.settings] for that.
         "android.intent.action.INSTALL_PACKAGE",
         "android.intent.action.UNINSTALL_PACKAGE",
         "android.content.pm.action.REQUEST_PERMISSIONS",
-        "android.app.action.ADD_DEVICE_ADMIN",
-        "android.app.action.SET_NEW_PASSWORD",
         // Phase 6 (K17, S26): Android's own file and photo pickers. What the owner picks there
         // decides which files an app gets, so no agent may operate them.
         "android.intent.action.OPEN_DOCUMENT",
@@ -293,6 +286,9 @@ object ConsequentialControls {
         "android.intent.action.CREATE_DOCUMENT",
         "android.provider.action.PICK_IMAGES",
     )
+
+    /** The action that opens Android's Settings app; its handler is that app on this phone ([ProtectedPackages.settings]). */
+    const val SETTINGS_ACTION: String = "android.settings.SETTINGS"
 
     /** Every package of this app and its build variants starts with this. */
     const val OWN_PACKAGE_PREFIX: String = "com.aicontrolcenter."
@@ -390,6 +386,14 @@ class ProtectedPackages(
     val ownPackage: String?,
     /** Handlers resolved on this device; added to, never replacing, the static list. */
     val resolved: Set<String> = emptySet(),
+    /**
+     * The Settings app(s) resolved on this device ([ConsequentialControls.SETTINGS_ACTION]), added to
+     * [OwnerAskRules.SETTINGS_PACKAGES]: their dangerous pages ask the owner first. Not protected.
+     */
+    val settings: Set<String> = emptySet(),
 ) {
     fun isProtected(packageName: String): Boolean = ConsequentialControls.isProtectedPackage(packageName, ownPackage, resolved)
+
+    /** True for Android's Settings app on this phone, whose dangerous pages ask the owner ([OwnerAskRules]). */
+    fun isSettings(packageName: String): Boolean = OwnerAskRules.isSettings(packageName, settings)
 }

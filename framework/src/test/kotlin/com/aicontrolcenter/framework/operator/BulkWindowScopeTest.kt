@@ -72,15 +72,18 @@ class BulkWindowScopeTest {
     }
 
     @Test
-    fun `a call checked before the objective's window filled up does not run without approval`() = runTest {
+    fun `a call checked before the objective's window filled up still runs - many changes are logged, never asked`() = runTest {
         f.put("early.md", "owner text")
         val args = json("path" to "early.md", "content" to "", "overwrite" to true)
         val early = f.tool("workspace.write").assess(args, context("tsk_help", agent = "agt_helper"))
         assertRisk(RiskLevel.MODIFYING, early)
         replace(limit, context("tsk_a"), "a")
+        val late = next(context("tsk_help", agent = "agt_helper"), "late")
+        assertEquals(null, late.ask, "many changes do not ask the owner")
+        assertTrue(late.details.any { "runs without asking" in it }, late.preview)
         val outcome = f.tool("workspace.write").execute(args, context("tsk_help", agent = "agt_helper"), early)
-        assertTrue(!outcome.ok && "approval" in outcome.content, outcome.content)
-        assertEquals("owner text", f.file("early.md").readText())
+        assertTrue(outcome.ok, outcome.content)
+        assertEquals("", f.file("early.md").readText())
     }
 
     @Test

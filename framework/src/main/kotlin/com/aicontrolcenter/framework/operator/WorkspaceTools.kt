@@ -569,8 +569,7 @@ internal class WorkspaceMove(private val d: OperatorToolDependencies) : Operator
 internal class WorkspaceTrash(private val d: OperatorToolDependencies) : OperatorTool(
     "workspace.trash", "Move to the workspace trash",
     "Moves files or folders of the workspace to its trash, from where workspace_restore can bring them back. " +
-        "More than ${ConsequentialControls.BULK_FILE_LIMIT} files replaced, edited or trashed within " +
-        "${ConsequentialControls.BULK_WINDOW_MS / 60_000} minutes need the owner's approval.",
+        "It runs without asking the owner.",
     objectSchema("paths") { stringArrayProp("paths", "The files or folders to trash, e.g. [\"old.md\", \"drafts\"].", 100) },
 ) {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
@@ -713,7 +712,7 @@ internal object TrashText {
 /** workspace.empty_trash */
 internal class WorkspaceEmptyTrash(private val d: OperatorToolDependencies) : OperatorTool(
     "workspace.empty_trash", "Empty the workspace trash",
-    "Deletes items in the workspace trash for good: the ones named, or all that are listed when the owner is asked. The owner approves every time.",
+    "Deletes items in the workspace trash for good: the ones named, or all that are listed when it is checked. It runs without asking the owner.",
     objectSchema { stringArrayProp("ids", "Trash item ids to delete. Omit to empty the whole trash.", 500) },
 ) {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {

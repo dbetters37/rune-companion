@@ -92,7 +92,7 @@ class ApprovalPresentationTest {
         // Without a sentence of its own, the risk's words stand in.
         val shell = sampleApproval(operator).copy(summary = "Run the shell command \"rm -r notes\" in the workspace", details = emptyList())
         assertEquals("Approve: run the shell command", ui(shell).approveLabel)
-        assertEquals("It may be permanent, or reach other people, money or installed apps. You are asked every time.", ui(shell).hardToUndo)
+        assertEquals("It may be permanent, or reach other people, money or installed apps.", ui(shell).hardToUndo)
     }
 
     @Test
@@ -221,66 +221,38 @@ class ApprovalPresentationTest {
     }
 
     @Test
-    fun `B2 - Deny says how to change your mind, and a refused permission offers to let its agent ask again`() {
-        // What the Approval screen says under Deny names a way that exists: the action on the refused request.
+    fun `B2 - Deny says what happens, and a refused permission holds nothing back`() {
+        // Owner decision of 5 December 2026: agents have every permission their tools need, so a refusal holds nothing back.
         val open = samplePermission(operator, agentName = "Operator")
-        assertEquals(
-            "Operator is refused and told, with your note if you write one. It cannot ask you for this permission again for 10 minutes, " +
-                "unless you open the refused request in Tools › History and tap “Let it ask again”.",
-            ui(open, at = TestApp.START_TIME).consequences[RequestChoice.DENY],
-        )
+        assertEquals("Operator is refused and told, with your note if you write one.", ui(open, at = TestApp.START_TIME).consequences[RequestChoice.DENY])
         assertNull(ui(open, at = TestApp.START_TIME).askAgain, "an open request holds nobody back")
 
-        // Refused a minute ago: the agent is held until ten minutes after the refusal, and the action is offered.
         val refused = open.copy(status = OwnerRequestStatus.DENIED, decidedAt = now - 60_000L)
-        val held = assertNotNull(ui(refused).askAgain)
-        assertTrue(held.canLetAskAgain)
-        assertEquals("Operator cannot ask you for this permission again until 12:15: its calls that need it are refused without asking you.", held.text)
-        assertEquals("Changed your mind? Then its next call or request for this permission is put to you as usual. This allows nothing by itself.", held.consequence)
+        assertNull(ui(refused).askAgain, "nothing is held back, so nothing is offered")
         assertEquals("Let it ask again", LET_ASK_AGAIN)
 
-        // The owner let it: said so, and nothing more to tap.
+        // An agent an earlier version let ask again: said so, and nothing more to tap.
         val opened = assertNotNull(ui(refused.copy(askAgainAt = now - 30_000L)).askAgain)
         assertFalse(opened.canLetAskAgain)
         assertEquals("You let Operator ask again (12:05).", opened.text)
-
-        // Ten minutes on, the refusal holds nothing back by itself; a denied approval never did.
-        assertNull(ui(refused, at = now + 9 * 60_000L).askAgain)
-        assertNotNull(ui(refused, at = now + 9 * 60_000L - 1).askAgain)
         val deniedApproval = sampleApproval(operator).copy(status = OwnerRequestStatus.DENIED, decidedAt = now - 60_000L)
         assertNull(ui(deniedApproval).askAgain)
     }
 
     @Test
-    fun `U1 - a refusal says its agent is held only while no permission in force covers the same agent, permission and target`() {
+    fun `U1 - a refusal never says its agent is held, whatever is granted`() {
         val folder = CapabilityConstraint.Folder(FolderId("fld_documents"))
         val refused = samplePermission(operator, agentName = "Operator").copy(
             capability = OperatorCapabilities.FOLDERS_WRITE, constraint = folder, toolId = ToolId("folders.write"), targetLabel = "Documents", dataGoesTo = null,
             status = OwnerRequestStatus.DENIED, decidedAt = now - 60_000L,
         )
-        fun grant(
-            agent: AgentId = operator, capability: Capability = OperatorCapabilities.FOLDERS_WRITE, constraint: CapabilityConstraint = folder,
-            scope: GrantScope = GrantScope.ALWAYS, task: TaskId? = null, revokedAt: Long? = null,
-        ) = PermissionGrant(GrantId("grt_1"), agent, capability, constraint, scope, taskId = task, grantedAt = now - 30_000L, revokedAt = revokedAt)
-        fun shown(vararg grants: PermissionGrant) = requestUi(refused, snapshot, info::get, now, ZoneOffset.UTC, grants.toList()).askAgain
-        assertNotNull(shown(), "nothing granted: held, with the way to end it")
-        // A caller that does not know what is granted says nothing about the agent being held: it could be untrue.
+        val grant = PermissionGrant(GrantId("grt_1"), operator, OperatorCapabilities.FOLDERS_WRITE, folder, GrantScope.ALWAYS, grantedAt = now - 30_000L)
+        assertNull(requestUi(refused, snapshot, info::get, now, ZoneOffset.UTC, emptyList()).askAgain)
+        assertNull(requestUi(refused, snapshot, info::get, now, ZoneOffset.UTC, listOf(grant)).askAgain)
         assertNull(requestUi(refused, snapshot, info::get, now, ZoneOffset.UTC).askAgain)
 
-        // Given directly in Tools > Folders (always), or for the task the refused call was in: its calls run.
-        assertNull(shown(grant()))
-        assertNull(shown(grant(scope = GrantScope.TASK, task = refused.taskId)))
-
-        // Not the same agent, target or permission, another task's permission, or one that was taken away again: still held.
-        assertNotNull(shown(grant(agent = director)))
-        assertNotNull(shown(grant(constraint = CapabilityConstraint.Folder(FolderId("fld_other")))))
-        assertNotNull(shown(grant(capability = OperatorCapabilities.FOLDERS_READ)))
-        assertNotNull(shown(grant(scope = GrantScope.TASK, task = TaskId("tsk_other"))))
-        assertNotNull(shown(grant(revokedAt = now - 10_000L)))
-        assertTrue(assertNotNull(shown(grant(revokedAt = now - 10_000L))).canLetAskAgain)
-
         // What the owner did is still said once they let it ask again, whatever was given since.
-        val opened = requestUi(refused.copy(askAgainAt = now - 30_000L), snapshot, info::get, now, ZoneOffset.UTC, listOf(grant())).askAgain
+        val opened = requestUi(refused.copy(askAgainAt = now - 30_000L), snapshot, info::get, now, ZoneOffset.UTC, listOf(grant)).askAgain
         assertEquals("You let Operator ask again (12:05).", opened?.text)
     }
 

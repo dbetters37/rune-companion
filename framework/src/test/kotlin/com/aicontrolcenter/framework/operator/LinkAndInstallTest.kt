@@ -35,6 +35,7 @@ import org.junit.Test
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Links other apps act on, and installs that wait for the owner on Android's own confirmation. */
@@ -43,7 +44,7 @@ class LinkAndInstallTest {
     private val f = OperatorFixture()
 
     @Test
-    fun `a link that is not a web page or a map asks every time and names the app that opens it`() = runTest {
+    fun `a call, chat or payment link asks every time and names the app that opens it`() = runTest {
         f.apps.handledSchemes += listOf("upi", "skype", "zoomus", "sip", "whatsapp")
         f.apps.linkApps["upi"] = listOf(InstalledAppInfo("com.example.pay", "Pay"))
         for (link in listOf("skype:echo123?call", "zoomus://zoom.us/join?confno=123456789", "sip:alice@example.org", "upi://pay?pa=x@bank&am=500", "whatsapp://send?phone=15550100&text=hi")) {
@@ -58,7 +59,10 @@ class LinkAndInstallTest {
         // Web addresses and map links stay as they were.
         assertRisk(RiskLevel.MODIFYING, f.assess("apps.open_link", "link" to "https://example.com"))
         assertRisk(RiskLevel.MODIFYING, f.assess("apps.open_link", "link" to "geo:48.85,2.35"))
-        assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("apps.open_link", "link" to "market://details?id=com.example"))
+        // Any other link opens without asking: it neither messages a person nor pays.
+        val store = f.assess("apps.open_link", "link" to "market://details?id=com.example")
+        assertRisk(RiskLevel.MODIFYING, store)
+        assertNull(store.ask)
     }
 
     @Test

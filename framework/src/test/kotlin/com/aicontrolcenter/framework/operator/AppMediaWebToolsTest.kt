@@ -50,7 +50,6 @@ class AppMediaWebToolsTest {
         val (open, _) = f.run("apps.open", "package" to "com.example.notes")
         assertEquals("Open the app \"Notes\" (com.example.notes)", open.summary)
         assertEquals(AppCall.Open("com.example.notes"), f.apps.calls.last())
-        assertTrue("protected" in f.rejected("apps.open", "package" to "com.android.settings"))
         assertTrue("protected" in f.rejected("apps.open", "package" to OperatorFixture.OWN))
         f.extraProtected = setOf("com.oem.securitycenter")
         assertTrue("protected" in f.rejected("apps.uninstall", "package" to "com.oem.securitycenter"))

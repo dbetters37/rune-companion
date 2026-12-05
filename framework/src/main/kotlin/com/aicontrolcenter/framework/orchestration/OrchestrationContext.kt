@@ -16,6 +16,7 @@ import com.aicontrolcenter.core.tasks.AgentMessage
 import com.aicontrolcenter.core.tasks.MessageRepository
 import com.aicontrolcenter.core.tasks.MessageType
 import com.aicontrolcenter.core.tasks.ObjectiveLimits
+import com.aicontrolcenter.core.tasks.ObjectivePauses
 import com.aicontrolcenter.core.tasks.Participant
 import com.aicontrolcenter.core.tasks.TaskKind
 import com.aicontrolcenter.core.tasks.TaskRecord
@@ -68,13 +69,11 @@ internal class OrchestrationContext(
     suspend fun onPhoneSide(settings: FrameworkSettings): OnPhoneSide = OnPhoneSide.of(directory.snapshot(), settings)
 
     /**
-     * The time limit of one step run by [ready]: none when its model runs on this phone (the owner's decision: such a
-     * model is slow, not stuck; the counts of model and tool calls and the owner's Stop still end a step that goes
-     * nowhere), else the general one in [limits]. [ObjectiveLimits.NO_TIME_LIMIT_MS] means none.
+     * The time limit of one step run by [ready]: the one in [limits], which is none ([ObjectiveLimits.NO_TIME_LIMIT_MS])
+     * for every model. The repeat guard and the owner's Stop end a step that goes nowhere.
      */
     @Suppress("UNUSED_PARAMETER")
-    fun taskTimeoutMs(ready: Readiness.Ready, limits: ObjectiveLimits, settings: FrameworkSettings): Long =
-        if (ready.onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else limits.taskTimeoutMs
+    fun taskTimeoutMs(ready: Readiness.Ready, limits: ObjectiveLimits, settings: FrameworkSettings): Long = limits.taskTimeoutMs
 
     /**
      * Whether step [key] of [rt], whose model call to [provider] failed with [error] in a way that passes, may wait and
@@ -160,15 +159,27 @@ internal class OrchestrationContext(
      * (which limit) is logged. Then the objective's job is stopped, whose tasks write nothing on their way out. Returns
      * false when the objective was not running any more.
      */
-    suspend fun pauseForDailyLimit(rt: ObjectiveRuntime, sentence: String): Boolean {
+    suspend fun pauseForDailyLimit(rt: ObjectiveRuntime, sentence: String): Boolean =
+        pauseByTheApp(rt, DailyLimits.PAUSED_TEXT, "Daily limit reached", sentence)
+
+    /**
+     * Pauses objective [rt] because Local-only mode is on and no agent that could take its next step works on this phone:
+     * every model it could use would send data off the phone. As [pauseForDailyLimit]: no attempt is used, nothing fails,
+     * and the objective says so once, plainly, at the top ([ObjectivePauses.LOCAL_ONLY_TEXT]), with what to do. [why] is
+     * the agent's own reason, logged.
+     */
+    suspend fun pauseForLocalOnly(rt: ObjectiveRuntime, why: String): Boolean =
+        pauseByTheApp(rt, ObjectivePauses.LOCAL_ONLY_TEXT, "Local-only mode is on", why)
+
+    private suspend fun pauseByTheApp(rt: ObjectiveRuntime, statusText: String, title: String, sentence: String): Boolean {
         val outcome = rt.lock.withLockNonCancellable {
             val objective = tasks.get(rt.rootId)?.takeIf { it.status == TaskStatus.RUNNING } ?: return@withLockNonCancellable null
             val now = clock.now()
             val tree = tasks.getTree(rt.rootId)
             val changes = tree.filter { it.id != rt.rootId && it.status in WORKING }
-                .map { it.copy(status = TaskStatus.PAUSED, statusDetail = DailyLimits.PAUSED_TEXT, updatedAt = now) }
+                .map { it.copy(status = TaskStatus.PAUSED, statusDetail = statusText, updatedAt = now) }
             val updated = objective.copy(
-                status = TaskStatus.PAUSED, statusDetail = DailyLimits.PAUSED_TEXT, deadlineAt = rt.deadlineNow(objective.deadlineAt), retryAt = null, updatedAt = now,
+                status = TaskStatus.PAUSED, statusDetail = statusText, deadlineAt = rt.deadlineNow(objective.deadlineAt), retryAt = null, updatedAt = now,
             )
             // Work that waited for its provider no longer says it tries again at a time that will pass (INT-3).
             tasks.upsertAll(changes + ProviderWaits.stoppedIn(tree, rt.rootId, now) + updated)
@@ -177,8 +188,8 @@ internal class OrchestrationContext(
         val (paused, changes) = outcome
         changes.forEach { journal.taskChanged(it, "Task paused") }
         journal.taskChanged(paused, "Objective paused", Severity.WARNING)
-        journal.warn(rt.rootId, paused, "Daily limit reached", sentence)
-        journal.send(rt.rootId, paused, Participant.System, Participant.Owner, MessageType.STATUS, DailyLimits.PAUSED_TEXT)
+        journal.warn(rt.rootId, paused, title, sentence)
+        journal.send(rt.rootId, paused, Participant.System, Participant.Owner, MessageType.STATUS, statusText)
         rt.job?.cancel()
         return true
     }
@@ -218,31 +229,28 @@ internal class OrchestrationContext(
     }
 
     /**
-     * The limits of [objective] now: the framework's, lowered by the owner's options. An objective whose every
-     * switched-on agent works on a model on this phone ([OnPhoneSide.all]) has no time limit (the owner's decision: its
-     * work is slow, not stuck; the counts of tasks, messages and attempts and the owner's Stop still bound it). One
-     * agent on the phone beside a cloud team keeps the limit. The task time limit and the revision rounds here are the general ones; a step asks
-     * [taskTimeoutMs] and a review [revisionRounds] for the model in use.
+     * The limits of [objective] now. There are no count or time limits for any team, in the cloud or on this phone (the
+     * owner's decision of 5 December 2026): tasks, messages, hops, revision rounds, attempts and time are all
+     * [ObjectiveLimits.NO_COUNT_LIMIT] / [ObjectiveLimits.NO_TIME_LIMIT_MS], whatever older settings stored. What still
+     * ends work: the owner's Stop, Pause and Cancel, the daily money limit for cloud models, and the stuck-loop guards
+     * (the same call with the same answer 3 times in a row, the same failure 3 times in a row, agents asking each other
+     * the same thing, a cycle of agents). The one count kept is the one the owner sets on an objective itself
+     * ([com.aicontrolcenter.core.tasks.ObjectiveOptions.maxTasks]), when set.
      */
-    suspend fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits {
-        val onPhone = onPhoneSide(settings).all
-        return ObjectiveLimits(
-            maxTasks = minOf(settings.maxTasksPerObjective, objective.options?.maxTasks ?: Int.MAX_VALUE).coerceAtLeast(1),
-            maxMessages = settings.maxMessagesPerObjective.coerceAtLeast(1),
-            maxDelegationDepth = settings.maxDelegationDepth.coerceAtLeast(0),
-            maxRevisionRounds = settings.maxRevisionRounds.coerceAtLeast(0),
-            maxTaskAttempts = settings.maxTaskAttempts.coerceAtLeast(1),
-            taskTimeoutMs = settings.taskTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
-            objectiveTimeoutMs = if (onPhone) ObjectiveLimits.NO_TIME_LIMIT_MS else settings.objectiveTimeoutMinutes.coerceAtLeast(1) * MINUTE_MS,
-        )
-    }
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun limits(objective: TaskRecord, settings: FrameworkSettings): ObjectiveLimits = ObjectiveLimits(
+        maxTasks = objective.options?.maxTasks?.coerceAtLeast(1) ?: ObjectiveLimits.NO_COUNT_LIMIT,
+        maxMessages = ObjectiveLimits.NO_COUNT_LIMIT,
+        maxDelegationDepth = ObjectiveLimits.NO_COUNT_LIMIT,
+        maxRevisionRounds = ObjectiveLimits.NO_COUNT_LIMIT,
+        maxTaskAttempts = ObjectiveLimits.NO_COUNT_LIMIT,
+        taskTimeoutMs = ObjectiveLimits.NO_TIME_LIMIT_MS,
+        objectiveTimeoutMs = ObjectiveLimits.NO_TIME_LIMIT_MS,
+    )
 
-    /**
-     * How many times a reviewer may send one result back: the owner's on-phone number when the author or the reviewer
-     * works on a model on this phone (every round there is slow), else the general one in [limits].
-     */
-    fun revisionRounds(onPhone: Boolean, limits: ObjectiveLimits, settings: FrameworkSettings): Int =
-        if (onPhone) settings.onPhoneLimits.maxRevisionRounds.coerceAtLeast(0) else limits.maxRevisionRounds
+    /** How many times a reviewer may send one result back: no limit for any model. The review stops when the reviewer asks for the same changes again. */
+    @Suppress("UNUSED_PARAMETER")
+    fun revisionRounds(onPhone: Boolean, limits: ObjectiveLimits, settings: FrameworkSettings): Int = limits.maxRevisionRounds
 
     /**
      * Task places used or kept under an objective: every WORK and REVIEW task, plus the place a

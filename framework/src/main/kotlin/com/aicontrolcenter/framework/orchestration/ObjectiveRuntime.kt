@@ -49,6 +49,18 @@ internal class ObjectiveRuntime(val rootId: TaskId) {
 
     val callBudgets = ConcurrentHashMap<TaskId, TaskCallBudget>()
 
+    /** The last failure of each step that is tried again without a count, and how many times in a row it failed that way. */
+    private val sameFailures = ConcurrentHashMap<TaskId, Pair<String, Int>>()
+
+    /**
+     * Records that step [id] failed with [reason], and returns how many times in a row it has now failed that way (1 the
+     * first time). Kept while the objective runs: the stuck guard of steps that have no count of attempts.
+     */
+    fun failedTheSameWay(id: TaskId, reason: String): Int =
+        sameFailures.compute(id) { _, before ->
+            if (before != null && TeamGuards.similar(before.first, reason)) before.first to before.second + 1 else reason to 1
+        }!!.second
+
     /** Guarded by this runtime's monitor (synchronized), as is [anotherPass]. */
     @Volatile
     var driving: Boolean = false

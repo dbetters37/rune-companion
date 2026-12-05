@@ -154,26 +154,24 @@ class ShellSlotProbesTest {
     }
 
     @Test
-    fun `R5-C - an agent without the permission is asked for it first and learns nothing of a running command`() = runTest {
+    fun `R5-C - an agent without the old grant is never asked for a permission, only the owner's own question per command`() = runTest {
         val w = world()
         val first = async { w.shell(w.b.agent, "tsk_a", "sleep 30") }
         runCurrent()
         w.b.owner.approve(w.pending().single().id)
         runCurrent()
         assertTrue(w.workspace.commandRunning())
-        // Third asks while Operator's command runs: the owner is asked for the permission, nothing about the command leaks.
+        // Third calls while Operator's command runs: no permission is asked; at most the owner's per-command question.
         val busy = async { w.shell(w.third, "tsk_c", "echo c") }
         runCurrent()
-        val asked = w.pending().single()
-        assertEquals(OwnerRequestKind.PERMISSION, asked.kind)
-        assertFalse(busy.isCompleted)
-        w.b.owner.deny(asked.id)
+        val asked = w.pending()
+        assertTrue(asked.none { it.kind == OwnerRequestKind.PERMISSION }, asked.toString())
+        asked.forEach { w.b.owner.deny(it.id) }
         runCurrent()
-        val refused = busy.await().outcome.content
-        assertTrue("did not give" in refused, refused)
-        assertFalse("running" in refused || "one at a time" in refused || "waits for the owner" in refused, refused)
+        assertFalse(busy.await().outcome.ok)
         advanceTimeBy(31_000)
         assertTrue(first.await().outcome.ok)
+        assertEquals(listOf("sleep 30"), w.shellRuns.toList())
     }
 
     @Test

@@ -37,12 +37,16 @@ internal enum class QueriedIntent(
     /** The home screen app: the screen operator checks a HOME action like any other app. */
     HOME(Intent.ACTION_MAIN, category = Intent.CATEGORY_HOME),
 
-    // Handlers of these system screens are never operated (ConsequentialControls.PROTECTED_HANDLER_ACTIONS).
+    /** The Settings app: its dangerous pages ask the owner (OwnerAskRules); it is no longer protected. */
     SETTINGS("android.settings.SETTINGS"),
+
+    // Settings screens, kept queried (the manifest declares them). Since 5 December 2026 they are not protected:
+    // they belong to the Settings app, whose dangerous pages ask the owner.
     ACCESSIBILITY_SETTINGS("android.settings.ACCESSIBILITY_SETTINGS"),
     SECURITY_SETTINGS("android.settings.SECURITY_SETTINGS"),
     APPLICATION_DETAILS_SETTINGS("android.settings.APPLICATION_DETAILS_SETTINGS", exampleData = "package:com.example"),
     MANAGE_UNKNOWN_APP_SOURCES("android.settings.MANAGE_UNKNOWN_APP_SOURCES"),
+    // Handlers of these system screens are never operated (ConsequentialControls.PROTECTED_HANDLER_ACTIONS).
     INSTALL_PACKAGE(
         "android.intent.action.INSTALL_PACKAGE",
         mimeType = "application/vnd.android.package-archive",

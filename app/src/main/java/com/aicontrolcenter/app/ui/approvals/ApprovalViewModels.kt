@@ -243,7 +243,7 @@ class ApprovalViewModel(
         viewModelScope.launch {
             val text = try {
                 when (val result = requests.letAskAgain(requestId)) {
-                    is OwnerResult.Done -> "${result.value.agentName ?: "The agent"} can ask again. Its next call or request for this permission is put to you."
+                    is OwnerResult.Done -> "${result.value.agentName ?: "The agent"} can ask again. Nothing is held back: agents have every permission their tools need."
                     is OwnerResult.Refused -> result.reason
                 }
             } catch (cancelled: CancellationException) {

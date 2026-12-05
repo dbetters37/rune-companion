@@ -247,7 +247,7 @@ class WorkspaceToolsTest {
         val call = f.apps.calls.single() as AppCall.ShareFile
         assertEquals("report.csv", call.file.path.value)
         assertEquals("text/csv", call.mimeType)
-        assertTrue("protected" in f.rejected("workspace.export", "path" to "report.csv", "app" to "com.android.settings"))
+        assertTrue("protected" in f.rejected("workspace.export", "path" to "report.csv", "app" to OperatorFixture.OWN))
     }
 
     @Test

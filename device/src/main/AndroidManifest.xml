@@ -234,6 +234,7 @@
             would take is recognised and refused. They are never opened or operated.
         -->
         <package android:name="com.android.systemui" />
+        <!-- Android's Settings app: not protected since 5 December 2026 (its dangerous pages ask the owner), still queried. -->
         <package android:name="com.android.settings" />
         <package android:name="com.android.permissioncontroller" />
         <package android:name="com.google.android.permissioncontroller" />

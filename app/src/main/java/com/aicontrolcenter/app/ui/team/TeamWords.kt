@@ -3,6 +3,7 @@ package com.aicontrolcenter.app.ui.team
 import com.aicontrolcenter.app.ui.components.RESUME_AFTER_LIMIT
 import com.aicontrolcenter.app.ui.tasks.WaitTexts
 import com.aicontrolcenter.app.work.WorkResult
+import com.aicontrolcenter.core.tasks.ObjectivePauses
 import com.aicontrolcenter.core.usage.DailyLimits
 import com.aicontrolcenter.framework.agents.ToolMenu
 
@@ -71,6 +72,7 @@ object TeamWords {
     /** Why a paused task or objective does not move, in a few words; null when [detail] says nothing the app knows. */
     fun pauseReason(detail: String?): String = when (detail) {
         DailyLimits.PAUSED_TEXT -> "Paused: today's limit is reached"
+        ObjectivePauses.LOCAL_ONLY_TEXT -> "Paused: Local-only mode is on"
         WorkResult.STORAGE_PAUSED_DETAIL -> "Paused: the phone is almost full"
         OWNER_PAUSED -> "Paused by you"
         APP_PAUSED -> "Paused by the app"
@@ -81,6 +83,7 @@ object TeamWords {
     /** What a paused objective's owner can do, in one sentence. */
     fun pauseAdvice(detail: String?): String = when (detail) {
         DailyLimits.PAUSED_TEXT -> RESUME_AFTER_LIMIT
+        ObjectivePauses.LOCAL_ONLY_TEXT -> "Turn off Local-only in Settings, or use your on-phone team, then resume it on the objective's page."
         WorkResult.STORAGE_PAUSED_DETAIL -> "Free some room on the phone, then resume it on the objective's page."
         else -> "Nothing moves until you resume it on the objective's page."
     }

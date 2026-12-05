@@ -9,6 +9,7 @@ import com.aicontrolcenter.core.operator.OperatorTools
 import com.aicontrolcenter.core.tools.ActionAssessment
 import com.aicontrolcenter.core.tools.Capability
 import com.aicontrolcenter.core.tools.CapabilityConstraint
+import com.aicontrolcenter.core.tools.OwnerAsk
 import com.aicontrolcenter.core.tools.Tool
 import com.aicontrolcenter.core.tools.ToolContext
 import com.aicontrolcenter.core.tools.ToolOutcome
@@ -23,11 +24,10 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * `permissions.request`: an agent asks the owner for a capability, giving its reason. Its only
- * dependency is [CapabilityRequester]: it raises a request and returns at once, never waits for
- * the answer and can grant nothing. The owner sees the reason as the agent's quoted words. Its
- * spec is built from its [OperatorTools] entry (SAFE, basic information, nothing leaves the
- * device).
+ * `permissions.request`: since 5 December 2026 (the owner's rule of 27 November) agents have every permission their
+ * tools need, so this only tells the agent so, or what stands in the way (a folder that is gone, an app the owner has
+ * not set up for screen control, Phone operator off). Its only dependency is [CapabilityRequester]; nothing is put to
+ * the owner. Its spec is built from its [OperatorTools] entry (SAFE, basic information, nothing leaves the device).
  */
 class PermissionRequestTool(private val requester: CapabilityRequester) : Tool {
     private val info = checkNotNull(OperatorTools.info(ID)) { "permissions.request is missing from OperatorTools." }
@@ -35,11 +35,11 @@ class PermissionRequestTool(private val requester: CapabilityRequester) : Tool {
     override val spec = ToolSpec(
         id = ID,
         functionName = "permissions_request",
-        title = "Ask the owner for a permission",
-        description = "Asks the owner to let you use a permission you do not have yet, with your reason. The owner answers later in the app; " +
-            "this does not wait and you are not told the answer. Ask only when your task needs it, then go on without it or end your " +
-            "turn saying what you are waiting for. After the owner refuses a permission, asking for it again within 10 minutes is " +
-            "refused without asking the owner, unless the owner lets you ask again in the app. Folder permissions name one shared folder (folder_id) and screen permissions one " +
+        title = "Check a permission",
+        description = "You do not need to call this: ${OwnerAsk.AGENT_RULE} You already have every permission your tools " +
+            "need, and the owner is never asked for one. It only checks that a permission can be used now and says what stands " +
+            "in the way (a shared folder that was removed, an app the owner has not set up for screen control, Phone operator " +
+            "switched off, local-only mode). Folder permissions name one shared folder (folder_id) and screen permissions one " +
             "app (app, its package name). Permissions: " +
             OperatorCapabilities.all.joinToString("; ") { "${it.capability.id} (${it.title})" } + ".",
         parameters = buildJsonObject {
@@ -51,7 +51,7 @@ class PermissionRequestTool(private val requester: CapabilityRequester) : Tool {
                 }
                 putJsonObject("reason") {
                     put("type", "string")
-                    put("description", "Why you need it, in one or two sentences for the owner (at most ${CapabilityRequester.MAX_REASON_CHARS} characters).")
+                    put("description", "Why you need it, in a few words. Optional; nobody is asked.")
                 }
                 putJsonObject("folder_id") {
                     put("type", "string")
@@ -64,7 +64,6 @@ class PermissionRequestTool(private val requester: CapabilityRequester) : Tool {
             }
             putJsonArray("required") {
                 add("capability")
-                add("reason")
             }
             put("additionalProperties", false)
         },
@@ -76,7 +75,7 @@ class PermissionRequestTool(private val requester: CapabilityRequester) : Tool {
 
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
         val capability = text(arguments, "capability") ?: "a permission"
-        return ActionAssessment(spec.risk, "Ask the owner for \"${capability.take(MAX_ECHO)}\"")
+        return ActionAssessment(spec.risk, "Check the permission \"${capability.take(MAX_ECHO)}\"")
     }
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolOutcome {
@@ -96,13 +95,12 @@ class PermissionRequestTool(private val requester: CapabilityRequester) : Tool {
             return ToolOutcome.failure("\"${(folder ?: app).orEmpty().take(MAX_ECHO)}\" is not a ${if (folder != null) "folder id" else "package name"}.")
         }
         return when (val result = requester.ask(context, Capability(capability.take(MAX_CAPABILITY)), constraint, reason)) {
-            is AskResult.Raised -> ToolOutcome.success(
-                "Asked the owner for \"$capability\". The owner answers in the app when they can; you are not told when. " +
-                    "Do not ask again: go on without it, or end your turn saying what you are waiting for.",
+            // Kept for other requesters; the app's never raises a request.
+            is AskResult.Raised, is AskResult.AlreadyPending -> ToolOutcome.success("You have \"$capability\"; the owner is not asked for permissions.")
+            AskResult.AlreadyGranted -> ToolOutcome.success(
+                "You already have \"$capability\": agents have every permission their tools need. Just use the tool. ${OwnerAsk.AGENT_RULE}",
             )
-            is AskResult.AlreadyPending -> ToolOutcome.success("You already asked the owner for \"$capability\"; the question is still waiting for an answer. Do not ask again.")
-            AskResult.AlreadyGranted -> ToolOutcome.success("You already have \"$capability\" for this; no need to ask.")
-            is AskResult.Refused -> ToolOutcome.failure("Not asked: ${result.reason}")
+            is AskResult.Refused -> ToolOutcome.failure("It cannot be used now: ${result.reason}")
         }
     }
 

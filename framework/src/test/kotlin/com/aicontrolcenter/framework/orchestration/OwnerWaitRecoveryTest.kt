@@ -4,6 +4,7 @@ import com.aicontrolcenter.core.operator.GrantScope
 import com.aicontrolcenter.core.operator.OwnerRequest
 import com.aicontrolcenter.core.operator.OwnerRequestStatus
 import com.aicontrolcenter.core.tasks.TaskStatus
+import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.Capability
 import com.aicontrolcenter.core.tools.CapabilityInfo
 import com.aicontrolcenter.core.tools.ToolCategory
@@ -25,6 +26,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -38,14 +40,13 @@ class OwnerWaitRecoveryTest {
     private val guarded = Capability("test.guarded")
 
     private fun TestWorld.guardedTool(): LambdaTool {
-        capabilities.register(CapabilityInfo(guarded, "Guarded", "A permission the tests ask for.", ToolCategory.SYSTEM, grantedByDefault = false))
-        return register(LambdaTool("guarded", capability = guarded) { ToolOutcome.success("guarded ran") })
+        return register(LambdaTool("guarded", risk = RiskLevel.CONSEQUENTIAL) { ToolOutcome.success("guarded ran") })
     }
 
     private suspend fun TeamFixture.pending(): List<OwnerRequest> = world.ownerRequests.pending.first()
 
     @Test
-    fun `an Always answer to one task's question releases the same question from a parallel task`() = runTest {
+    fun `two parallel calls that ask each wait for their own yes, and each runs once`() = runTest {
         val team = TeamFixture(this) { copy(maxConcurrentTasks = 2, approvalTimeoutMinutes = 30) }.setUp()
         val tool = team.world.guardedTool()
         team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + tool.spec.id))
@@ -62,12 +63,14 @@ class OwnerWaitRecoveryTest {
         val both = team.pending()
         assertEquals(2, both.size, "two calls of the same agent each raised a request")
 
-        team.world.ownerRequests.grant(both[0].id, GrantScope.ALWAYS)
+        team.world.ownerRequests.approve(both[0].id)
+        team.settle(1_000)
+        assertEquals(listOf(both[1].id), team.pending().map { it.id }, "an approval is for one call only")
+        team.world.ownerRequests.approve(both[1].id)
         team.settle(1_000)
 
-        assertTrue(team.pending().isEmpty(), "the second question was settled by the Always answer")
-        val settled = team.world.requests.get(both[1].id)!!
-        assertEquals(OwnerRequestStatus.APPROVED, settled.status)
+        assertTrue(team.pending().isEmpty())
+        assertEquals(OwnerRequestStatus.APPROVED, team.world.requests.get(both[1].id)!!.status)
         assertEquals(2, tool.calls.size, "both calls ran")
         assertEquals(listOf("guarded ran", "guarded ran"), results.toList())
         team.settle()
@@ -99,7 +102,7 @@ class OwnerWaitRecoveryTest {
         after.recoverInterrupted() // start-up finishes after the tap
         team.settle(1_000)
         assertEquals(OwnerRequestStatus.PENDING, team.world.requests.get(fresh.id)?.status, "a live call waits for it, so start-up leaves it open")
-        team.world.ownerRequests.grant(fresh.id, GrantScope.ONCE)
+        team.world.ownerRequests.approve(fresh.id)
         team.settle()
         assertEquals(1, tool.calls.size)
         assertEquals(listOf("guarded ran"), results.toList())
@@ -107,7 +110,7 @@ class OwnerWaitRecoveryTest {
     }
 
     @Test
-    fun `a wait for the owner while the Director plans is credited to the objective after a crash`() = runTest {
+    fun `a wait for the owner while the Director plans has no time limit to charge, even after a crash`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 10, taskTimeoutMinutes = 60, autoResumeInterruptedTasks = false) }.setUp()
         val tool = team.world.guardedTool()
         team.world.agents.upsert(team.director.copy(toolIds = team.director.toolIds + tool.spec.id))
@@ -115,12 +118,11 @@ class OwnerWaitRecoveryTest {
             if (team.script.afterTools(s)) ScriptStep.Reply(planJson(listOf(task("t1", "Research the subject", skills = listOf("research")))))
             else ScriptStep.Calls(listOf(ScriptedLlmClient.call("p1", tool.spec.functionName)))
         }
-        val left = timeLeftAfterCrashDuringWait(team)
-        assertTrue(left >= 9 * MINUTE_MS, "the 8 minutes spent waiting for the owner are not charged: ${left / 60_000.0} min left of 10")
+        assertNull(deadlineAfterCrashDuringWait(team), "an old 10-minute setting is not read: no deadline")
     }
 
     @Test
-    fun `a wait while the Director plans, answered, leaves the objective its full time and the plan runs`() = runTest {
+    fun `a wait while the Director plans, answered after 12 minutes, lets the plan run with no deadline`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 10, taskTimeoutMinutes = 60) }.setUp()
         val tool = team.world.guardedTool()
         team.world.agents.upsert(team.director.copy(toolIds = team.director.toolIds + tool.spec.id))
@@ -130,19 +132,19 @@ class OwnerWaitRecoveryTest {
         }
         val objective = team.start()
         team.settle(1_000)
-        val before = team.objective(objective.id).deadlineAt!!
+        assertNull(team.objective(objective.id).deadlineAt)
         team.world.clock.advance(12 * MINUTE_MS)
         team.settle(12 * MINUTE_MS)
-        team.world.ownerRequests.grant(team.pending().single().id, GrantScope.ONCE)
+        team.world.ownerRequests.approve(team.pending().single().id)
         team.settle()
         val done = team.objective(objective.id)
         assertEquals(TaskStatus.COMPLETED, done.status, done.statusDetail)
-        assertTrue(done.deadlineAt!! >= before + 12 * MINUTE_MS - 1_000, "the stored deadline moved with the wait")
+        assertNull(done.deadlineAt)
         assertEquals(1, tool.calls.size)
     }
 
     /** Starts an objective in a killable "process", lets the request wait 8 minutes, kills it hard and recovers. */
-    private suspend fun TestScope.timeLeftAfterCrashDuringWait(team: TeamFixture): Long {
+    private suspend fun TestScope.deadlineAfterCrashDuringWait(team: TeamFixture): Long? {
         val app = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
         val objective = team.newOrchestrator(app).startObjective("Research note apps")
         team.settle(1_000)
@@ -159,6 +161,6 @@ class OwnerWaitRecoveryTest {
         after.recoverInterrupted()
         val recovered = team.objective(objective.id)
         assertEquals(TaskStatus.INTERRUPTED, recovered.status, recovered.statusDetail)
-        return recovered.deadlineAt!! - recovered.updatedAt
+        return recovered.deadlineAt
     }
 }

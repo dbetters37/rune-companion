@@ -121,9 +121,10 @@ object OnPhoneModels {
  * as `onPhone…`). Such a model is slow, not stuck: a task may take an hour where a cloud model's
  * may take minutes, and the phone answers one request at a time. They hold wherever the model in
  * use is on the phone ([OnPhoneModels.isOnPhone]), whether the owner gave it to one agent or to the
- * whole team; there is no separate switch. On-phone work has NO time limit (the owner's decision of
- * 2026-12-04): the two time fields are stored but not used; the counts of model and tool calls, the
- * repeat guard and the owner's Stop end work that goes nowhere.
+ * whole team; there is no separate switch. On-phone work has NO time or count limit (the owner's
+ * decisions of 2026-12-04 and 2026-12-05): the time fields, [maxPlanTasks] and [maxRevisionRounds]
+ * are stored but not used; the stuck-loop guard and the owner's Stop end work that goes nowhere.
+ * Only [oneTaskAtATime] is used.
  */
 data class OnPhoneLimits(
     /**
@@ -136,9 +137,9 @@ data class OnPhoneLimits(
      * no screen shows it and the framework never reads it.
      */
     val objectiveTimeoutMinutes: Int = DEFAULT_OBJECTIVE_TIMEOUT_MINUTES,
-    /** The most tasks a plan made by an on-phone model may have: a small model plans too many when left alone. */
+    /** Not used (the owner's decision of 2026-12-05): no count of plan tasks; the on-phone brief asks for as few as possible. */
     val maxPlanTasks: Int = DEFAULT_MAX_PLAN_TASKS,
-    /** How many times the checker may send the same work back. */
+    /** Not used (the owner's decision of 2026-12-05): no count of revision rounds. */
     val maxRevisionRounds: Int = DEFAULT_MAX_REVISION_ROUNDS,
     /** One task at a time: the phone runs one generation at a time anyway, and a second task would only wait and time out. */
     val oneTaskAtATime: Boolean = true,

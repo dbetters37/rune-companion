@@ -184,6 +184,9 @@ class InMemoryOwnerRequestRepository(
     override suspend fun cancelAllPending(at: Long, note: String?): List<OwnerRequest> =
         closeWhere(OwnerRequestStatus.CANCELLED, at, note) { true }
 
+    override suspend fun closePermissionsNoLongerNeeded(at: Long, note: String): List<OwnerRequest> =
+        closeWhere(OwnerRequestStatus.APPROVED, at, note) { it.kind == OwnerRequestKind.PERMISSION }
+
     override suspend fun cancelAsksForTask(taskId: TaskId, at: Long, note: String?): List<OwnerRequest> =
         closeWhere(OwnerRequestStatus.CANCELLED, at, note) { it.toolId == null && it.taskId == taskId }
 

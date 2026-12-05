@@ -154,6 +154,9 @@ class RoomOwnerRequestRepository internal constructor(
     override suspend fun cancelAllPending(at: Long, note: String?): List<OwnerRequest> =
         closeEach(OwnerRequestStatus.CANCELLED, at, note) { dao.pending() }
 
+    override suspend fun closePermissionsNoLongerNeeded(at: Long, note: String): List<OwnerRequest> =
+        closeEach(OwnerRequestStatus.APPROVED, at, note) { dao.pending().filter { it.kind == OwnerRequestKind.PERMISSION.name } }
+
     override suspend fun cancelAsksForTask(taskId: TaskId, at: Long, note: String?): List<OwnerRequest> =
         closeEach(OwnerRequestStatus.CANCELLED, at, note) { dao.pendingAsksOf(taskId.value) }
 

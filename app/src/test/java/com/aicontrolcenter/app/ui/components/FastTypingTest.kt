@@ -287,12 +287,13 @@ class FastTypingTest {
     @Test
     fun `the note to the agent is exactly what was typed`() {
         val model = ScriptedLlmClient.script(
-            ScriptStep.Calls(listOf(ScriptedLlmClient.call("call_1", "workspace_write", buildJsonObject { put("path", "notes/todo.md"); put("content", "Buy milk") }))),
+            // Owner decision of 5 December 2026: a shell command is put to the owner only while they ask for that in Settings.
+            ScriptStep.Calls(listOf(ScriptedLlmClient.call("call_1", "scripts_run_shell", buildJsonObject { put("command", "ls notes") }))),
             ScriptStep.Reply("Done."),
         )
         val robot = AppRobot(compose).given {
             operatorOn(model)
-            settings.update { it.copy(approvalTimeoutMinutes = 240, operatorEnabled = true) }
+            settings.update { it.copy(approvalTimeoutMinutes = 240, operatorEnabled = true, askBeforeEachShellCommand = true) }
             val operator = agentNamed("Operator").profile
             val conversation = graph.agentChat.startConversation(operator.id, "My list")
             turns.launch { graph.agentChat.send(conversation.id, "Save my list: buy milk") }

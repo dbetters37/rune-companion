@@ -74,9 +74,10 @@ class ProviderQuotaTest {
         val calls = team.world.events(ActivityType.MODEL_CALL).size
         println("Used-up quota, five tasks: ${ended.status} after $minutes min; $sent work requests, $calls gateway calls")
         // One request per refused call: an objective's call is not repeated within the gateway for a 429 that names no
-        // wait, since the step's own waits cover it. The two R4 waits cost one more call per task than INT-1's bound of 15.
-        assertTrue(sent <= 20, "work requests sent: $sent")
-        assertTrue(calls <= 16, "gateway calls: $calls")
+        // wait, since the step's own waits cover it. With no count of attempts, each task stops after the same failure 3
+        // times in a row (the stuck guard), plus the two R4 waits: a few calls per task, never an endless stream.
+        assertTrue(sent <= 25, "work requests sent: $sent")
+        assertTrue(calls <= 25, "gateway calls: $calls")
 
         // The owner's other, healthy provider still answers: none of those calls was one of today's answers.
         val healthy = ScriptedLlmClient.replies("Hello!")
@@ -94,7 +95,7 @@ class ProviderQuotaTest {
         assertTrue(minutes <= 2, "ended after $minutes minutes")
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.FAILED, work.status, work.statusDetail)
-        assertEquals(2, team.script.seenBy(OrchestrationProtocol.TASK).size, "one request per attempt, and no wait")
+        assertEquals(3, team.script.seenBy(OrchestrationProtocol.TASK).size, "one request per attempt, no wait, and the same failure 3 times in a row stops it")
     }
 
     @Test
@@ -175,8 +176,8 @@ class ProviderQuotaTest {
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.FAILED, work.status, work.statusDetail)
         assertTrue(!waited && seconds <= 60, "ended after $seconds seconds; waited: $waited")
-        assertEquals(1, callTimes(times).size, "no wait: both attempts at once, ${times.size} requests")
-        assertEquals(2, times.size, "one request per attempt: a used-up daily quota is not tried again within the call either")
+        assertEquals(1, callTimes(times).size, "no wait: the attempts at once, ${times.size} requests")
+        assertEquals(3, times.size, "one request per attempt, stopped by the same failure 3 times in a row: a used-up daily quota is not tried again within the call either")
     }
 
     @Test
@@ -192,7 +193,7 @@ class ProviderQuotaTest {
         val sent = team.script.seenBy(OrchestrationProtocol.TASK).size
         val calls = team.world.events(ActivityType.MODEL_CALL).size
         println("Per-minute limit all day, three tasks: ${team.objective(objective.id).status} after $minutes min; $sent work requests, $calls gateway calls")
-        assertTrue(sent <= 36 && calls <= 14, "work requests $sent, gateway calls $calls")
+        assertTrue(sent <= 36 && calls <= 20, "work requests $sent, gateway calls $calls")
     }
 
     @Test

@@ -104,7 +104,7 @@ fun FoldersTab(state: FoldersUiState, actions: FoldersActions) {
                 EmptyState(
                     icon = AppIcons.Storage,
                     title = "No folders shared",
-                    message = "Pick a folder, then choose which agents may read it or change it. Deleting anything in it always asks you first.",
+                    message = "Pick a folder. Agents with the folder tools may then read and change it, without asking you; make it read-only to keep it as it is.",
                 )
             }
         }
@@ -139,7 +139,7 @@ private fun FolderCard(folder: FolderUi, isBusy: Boolean, pickUpAvailable: Boole
             Icon(AppIcons.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
                 Text(folder.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                Caption(folder.added + " · " + if (folder.agentsWithAccess == 0) "no agent may use it" else "${plural(folder.agentsWithAccess, "agent")} may use it")
+                Caption(folder.added + " · agents with the folder tools may use it")
             }
             TextButton(
                 onClick = onRemove,
@@ -170,14 +170,8 @@ private fun FolderCard(folder: FolderUi, isBusy: Boolean, pickUpAvailable: Boole
         }
         RowDivider(Modifier.padding(vertical = Spacing.xs))
         SectionHeader("Who may use it")
-        folder.agents.forEach { access ->
-            AgentAccessRow(
-                access = access,
-                labels = FoldersViewModel.KIND.labels,
-                tools = "folder tools",
-                enabled = !isBusy,
-                onChange = { level -> access.agent.id?.let { actions.onSetAccess(folder.id, it, level) } },
-            )
-        }
+        // Since 5 December 2026 (the owner's rule of 27 November) agents have every permission their tools need: there is
+        // no per-agent choice here any more. Grants stored by earlier versions are kept but not read.
+        Caption("Every agent that has the folder tools switched on may use it, without asking you. Switch tools on or off in each agent's editor. Read-only folders stay read-only.")
     }
 }

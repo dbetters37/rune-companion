@@ -2,6 +2,7 @@ package com.aicontrolcenter.framework.agents
 
 import com.aicontrolcenter.core.agents.AgentProfile
 import com.aicontrolcenter.core.agents.label
+import com.aicontrolcenter.core.tools.OwnerAsk
 import com.aicontrolcenter.core.tools.ToolSpec
 import com.aicontrolcenter.framework.llm.RecalledMemoriesBlock
 import com.aicontrolcenter.framework.memory.MemoryText
@@ -69,7 +70,8 @@ class AgentPromptComposer {
         appendLine("- Use a tool when it gives a better answer than your own knowledge can, for example anything that depends on the current date or time.")
         appendLine("- Give a tool only arguments that fit its schema, and do not repeat a call that already returned what you need.")
         appendLine("- If a tool fails or is refused, read the reason. Try another way if there is one; otherwise tell the owner plainly what could not be done.")
-        append("- Never say you looked something up or did something unless a tool result in this conversation shows it.")
+        appendLine("- Never say you looked something up or did something unless a tool result in this conversation shows it.")
+        append("- ${OwnerAsk.AGENT_RULE} Do not ask the owner whether you may use a tool.")
     }
 
     private companion object {

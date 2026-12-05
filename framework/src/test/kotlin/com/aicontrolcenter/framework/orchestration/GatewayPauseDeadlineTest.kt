@@ -6,6 +6,7 @@ import com.aicontrolcenter.core.tasks.TaskKind
 import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.core.tasks.WaitClock
 import com.aicontrolcenter.core.tools.Capability
+import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.CapabilityInfo
 import com.aicontrolcenter.core.tools.ToolCategory
 import com.aicontrolcenter.core.tools.ToolOutcome
@@ -39,8 +40,8 @@ import kotlin.test.assertTrue
 class GatewayPauseDeadlineTest {
     private val guarded = Capability("test.guarded")
 
-    /** [leftSeconds]: what the stored deadline said was left about 10 s after the owner's 100 s; [movedMs]: how far the stored deadline moved in all. */
-    private class Outcome(val leftSeconds: Long, val movedMs: Long, val results: List<String>, val status: TaskStatus)
+    /** [deadline]: the task's stored deadline about 10 s after the owner's 100 s and at the end (none: no time limit). */
+    private class Outcome(val deadlines: List<Long?>, val results: List<String>, val status: TaskStatus)
 
     /** As AndroidAppActions.awaitOutcome does for Android's confirmation: the gateway itself pauses the limits for the owner's [ms]. */
     private fun TeamFixture.gatewayTool(name: String, ms: Long) = world.register(
@@ -52,10 +53,9 @@ class GatewayPauseDeadlineTest {
 
     private suspend fun TestScope.scenario(gatewayPause: Boolean): Outcome {
         val team = TeamFixture(this) { copy(taskTimeoutMinutes = 2, objectiveTimeoutMinutes = 60, approvalTimeoutMinutes = 30) }.setUp()
-        team.world.capabilities.register(CapabilityInfo(guarded, "Guarded", "A permission the test asks for.", ToolCategory.SYSTEM, grantedByDefault = false))
         val install = team.gatewayTool("install", 100_000)
         // The same 100 s spent on a question of the permission broker.
-        val asks = team.world.register(LambdaTool("guarded", capability = guarded) { ToolOutcome.success("guarded ran") })
+        val asks = team.world.register(LambdaTool("guarded", risk = RiskLevel.CONSEQUENTIAL) { ToolOutcome.success("guarded ran") })
         val first = if (gatewayPause) install else asks
         team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + install.spec.id + asks.spec.id))
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("t", "Set up the app", listOf("research"))))) }
@@ -82,37 +82,33 @@ class GatewayPauseDeadlineTest {
             val request = team.world.ownerRequests.pending.first().single()
             team.world.clock.advance(100_000)
             team.settle(100_000)
-            team.world.ownerRequests.grant(request.id, GrantScope.ONCE)
+            team.world.ownerRequests.approve(request.id)
         }
         team.settle(110_000)
         val mid = team.work(objective.id).single()
-        val left = (mid.deadlineAt!! - team.world.clock.now()) / 1000
         team.settle()
         val done = team.work(objective.id).single()
-        return Outcome(left, done.deadlineAt!! - (done.startedAt!! + 2 * 60_000L), results.toList(), done.status)
+        return Outcome(listOf(mid.deadlineAt, done.deadlineAt), results.toList(), done.status)
     }
 
     @Test
-    fun `B3 - after a gateway's own pause the teammate gets the time the task really has left`() = runTest {
+    fun `B3 - after a gateway's own pause the teammate answers - a task has no time limit, whatever an old setting said`() = runTest {
         val gateway = scenario(gatewayPause = true)
-        assertEquals(listOf("Android installed it.", "Analyst answered: Beta is cheapest."), gateway.results.map(::unframed), "the stored deadline had moved, so the teammate had time to answer")
+        assertEquals(listOf("Android installed it.", "Analyst answered: Beta is cheapest."), gateway.results.map(::unframed))
         assertEquals(TaskStatus.COMPLETED, gateway.status)
-        assertEquals(100_000L, gateway.movedMs, "the owner's 100 s are in the stored deadline, once")
-        assertTrue(gateway.leftSeconds in 80..120, "so the task had its two minutes less its own work left, not 20 s: ${gateway.leftSeconds} s")
+        assertEquals(listOf<Long?>(null, null), gateway.deadlines, "no deadline is stored")
     }
 
     @Test
-    fun `B3 - the broker's own wait is still counted once, and both kinds of wait leave the same time`() = runTest {
+    fun `B3 - after the owner's 100 s on an approval the teammate answers too`() = runTest {
         val broker = scenario(gatewayPause = false)
         assertEquals(listOf("guarded ran", "Analyst answered: Beta is cheapest."), broker.results.map(::unframed))
         assertEquals(TaskStatus.COMPLETED, broker.status)
-        // The broker wrote its wait when the answer came (100 s by the app's clock, which also ticks a little by itself);
-        // the executor around the call did not write it again.
-        assertTrue(broker.movedMs in 100_000L..101_000L, "the broker's wait is in the stored deadline once, not twice: ${broker.movedMs} ms")
+        assertEquals(listOf<Long?>(null, null), broker.deadlines)
     }
 
     @Test
-    fun `B3 - a pause under a delegated task moves the delegating task's stored deadline once, as it happens`() = runTest {
+    fun `B3 - a pause under a delegated task ends with both tasks done and no deadline`() = runTest {
         val team = TeamFixture(this) { copy(taskTimeoutMinutes = 5, objectiveTimeoutMinutes = 60) }.setUp()
         val install = team.gatewayTool("install", 100_000)
         team.world.agents.upsert(team.researcher.copy(delegation = DelegationPolicy(canDelegate = true, canRequestAssistance = true, maxDepth = 3)))
@@ -149,8 +145,8 @@ class GatewayPauseDeadlineTest {
         val (parent, child) = tasks()
         assertEquals(TaskStatus.COMPLETED, child.status)
         assertEquals(TaskStatus.COMPLETED, parent.status)
-        assertEquals(childBefore.deadlineAt!! + 100_000, child.deadlineAt, "the delegated task's deadline moved by the pause")
-        assertEquals(parentBefore.deadlineAt!! + 100_000, parent.deadlineAt, "and the delegating task's by the same pause, once: not again when its own call ended")
+        assertEquals(null, child.deadlineAt)
+        assertEquals(null, parent.deadlineAt)
     }
 
     private companion object {

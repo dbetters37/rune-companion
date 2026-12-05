@@ -213,12 +213,14 @@ class TasksViewModelsTest {
 
         val done = detail.uiState.value.task!!
         assertEquals("Completed", done.status.text)
-        assertEquals(2, done.attempt)
+        // No attempt limit any more: the task stopped after the same failure three times in a row (the stuck guard), then
+        // the owner's retry was its fourth attempt.
+        assertEquals(4, done.attempt)
         assertEquals("Seven apps work offline.", done.result)
         val after = screen.uiState.value
         assertEquals("Completed", after.header!!.status.text)
         assertTrue(after.document.orEmpty().contains("Seven apps work offline."), after.document)
-        assertEquals(2, after.plan.single { it.number == 1 }.attempt)
+        assertEquals(4, after.plan.single { it.number == 1 }.attempt)
     }
 
     @Test

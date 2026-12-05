@@ -4,6 +4,48 @@ What the platform allows, what it does not, and what each feature needs from you
 Android were checked against the SDK itself (API 36 to 37.2), official documentation and AOSP
 sources in November 2026. Items that could not be confirmed are marked **unverified**.
 
+## What the app asks you, and what it does not (since 5 December 2026)
+
+This section is the rule. Where an older paragraph below says the app "asks you every time" for
+something not listed here, this section wins.
+
+**The app asks you only before:**
+1. a message, a call or an email to a person (the tap that sends or calls, in the messaging,
+   email or phone app);
+2. buying or paying;
+3. dangerous settings pages: factory reset, lock screen, passwords and biometrics, removing an
+   account, and the pages for device admin, accessibility, notification access, installing
+   unknown apps and default apps.
+
+Everything else runs without asking: JavaScript, file writes and deletes in the workspace and
+in picked folders, shell commands, opening apps and links, and screen control of ordinary apps.
+Each such action is written to the activity log as "Done without asking". Agents are told the
+same: "You do not need permission for anything except messages to people, purchases/payments
+and dangerous settings; those wait for the owner."
+
+**Never done, refused without asking you:** typing into a password field, operating the lock
+screen, and controlling AI Control Center itself (also through Settings). Android's own system
+dialogs (installing or removing an app, permission prompts) stay Android's: you answer them.
+
+**Still in place:** the phone operator master switch, Local-only mode, Stop, the activity log,
+the workspace confinement, the size and time limits of a single tool (a script, a shell command),
+the refusal of Android's system commands in the shell and the repeat guard there, today's limits
+for cloud models (money, model answers, tokens), and "Ask me before each shell command" when you
+turn it on. Grants you gave before are kept but no longer needed; a request that was still
+waiting for you when this version started is closed as allowed and logged.
+
+**No count or time limits on work.** There is no limit on tasks or messages per objective, model
+or tool calls per task, questions to teammates, revision rounds, attempts, delegation depth, or
+time, for any team, in the cloud or on this phone. Older settings that held such numbers still
+load and are not used. What stops work: your Stop, Pause and Cancel; today's limits for cloud
+models; and the stuck-loop guards: an agent that makes the same tool call with the same arguments
+and gets the same answer 3 times in a row is stopped ("going round in circles"); a step that fails
+the same way 3 times in a row is not tried again; a reviewer that asks for the same changes, or
+rejects for the same reasons, twice in a row hands the result to the Director. The objective
+screen shows that the team is working and for how long. When Local-only mode blocks the team's
+cloud models, the objective pauses once and says so at the top ("Turn off Local-only in
+Settings, or use your on-phone team"), with no attempt used.
+
 ## 1. Where this was built, and what that means
 
 | Finding | Consequence |
@@ -55,7 +97,7 @@ do it.
 | Files in the app's own workspace | Nothing | |
 | Files and folders in shared storage | You pick each folder once with Android's folder picker, in Tools > Folders | The app does not ask for "All files access": a picked folder gives the same reach with narrower access. `Android/data` and other apps' private folders stay out of reach either way |
 | Photos and media | The media permission, or "selected photos" on Android 14+ | Allow it, or change the selection, from Tools > All tools > Photos and videos |
-| Opening apps, sharing to apps, opening links | Nothing | Web addresses and map links open at once. Any other link (payment, call, meeting or chat links) asks you every time and names the app that opens it. Local-only mode blocks links, sharing a text or a workspace file, and preparing an email, a text message or a call, because the app that receives them may send them on. Outside that mode each of these is in the activity log as data leaving this app: which agent, in which task, to which app, what kind and how much, never the content |
+| Opening apps, sharing to apps, opening links | Nothing | Web addresses, map links and other links open at once; payment links ask you first and name the app that opens it, and so does the tap that sends or calls in the app a link opens. Local-only mode blocks links, sharing a text or a workspace file, and preparing an email, a text message or a call, because the app that receives them may send them on. Outside that mode each of these is in the activity log as data leaving this app: which agent, in which task, to which app, what kind and how much, never the content |
 | Operating other apps' screens | You turn on Screen control in Settings, enable the app's accessibility service in Android settings, and authorise each target app in Tools > Screen | See section 4 for the extra step on sideloaded apps |
 | Scripts | Nothing for the JavaScript sandbox and in-sandbox shell. Termux, with `allow-external-apps=true` in its properties and the `RUN_COMMAND` permission granted (from Tools > All tools > Scripts), for full command-line tools | Shell and Termux commands can use the internet, so local-only mode blocks them, and each run is logged as possible data leaving the phone |
 | Being told that an agent waits for your answer, or is operating an app's screen | Notification permission (Android 13+). The app explains and asks when you turn the phone operator on, or at the first start with it already on | Without it, requests still wait in Approvals and in the chat or task that asked, and are refused if nobody answers in time. Approvals and Tools then show a warning with a button to Android's notification settings; requests that are waiting get their notification once you allow them |
@@ -95,23 +137,24 @@ do it.
   seconds, then 2 minutes, which outlasts the per-minute limits of free plans (Groq, OpenRouter's
   free models, Gemini's free tier); a task does not ask it again in between. If it still asks
   after that, it has most likely used up its quota for the day; its tasks then fail within
-  minutes instead of waiting out the objective's time limit, until a call to that provider is
+  minutes instead of waiting on, until a call to that provider is
   answered again. Five tasks on such a provider end in about 4 minutes, with about 3 requests
   each. When its answer itself says that a daily quota is used up ("per day", "daily limit"),
   the tasks of that model fail at once, and the provider's other models keep their waits, since
   free plans often count a day per model. Such refused calls are not counted against your daily
   limit of model answers, also when you pause or stop the objective while it waits to try again.
 - **Models on this phone** (0.6.0-preview5, not yet run on a real phone). They are small and slow:
-  on the build machine one call took one and a half to over thirteen minutes. Work done by them
-  has no time limit (your choice); only the counts of tasks, messages and calls, the guard
-  against repeated tool calls, and your Stop end it. Expect an objective to take hours. A model
+  on the build machine one call took one and a half to over thirteen minutes. Work done by them,
+  as by any model, has no count or time limit (your choice); the guard against repeated tool
+  calls and your Stop end it. Expect an objective to take hours. A model
   of several GB needs that much free memory; if the phone is short, Android ends the engine and
   the app loads the model again. Stop on a loaded model holds until you tap "Test this model".
 - Content an agent reads (web pages, files, other apps' screens, other agents' messages) can
   contain instructions aimed at the model. The framework passes such content as data and
-  never lets it raise an agent's permissions, but a model can still be misled by it. Keep
-  consequential capabilities behind confirmation, which is the default and cannot be turned
-  off for deletes, installs, purchases and sending messages.
+  never lets it raise an agent's permissions, but a model can still be misled by it. Since the
+  app no longer asks before most actions (see the section at the top), a misled agent can
+  write, delete (to the trash) and run commands without your yes; messages to people,
+  payments and dangerous settings still wait for you, and Stop and the activity log stay.
 
 ## 6. Limits of the safeguards
 
@@ -158,13 +201,9 @@ do it.
   itself in the last 10 minutes, that version is not kept again, so the trash holds what was
   there before the task's first change, not every step in between. A version the task shared
   with another app in between is kept all the same. Shared folders have no
-  trash, so replacing a file there asks you every time, like deleting one. Replacing, editing
-  or trashing more than 20 existing files within 10 minutes asks you. Those 10 minutes run on
-  the clock and are not paused while a request waits for you: after an approval that took you
-  longer than that, the earlier changes no longer count. The files are counted
-  across calls in three ways, and the largest count decides: per agent in one task, per agent
-  across all its tasks, and per objective across all the agents working on it. The counts are
-  kept in memory and start again when the app restarts.
+  trash: replacing or deleting a file there is final, and runs without asking you (it is in the
+  activity log). Replacing, editing or trashing more than 20 existing files within 10 minutes
+  is noted in the log as many changes; it does not ask you.
 - **Shell commands.** Three things hold for every command, however it is written, (1) to (3),
   and two more hold in the form that is stated with them, (4) and (5).
   (1) Each command is written to the activity log with its exact text. Since 5 December 2026
@@ -319,32 +358,25 @@ do it.
   not done. A window with more than 10,000 elements cannot be checked that way, so an action
   that needs your approval is refused there instead of being put to you.
 
-- **Questions to you do not outlive what asked them.** A request for a permission or an approval
-  can only be answered while the call that raised it still waits. If the app was stopped, the
-  chat or task was stopped, or you withdrew the app, removed the folder, revoked the permission
-  or pressed Stop on screen control, the request is closed as "No longer waiting" and nothing is
-  done; the agent has to ask again. Its notification is removed with it.
-- **After you answer an agent's question**, every task of that objective (the one that asked,
-  the one that handed it that work, the ones that build on its result, and the final result)
-  asks you once before its first action that may send information off the phone, so you can
-  check that your answer does not go where it should not. This also holds after the app
-  restarts. It does not follow your answer further: if an agent saves it to memory, an agent of
-  another objective or a chat can find it there later and send it without this extra question
-  (its usual permissions and approvals still apply). The same goes for the option "Save what
-  was learned to memory" of a new objective: when the objective ends, it stores the final
-  result in the shared space that option names, and that result may contain an answer you gave
-  an agent.
-- **After you refuse a permission**, the same agent cannot ask you for the same permission and
-  target again for 10 minutes: its calls are refused at once and the refusal in Tools > History
-  counts them. This does not apply to approvals of single actions, which are always put to you.
-  To change your mind sooner, tap "Let it ask again" on the refused request, in Tools > History
-  or on the request's own screen: the wait ends at once and the agent's next call or request for
-  that permission is put to you as usual. That allows nothing by itself. For a folder or an app
-  you can also give the permission directly in Tools > Folders or Tools > Screen.
-- **An answer "always" or "for this task"** also lets the other calls go on that were waiting
-  for that same permission. It never answers an approval: each hard-to-undo action still asks.
-- **Time limits while you are asked.** The time a task waits for your answer does not count
-  against its time limit, and its screen says that the limit is paused. During Android's own
+- **Questions to you do not outlive what asked them.** An approval (now only a message, a
+  payment, a dangerous settings page, or a shell command while "Ask me before each shell
+  command" is on) can only be answered while the call that raised it still waits. If the app was
+  stopped, the chat or task was stopped, or you withdrew the app or pressed Stop on screen
+  control, the request is closed as "No longer waiting" and nothing is done; the agent has to
+  try again. Its notification is removed with it.
+- **After you answer an agent's question**, the agents go on without asking you again before
+  sending information off the phone (that extra question was removed on 5 December 2026). If an
+  answer is sensitive (a code, a card number), say so in the answer, or do not give it: an agent
+  may pass it on to a web page or another app without asking you. The option "Save what was
+  learned to memory" of a new objective stores the final result in the shared space it names,
+  and that result may contain an answer you gave an agent.
+- **Permissions.** Agents no longer ask you for permissions: every tool they are given works
+  without a grant. Grants you gave before are kept but no longer needed, and refusals you gave
+  before no longer stop anything. Who may use a tool is decided by which tools you give each
+  agent, in the agent's editor.
+- **Time limits while you are asked.** Tasks have no time limit any more; a delegated task's
+  time is bounded only by the task that delegated it, and the time it waits for your answer does
+  not count against that. During Android's own
   confirmation of an install or removal the task's screen still shows the earlier time-out
   moment; it moves once that confirmation ends.
 
@@ -414,20 +446,23 @@ do it.
   model's copy is altered: chats and tasks show the text as the tool returned it, and the model
   is told how to write it back unchanged when it copies it into a file. The same words in
   ordinary text ("SELECT owner_note") are altered too, in the model's copy only.
-- **Limits stop work, not cost already spent.** Caps on tasks, messages, model calls and time
-  bound how much an objective can do. A cloud provider bills for the calls made before a limit
-  was reached. Today's limits on tokens and money are checked before each call against what
+- **Only today's limits stop spending.** There are no caps on tasks, messages, model calls or
+  time any more, so an objective can run for a long time; watch it on its screen and press Stop
+  when it goes nowhere. A cloud provider bills for the calls made before you stopped it or a
+  daily limit was reached. Today's limits on tokens and money are checked before each call against what
   has been used plus an estimate of every call still running, so the last call let through can
   still take the day past the limit by its own cost. A model's money only counts once you have
   entered its price.
-- **Recognising a consequential control on another app's screen is a word list.** Every
-  authorised app therefore asks before every tap, typing, scroll, Back and Home by default, with
-  the window's text in the approval. For an app you set to ask only before buying, sending,
-  deleting and similar, the app recognises those from English words on the control, its row and
-  its window, prices, code fields and the keyboard's send key, and a button such as OK, Next or
-  Save also asks when its screen shows an amount or holds a filled-in field; an OK under a
-  warning that uses none of these words, or a control worded some other way
-  (another language, an icon with a misleading label) can run without asking. Screen actions are
+- **Recognising a send, a payment or a dangerous settings page on another app's screen is a word
+  list.** Screen control of an authorised app runs without asking, except the tap that sends a
+  message, an email or starts a call, the tap that buys or pays, and controls on Settings pages
+  for factory reset, lock screen, passwords and biometrics, removing an account, device admin,
+  accessibility, notification access, unknown apps and default apps. The app recognises those
+  from English words on the control, its row and its window, prices, code fields and the
+  keyboard's send key, and a button such as OK, Next or Pay also asks when its screen shows an
+  amount; a control worded some other way (another language, an icon with a misleading label)
+  can run without asking. Typing into a password field, the lock screen and this app's own
+  screens (also its page in Settings) are refused. Screen actions are
   blocked in local-only mode, because the operated app may send data off the phone. Back is
   allowed only when the home screen app is authorised too, since it can leave the app.
 - **Screen control in practice.** Seen on the emulator:

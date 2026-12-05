@@ -25,7 +25,7 @@ class AgentRunOverridesTest {
     private val world = TestWorld()
 
     @Test
-    fun `run limits lower the framework's limits for one run and can never raise them`() = runTest {
+    fun `run limits set by the caller hold for one run - a stored setting is not read`() = runTest {
         world.settings.update { it.copy(maxModelCallsPerTask = 3) }
         val client = ScriptedLlmClient { _, index -> ScriptStep.Calls(listOf(ScriptedLlmClient.call("c$index", "clock_now"))) }
         val model = world.serve(client)
@@ -33,7 +33,7 @@ class AgentRunOverridesTest {
         val base = AgentRunRequest(agent, model.id, listOf(ChatMessage.user("Time?")))
 
         assertEquals(2, world.runner.run(base.copy(limits = RunLimits(maxModelCalls = 2))).modelCalls)
-        assertEquals(3, world.runner.run(base.copy(limits = RunLimits(maxModelCalls = 100))).modelCalls)
+        assertEquals(5, world.runner.run(base.copy(limits = RunLimits(maxModelCalls = 5))).modelCalls)
         val noTools = world.runner.run(base.copy(limits = RunLimits(maxToolCalls = 0)))
         assertEquals(RunEnd.TOOL_CALL_LIMIT, noTools.end)
         assertEquals(0, noTools.toolCalls)

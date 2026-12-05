@@ -15,15 +15,11 @@ import com.aicontrolcenter.app.testing.TestApp
 import com.aicontrolcenter.app.testing.raise
 import com.aicontrolcenter.app.testing.sampleApproval
 import com.aicontrolcenter.app.testing.samplePermission
-import com.aicontrolcenter.app.ui.tools.AccessLevel
 import com.aicontrolcenter.app.ui.theme.AppTheme
-import com.aicontrolcenter.app.ui.tools.FoldersViewModel
 import com.aicontrolcenter.app.ui.tools.SETUP_ALL_SET
 import com.aicontrolcenter.app.ui.tools.ScreenControlActions
 import com.aicontrolcenter.app.ui.tools.ScreenControlTab
 import com.aicontrolcenter.app.ui.tools.ScreenControlUiState
-import com.aicontrolcenter.app.ui.tools.ScreenControlViewModel
-import com.aicontrolcenter.app.ui.tools.applyAccess
 import com.aicontrolcenter.app.ui.tools.serviceStatusOf
 import com.aicontrolcenter.app.ui.tools.setupChecklistOf
 import com.aicontrolcenter.core.RequestId
@@ -89,13 +85,17 @@ class ToolsScreenshotTest {
         val documents = (graph.ownerFolders.add("content://tree/documents") as OwnerResult.Done).value
         val camera = (graph.ownerFolders.add("content://tree/camera") as OwnerResult.Done).value
         graph.ownerFolders.setReadOnly(camera.id, true)
-        applyAccess(graph.ownerGrants, operator, CapabilityConstraint.Folder(documents.id), FoldersViewModel.KIND, AccessLevel.CHANGE)
-        applyAccess(graph.ownerGrants, researcher, CapabilityConstraint.Folder(documents.id), FoldersViewModel.KIND, AccessLevel.READ)
+        // Grants given by earlier versions (no longer needed since 5 December 2026), as the Allowed tab still lists them.
+        fun old(id: String, agent: com.aicontrolcenter.core.AgentId, capability: com.aicontrolcenter.core.tools.Capability, constraint: CapabilityConstraint = CapabilityConstraint.None) =
+            com.aicontrolcenter.core.operator.PermissionGrant(com.aicontrolcenter.core.GrantId(id), agent, capability, constraint, GrantScope.ALWAYS, grantedAt = clock.current)
+        permissions.insert(old("grt_docs_read", operator, OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(documents.id)))
+        permissions.insert(old("grt_docs_write", operator, OperatorCapabilities.FOLDERS_WRITE, CapabilityConstraint.Folder(documents.id)))
+        permissions.insert(old("grt_docs_research", researcher, OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(documents.id)))
 
         installSampleApps()
         graph.ownerOperatorApps.authorise("org.example.notes", "Notes", "3f9a1c0be2d47a5581c6e0f2b9d3a4e7c1f08d2b6a5e9c3d7f1a0b8e2c4d6f81")
-        applyAccess(graph.ownerGrants, operator, CapabilityConstraint.App("org.example.notes"), ScreenControlViewModel.KIND, AccessLevel.CHANGE)
-        graph.ownerGrants.grant(operator, OperatorCapabilities.WORKSPACE_WRITE)
+        permissions.insert(old("grt_notes", operator, OperatorCapabilities.SCREEN_OPERATE, CapabilityConstraint.App("org.example.notes")))
+        permissions.insert(old("grt_ws", operator, OperatorCapabilities.WORKSPACE_WRITE))
 
         val now = clock.current
         raise(sampleApproval(operator, id = "req_denied", createdAt = now - 90 * 60_000L, minutes = 240))
@@ -190,7 +190,7 @@ class ToolsScreenshotTest {
         robot.app.screen.setState(ScreenServiceState.READY)
         robot.waitUntilDescribed("Step 4, Turn on AI Control Center in Accessibility, Done").scrollListTo("Who may use it".uppercase())
         shoot("p5_tools_7_screen_app_phone")
-        robot.scrollListTo("Authorise an app").tap("Authorise an app").waitUntilShown("Never operated")
+        robot.scrollListTo("Authorise an app").tap("Authorise an app").waitUntilShown("Terminal")
         shootScreen("p5_tools_9_app_picker_phone")
         robot.tapInDialog("Terminal").waitUntilShown("Authorise Terminal?")
         shootScreen("p5_tools_9b_authorise_confirm_phone")

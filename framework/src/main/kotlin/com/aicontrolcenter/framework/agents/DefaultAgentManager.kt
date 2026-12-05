@@ -331,8 +331,8 @@ class DefaultAgentManager(
             val operatorPart = if (operators > 0) " The Operator also has the phone tools switched on." else ""
             activity.record(
                 ActivityType.SYSTEM, "Phone operator tools switched on",
-                "$count from the starter templates can now ask you for a permission.$operatorPart Switching a tool on gives no " +
-                    "permission: you grant each one, and every consequential action asks you first.",
+                "$count from the starter templates got new tools.$operatorPart Agents have every permission their tools need; " +
+                    "only messages to people, buying or paying, and dangerous settings ask you first.",
             )
         }
     }

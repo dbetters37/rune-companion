@@ -155,7 +155,7 @@ class SettingsViewModel(
             ActivityType.USER_ACTION,
             if (enabled) "Screen control turned on" else "Screen control turned off",
             if (enabled) {
-                "Agents may see and use the screens of the apps you authorised, each with your permission."
+                "Agents may see and use the screens of the apps you authorised."
             } else {
                 "No agent can read or use any app's screen."
             },

@@ -91,7 +91,7 @@ class ToolsJourneysTest {
             .assertShown("Phone operator is off in Settings")
             .tap("Workspace")
             .assertShown("Creates a text file in the workspace, or replaces one. A replaced file goes to the workspace trash.")
-            .assertShown("Permission: Change the workspace · Needs your permission")
+            .assertShown("Permission: Change the workspace · Allowed for every agent")
         robot.tapIcon("Open Operator")
             .assertShown("Carries out approved actions")
             .scrollTo("Workspace")
@@ -109,23 +109,26 @@ class ToolsJourneysTest {
     fun `the owner removes one permission, then all of an agent's, in the Allowed tab`() {
         val robot = app {
             val operator = agentNamed("Operator").profile.id
-            graph.ownerGrants.grant(operator, OperatorCapabilities.WEB_READ)
-            graph.ownerGrants.grant(operator, OperatorCapabilities.APPS_OPEN)
-            graph.ownerGrants.grant(operator, OperatorCapabilities.SCRIPTS_JS)
+            // Grants given by earlier versions: kept and listed, no longer needed.
+            for ((id, capability) in listOf("grt_web" to OperatorCapabilities.WEB_READ, "grt_open" to OperatorCapabilities.APPS_OPEN, "grt_js" to OperatorCapabilities.SCRIPTS_JS)) {
+                permissions.insert(com.aicontrolcenter.core.operator.PermissionGrant(GrantId(id), operator, capability, scope = GrantScope.ALWAYS, grantedAt = clock.current))
+            }
         }.openSectionViaMore("Tools").tap("Allowed")
             .assertShown("Read web pages")
             .assertShown("3 permissions")
             .tapIcon("Remove Read web pages for Operator")
-            .waitUntilShown("Removed. The agent asks you again")
+            .waitUntilShown("Removed. Agents have every permission their tools need")
         assertEquals(setOf(OperatorCapabilities.APPS_OPEN, OperatorCapabilities.SCRIPTS_JS), robot.grants().map { it.capability }.toSet())
 
+        // The message goes away first: it sits over the button.
+        robot.messageGone("Removed. Agents have every permission their tools need")
         robot.tap("Remove all").tapInDialog("Remove all").waitUntilShown("2 permissions removed")
         assertEquals(emptyList(), robot.grants())
         robot.assertShown("No permissions given")
     }
 
     @Test
-    fun `the owner shares a folder through the picker, chooses who may use it, makes it read-only and removes it`() {
+    fun `the owner shares a folder through the picker, makes it read-only and removes it`() {
         pickers.next = Uri.parse("content://tree/documents")
         val robot = app { folderAccess.pickable["content://tree/documents"] = "Documents" }
             .openSectionViaMore("Tools").tap("Folders")
@@ -135,10 +138,14 @@ class ToolsJourneysTest {
         assertEquals(listOf<Any?>(null), pickers.launched, "Android's folder picker was asked, with no starting place")
         val folder = runBlocking { robot.app.sharedFolders.getAll().single() }
 
-        robot.press("Read and change, for Operator").waitUntilShown("May now read and change this folder")
-        val given = robot.grants()
-        assertEquals(setOf(OperatorCapabilities.FOLDERS_READ, OperatorCapabilities.FOLDERS_WRITE), given.map { it.capability }.toSet())
-        assertTrue(given.all { it.constraint == CapabilityConstraint.Folder(folder.id) && it.scope == GrantScope.ALWAYS })
+        // Owner decision of 5 December 2026: no per-agent choice; every agent with the folder tools may use it.
+        robot.assertShown("Every agent that has the folder tools switched on may use it, without asking you.")
+        assertEquals(emptyList(), robot.grants(), "nothing is given per agent")
+        runBlocking {
+            robot.app.permissions.insert(
+                com.aicontrolcenter.core.operator.PermissionGrant(GrantId("grt_old"), robot.app.agentNamed("Operator").profile.id, OperatorCapabilities.FOLDERS_WRITE, CapabilityConstraint.Folder(folder.id), GrantScope.ALWAYS, grantedAt = robot.app.clock.current),
+            )
+        }
 
         robot.tap("Read-only").waitUntil { runBlocking { robot.app.sharedFolders.get(folder.id)?.readOnly } == true }
         robot.tapIcon("Remove Documents").assertShown("The folder and its files stay on the phone").tapInDialog("Remove")
@@ -148,7 +155,7 @@ class ToolsJourneysTest {
     }
 
     @Test
-    fun `the owner follows the steps to switch the service on, authorises an app, chooses its agents, stops and resumes`() {
+    fun `the owner follows the steps to switch the service on, authorises an app, stops and resumes`() {
         val robot = app {
             screen.setState(ScreenServiceState.NOT_ENABLED)
             installSampleApps()
@@ -165,7 +172,7 @@ class ToolsJourneysTest {
             // Step 5 leads to the authorised apps further down this screen.
             .pressDescribed("Step 5, Choose the apps it may use, Not done")
             .tap("Authorise an app")
-            .waitUntilShown("Never operated: it can change the phone's security")
+            .waitUntilShown("Terminal")
             // Picking an app only chooses it; the next step names it and says what authorising allows.
             .tapInDialog("Notes")
             .assertShown("Authorise Notes?")
@@ -179,10 +186,10 @@ class ToolsJourneysTest {
             .assertShown("Signing certificate fingerprint: 12:12:12:12 … 12:12")
         assertEquals("12".repeat(32), runBlocking { robot.app.operatorApps.get("org.example.notes") }?.signingCertSha256)
 
-        robot.scrollListTo("See and use").press("See and use, for Operator").waitUntilShown("May now see and use this app's screen")
-        assertEquals(setOf(OperatorCapabilities.SCREEN_READ, OperatorCapabilities.SCREEN_OPERATE), robot.grants().map { it.capability }.toSet())
-        // Each message goes away before the next tap: below the setup steps, Stop and Resume sit at the bottom edge, under it.
-        robot.messageGone("May now see and use this app's screen")
+        // Owner decision of 5 December 2026: one rule for every app, and no per-agent choice.
+        robot.scrollListTo("Every agent that has the screen tools switched on may use it")
+            .assertShown("Agents tap, type and scroll in Notes without asking you.")
+        assertEquals(emptyList(), robot.grants(), "nothing is given per agent")
 
         robot.scrollListTo("Stop screen control").tap("Stop screen control").waitUntilShown("Resume screen control")
         assertTrue(robot.app.screen.stopped.value)
@@ -324,37 +331,23 @@ class ToolsJourneysTest {
     }
 
     @Test
-    fun `B2 - after a Deny the owner lets the agent ask again, from the history and from the request's own screen`() {
+    fun `B2 - after a Deny nothing is held back, so neither the history nor the request's own screen offers to let it ask again`() {
+        // Owner decision of 5 December 2026: agents have every permission their tools need; a refusal holds nothing back.
         val robot = app {
             val operator = agentNamed("Operator").profile.id
             val researcher = agentNamed("Researcher").profile.id
             raise(samplePermission(operator, agentName = "Operator", id = "req_operator", createdAt = clock.current, minutes = 100_000))
             raise(samplePermission(researcher, agentName = "Researcher", id = "req_researcher", createdAt = clock.current + 1, minutes = 100_000, taskId = null, rootId = null))
-            // Refused "a day from now": this app's test clock jumps ahead on every read, and the ten minutes must not run out under the journey.
             val refusedAt = clock.current + 24 * 60 * 60_000L
             ownerRequestStore.decide(RequestId("req_operator"), OwnerDecision.Deny(), refusedAt, GrantId("grt_unused_1"))
             ownerRequestStore.decide(RequestId("req_researcher"), OwnerDecision.Deny(), refusedAt, GrantId("grt_unused_2"))
         }.openSectionViaMore("Tools").tap("History")
-        fun refusalsHeld() = runBlocking {
-            listOf("Operator", "Researcher").count { robot.app.ownerRequestStore.lastRefusal(robot.app.agentNamed(it).profile.id, OperatorCapabilities.WEB_READ, CapabilityConstraint.None, 0) != null }
-        }
-        assertEquals(2, refusalsHeld())
 
-        // In the history: narrowed to the Operator's refusal, one tap ends its wait.
-        robot.tap("Operator").assertShown("1 request of 2 match").tap("Let it ask again")
-            .waitUntilShown("Operator can ask again. Its next call or request for this permission is put to you.")
-            .assertNotShown("Let it ask again")
-        assertEquals(1, refusalsHeld())
-
-        // On the Researcher's request's own screen.
+        robot.tap("Operator").assertShown("1 request of 2 match").assertNotShown("Let it ask again")
         robot.tap("Clear filters").tap("Researcher").tapItemContaining("Read the web page")
-            .scrollTo("Changed your mind?")
-            .assertShown("Changed your mind? Then its next call or request for this permission is put to you as usual. This allows nothing by itself.")
-            .tap("Let it ask again")
-            .waitUntilShown("Researcher can ask again. Its next call or request for this permission is put to you.")
             .assertNotShown("Let it ask again")
-        assertEquals(0, refusalsHeld())
-        assertTrue(robot.grants().isEmpty(), "letting an agent ask gives it nothing")
+            .assertNotShown("Changed your mind?")
+        assertTrue(robot.grants().isEmpty())
     }
 
     @Test
@@ -446,7 +439,7 @@ class ToolsJourneysTest {
             .scrollListTo("Carries out approved actions")
             .tapItemContaining("Carries out approved actions")
             .tapIcon("Edit agent")
-            .scrollTo("does not give the permission the tool needs")
+            .scrollTo("Agents have every permission their tools need")
             .assertShown("Switching a tool on makes it available to this agent")
             .scrollTo("Scripts")
             .assertShown("3 of 3 on")

@@ -5,6 +5,7 @@ import com.aicontrolcenter.core.operator.AppActionResult
 import com.aicontrolcenter.core.operator.DocResult
 import com.aicontrolcenter.core.operator.EmailDraft
 import com.aicontrolcenter.core.operator.LinkPolicy
+import com.aicontrolcenter.core.operator.OwnerAskRules
 import com.aicontrolcenter.core.registry.InstalledAppInfo
 import com.aicontrolcenter.core.tools.ActionAssessment
 import com.aicontrolcenter.core.tools.RiskLevel
@@ -160,15 +161,16 @@ internal class AppsOpen(private val d: OperatorToolDependencies) : OperatorTool(
 /** apps.open_link */
 internal class AppsOpenLink(private val d: OperatorToolDependencies) : OperatorTool(
     "apps.open_link", "Open a link",
-    "Opens a web address, a map link (geo:) or another app's link in the app that handles it. Links other than http, https and " +
-        "geo (payment, call, meeting or chat links …) need the owner's approval every time. Email, text and phone links are prepared " +
-        "with the compose and dial tools instead.",
+    "Opens a web address, a map link (geo:) or another app's link in the app that handles it. Links that start a call, a message or a " +
+        "payment wait for the owner's yes; others open without asking. Email, text and phone links are prepared with the compose and " +
+        "dial tools instead.",
     objectSchema("link") { stringProp("link", "The link, e.g. \"https://example.com/page\" or \"geo:48.85,2.35\".") },
 ) {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
         val link = AppTools.link(d, Args(arguments).text("link", LinkPolicy.MAX_LENGTH)!!, webOnly = false)
         val web = link.scheme == "http" || link.scheme == "https"
-        val plain = link.scheme in LinkPolicy.PLAIN_SCHEMES
+        // Only a link that can start a call, a message or a payment waits for the owner's yes (OwnerAskRules).
+        val asked = OwnerAskRules.forLink(link.scheme, link.link)
         val handlers = d.apps.linkHandlers(link.link)
         val opener = when (handlers.size) {
             0 -> null
@@ -181,8 +183,7 @@ internal class AppsOpenLink(private val d: OperatorToolDependencies) : OperatorT
         val details = listOfNotNull(
             "Link: ${q(link.link)}",
             if (opener != null) "Opens in: $opener" else "No app on this phone opens ${link.scheme}: links now, so nothing may happen.",
-            if (plain) null else "A ${link.scheme}: link can make the app that opens it act at once (place a call, start a payment, send a " +
-                "message, join a meeting), depending on that app, so you approve every such link.",
+            asked?.let { "You are asked because ${it.reason}: such a link can make the app that opens it act at once." },
             "The address is sent to $goesTo.",
         )
         val pinned = handlers.map { it.packageName }.toSet()
@@ -204,8 +205,9 @@ internal class AppsOpenLink(private val d: OperatorToolDependencies) : OperatorT
                 AppTools.answer(result, "The link opened. What happens there is not reported back.")
             },
             details,
-            risk = if (plain) RiskLevel.MODIFYING else RiskLevel.CONSEQUENTIAL,
+            risk = if (asked == null) RiskLevel.MODIFYING else RiskLevel.CONSEQUENTIAL,
             dataGoesTo = goesTo,
+            ask = asked?.ask,
         )
     }
 
@@ -418,7 +420,7 @@ internal object AppChanges {
 /** apps.install */
 internal class AppsInstall(private val d: OperatorToolDependencies) : OperatorTool(
     "apps.install", "Install an app",
-    "Asks Android to install an app from an .apk file in the workspace. The owner approves here, then Android asks again.",
+    "Asks Android to install an app from an .apk file in the workspace. Android shows its own confirmation to the owner.",
     objectSchema("path") { stringProp("path", "The .apk file in the workspace.") },
 ), SelfLimitingTool {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
@@ -429,7 +431,7 @@ internal class AppsInstall(private val d: OperatorToolDependencies) : OperatorTo
         val details = listOfNotNull(
             "File: ${q(path.value)}, ${WorkspaceStates.describe(before)}",
             before.sha256?.let { "SHA-256: $it" },
-            "Android then shows the app's name and asks you to confirm again.",
+            "Android then shows the app's name and asks you to confirm.",
         )
         return when {
             !before.exists || before.isFolder -> assessment(summary, failing("There is no file ${q(path.value)}."), details)
@@ -453,7 +455,7 @@ internal class AppsInstall(private val d: OperatorToolDependencies) : OperatorTo
 /** apps.uninstall */
 internal class AppsUninstall(private val d: OperatorToolDependencies) : OperatorTool(
     "apps.uninstall", "Remove an app",
-    "Asks Android to remove an app. The owner approves here, then Android asks again. Protected and system apps are refused.",
+    "Asks Android to remove an app. Android shows its own confirmation to the owner. Protected and system apps are refused.",
     objectSchema("package") { stringProp("package", "The app's package name.") },
 ), SelfLimitingTool {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
@@ -465,7 +467,7 @@ internal class AppsUninstall(private val d: OperatorToolDependencies) : Operator
             prepared(check = { if (app != null && AppTools.launchable(d, pkg) == null) "the app $pkg is no longer installed" else null }) {
                 AppTools.answer(AppChanges.bounded("removal") { d.apps.uninstall(pkg) }, "Android's removal screen opened; the owner confirms it there.")
             },
-            listOf("App: ${AppTools.label(app, pkg)}", "Its data on this phone is deleted with it.", "Android asks you to confirm again."),
+            listOf("App: ${AppTools.label(app, pkg)}", "Its data on this phone is deleted with it.", "Android asks you to confirm."),
             dataGoesTo = "Android's package installer",
         )
     }

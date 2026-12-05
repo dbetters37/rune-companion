@@ -30,7 +30,7 @@ class ProductionPortsTest {
         val protectedPackages = assertIs<ResolvingProtectedPackages>(ports.operator.protectedPackages)
         // A reader waits for the whole set rather than checking against less.
         assertTrue(protectedPackages().isProtected(context.packageName), "this app itself is never operated")
-        assertTrue(protectedPackages().isProtected("com.android.settings"))
+        assertTrue(protectedPackages().isProtected("com.android.systemui"), "the lock screen and system UI")
         assertTrue(protectedPackages.isResolved)
     }
 }

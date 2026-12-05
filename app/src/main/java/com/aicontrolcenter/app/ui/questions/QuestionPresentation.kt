@@ -114,9 +114,9 @@ object QuestionTexts {
     const val CODE_WARNING: String = DefaultOwnerRequests.CODE_ASK_AGAIN
     const val USE_THIS_ANSWER = "Use this answer"
 
-    /** Rule 32: after any answer, the objective's next tool call that sends something off the phone asks first. */
+    /** Where the answer goes (rule 32's after-answer question was removed on 5 December 2026, the owner's rule). */
     const val AFTER_ANSWER =
-        "After you answer, the team asks you first before it next uses a tool that sends something off the phone."
+        "Your answer goes to the agent that asked and its team, as text. They may use it in what they send off the phone."
 }
 
 /** The agent's name for [request]: as registered now, or as it was when it asked. */

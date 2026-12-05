@@ -62,6 +62,11 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
                     ctx.waitForProvider(rt, queued, ProviderWaits.named(choice.provider, "The provider"), null, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING))
                     return
                 }
+                // Local-only mode stops the team's cloud models: the objective pauses and says so once, using no attempt.
+                if (choice.localOnly) {
+                    ctx.pauseForLocalOnly(rt, "No agent could take \"${queued.title}\": ${choice.reason}.")
+                    return
+                }
                 return finalFailure(rt, queued, TaskStatus.FAILED, "No agent could take this task: ${choice.reason}.")
             }
         }
@@ -71,7 +76,8 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         val conversationId = queued.conversationId ?: ctx.transcripts.open(agent.id, "Task · ${queued.title}")
         if (queued.conversationId != null) ctx.transcripts.note(conversationId, restartNote(queued))
         val now = ctx.clock.now()
-        val timeoutMs = minOf(ctx.taskTimeoutMs(ready, limits, settings), ((notAfter ?: Long.MAX_VALUE) - now).coerceAtLeast(1))
+        // No time limit of its own; a delegated task gets no more time than the task that delegated it has left (if any).
+        val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings).let { own -> notAfter?.let { minOf(own, (it - now).coerceAtLeast(1)) } ?: own }
         val task = ctx.change(rt, taskId, setOf(TaskStatus.QUEUED, TaskStatus.RUNNING)) {
             it.copy(
                 status = TaskStatus.RUNNING, assignee = agent.id, conversationId = conversationId,
@@ -149,7 +155,15 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         val selection = ctx.selector.forWork(TaskNeeds(task.title, task.instructions), snapshot.agents, ctx.runtimes.loads(), exclude = setOfNotNull(task.assignee), models = snapshot.modelsById)
         return when (selection) {
             is Selection.Chosen -> ctx.steps.prepare(selection.agent.id)
-            is Selection.NoneSuitable -> Readiness.NotReady((assigned as? Readiness.NotReady)?.reason ?: selection.reason)
+            is Selection.NoneSuitable -> (assigned as? Readiness.NotReady)?.let { Readiness.NotReady(it.reason, localOnly = it.localOnly) }
+                ?: Readiness.NotReady(
+                    selection.reason,
+                    // Nobody can take it because Local-only mode keeps the team's models off: a pause, not a failure.
+                    localOnly = snapshot.agents.any {
+                        (it.availability as? com.aicontrolcenter.core.agents.AgentAvailability.Unavailable)?.reason ==
+                            com.aicontrolcenter.core.agents.UnavailableReason.BLOCKED_BY_LOCAL_ONLY_MODE
+                    },
+                )
         }
     }
 
@@ -177,7 +191,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
             val tree = ctx.tasks.getTree(task.rootId)
             val needs = TaskNeeds(current.title, current.instructions)
             // The plan kept a place for this task's first review; later rounds need a free one.
-            val limitProblem = if (ctx.committedTasks(tree, current.id) >= maxTasks) "the objective has reached its limit of $maxTasks tasks" else null
+            val limitProblem = if (ObjectiveLimits.isLimited(maxTasks) && ctx.committedTasks(tree, current.id) >= maxTasks) "the objective has reached its limit of $maxTasks tasks" else null
             val snapshot = ctx.directory.snapshot()
             val selection = ctx.selector.forReview(
                 needs, agent.id, snapshot.agents, ctx.runtimes.loads(), contributors = helpers + tree.filter { it.parentId == current.id && it.kind == TaskKind.WORK }.mapNotNull { it.assignee },
@@ -219,18 +233,29 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         ctx.messages.listOfTypes(task.rootId, setOf(MessageType.ASSISTANCE_RESPONSE), task.id)
             .mapNotNull { (it.from as? Participant.Agent)?.agentId }.toSet()
 
+    /**
+     * A failed attempt. The task is tried again, with no count of attempts (the owner's decision of 5 December 2026), until
+     * the stuck guard stops it: the same failure [SAME_FAILURE_IN_A_ROW] times in a row, or running out of time (a delegated
+     * task's deadline, or a limit the owner set). An older limit of attempts, if one is given, still holds.
+     */
     private suspend fun failed(rt: ObjectiveRuntime, task: TaskRecord, agent: AgentProfile, result: StepResult, maxAttempts: Int) {
         rt.waitsSoFar.remove(task.id)
         val reason = result.failure ?: "The task did not produce a result."
         val timedOut = result.end == StepEnd.TIMED_OUT
+        val sameBefore = sameFailuresInARow(task, reason)
+        val stuck = sameBefore + 1 >= SAME_FAILURE_IN_A_ROW
         val stored = ctx.change(rt, task.id, WORKING) { current ->
             val now = ctx.clock.now()
-            if (current.attempt + 1 < maxAttempts) {
+            if (!timedOut && !stuck && current.attempt + 1 < maxAttempts) {
                 current.copy(status = TaskStatus.QUEUED, attempt = current.attempt + 1, error = reason, statusDetail = "Attempt ${current.attempt + 1} did not succeed; trying again. $reason")
             } else {
                 current.copy(
                     status = if (timedOut) TaskStatus.TIMED_OUT else TaskStatus.FAILED, error = reason, finishedAt = now,
-                    statusDetail = if (timedOut) "Ran out of time." else "Failed after ${current.attempt + 1} attempt(s).",
+                    statusDetail = when {
+                        timedOut -> "Ran out of time."
+                        stuck -> "Stopped after ${current.attempt + 1} attempts: it failed the same way $SAME_FAILURE_IN_A_ROW times in a row."
+                        else -> "Failed after ${current.attempt + 1} attempt(s)."
+                    },
                 )
             }
         } ?: return
@@ -238,6 +263,15 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         ctx.journal.taskChanged(stored, if (final) (if (timedOut) "Task timed out" else "Task failed") else "Task will be retried", if (final) Severity.WARNING else Severity.INFO)
         ctx.journal.send(stored.rootId, stored, Participant.Agent(agent.id), ctx.assigner(stored), MessageType.FAILURE, "${stored.title}: $reason", hop = stored.delegationChain.size)
         if (final) ctx.journal.countFinished(stored)
+    }
+
+    /** How many of [task]'s last failures in a row (its FAILURE messages, newest first) failed like [reason]. */
+    private suspend fun sameFailuresInARow(task: TaskRecord, reason: String): Int {
+        val body = "${task.title}: $reason"
+        val failures = ctx.messages.listOfTypes(task.rootId, setOf(MessageType.FAILURE), task.id)
+            .sortedWith(compareBy({ it.at }, { it.id.value }))
+            .map { it.body }
+        return failures.asReversed().takeWhile { TeamGuards.similar(it, body) }.size
     }
 
     /** Fails a task that never started, for example because nobody can take it. */
@@ -299,6 +333,9 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         }
 
         private const val SUMMARY_CHARS = 400
+
+        /** The stuck guard of attempts: a task that fails the same way this many times in a row stops. */
+        const val SAME_FAILURE_IN_A_ROW = 3
 
         /** C4: said of a review when the reviewer works on the same model as the author. */
         const val SAME_MODEL = " (same model as the author)"

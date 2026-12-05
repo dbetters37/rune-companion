@@ -42,9 +42,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * Phase 5 journeys: an agent's tool call needs a permission the owner has not given, the owner
- * is asked in the app, and the call runs only as the owner answers: once, refused, or not at
- * all in time.
+ * Phase 5 journeys, since 5 December 2026: nothing asks for a permission any more. What still waits for the owner
+ * (messages to people, buying or paying, dangerous settings, and every shell command while the owner's own setting
+ * "Ask me before each shell command" is on) is put to the owner in the app, and runs only as the owner answers:
+ * approved, refused, or not at all in time. The shell setting is the one a journey can reach without a phone screen.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-xhdpi")
@@ -55,20 +56,18 @@ class ApprovalJourneysTest {
     private val app: TestApp get() = robot.app
     private val turns = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
-    /** The Operator writes the owner's list into the workspace, then says what it did. */
+    /** The Operator lists the owner's notes with a shell command, then says what it did. */
     private val model = ScriptedLlmClient.script(
-        ScriptStep.Calls(listOf(ScriptedLlmClient.call("call_1", "workspace_write", buildJsonObject { put("path", "notes/todo.md"); put("content", "Buy milk") }))),
-        ScriptStep.Reply("Done: your list is in notes/todo.md."),
+        ScriptStep.Calls(listOf(ScriptedLlmClient.call("call_1", "scripts_run_shell", buildJsonObject { put("command", "ls notes") }))),
+        ScriptStep.Reply("Done: your notes are listed."),
     )
-
-    private fun written(): File = File(app.workspaceRoot.directory(), "notes/todo.md")
 
     @Before
     fun startApp() {
         robot = AppRobot(compose).given {
             operatorOn(model)
             // The test clock moves 37 seconds with every reading; give the owner time to read.
-            settings.update { it.copy(approvalTimeoutMinutes = 240) }
+            settings.update { it.copy(approvalTimeoutMinutes = 240, askBeforeEachShellCommand = true) }
         }
     }
 
@@ -79,7 +78,7 @@ class ApprovalJourneysTest {
     }
 
     @Test
-    fun `the agent asks in the chat, the owner allows it once, and the call runs`() {
+    fun `the agent's shell command waits in the chat, the owner approves it, and it runs`() {
         robot.launch()
             // The master switch first: off, no agent can touch the phone and nobody is asked.
             .openSectionViaMore("Settings")
@@ -92,41 +91,27 @@ class ApprovalJourneysTest {
             .tapItemContaining("Carries out approved actions")
             .tap("Chat")
             .tap("New conversation")
-            .type("Message Operator", "Save my list: buy milk")
+            .type("Message Operator", "List my notes")
             .tapIcon("Send")
             // The request appears in the chat where it was raised; the chat cannot answer it.
-            .waitUntilShown("Permission needed")
+            .waitUntilShown("Approval needed")
             .assertShown("Waiting for your answer")
             .tap("Review")
-            // Who asks, the tool, the exact action and the answers on offer.
             .assertShown("Operator")
-            .assertShown("Needs a permission to use “Write a workspace file”")
-            .assertShown("Create the workspace file \"notes/todo.md\"")
-            .assertShown("Change the workspace")
-            .assertShown("Stays on this phone")
-            .assertShown("Allow just this once")
-            .assertShown("Always allow…")
-            .assertShown("Deny")
-            .assertNotShown("Allow for the rest of this task")
-            // Each answer says how far it reaches.
-            .assertShown("Operator may change any file in the workspace in any task or chat")
-        assertFalse(written().exists(), "nothing is written before the owner answers")
+            .assertShown("ls notes")
+        assertTrue(app.shell.runs.isEmpty(), "nothing runs before the owner answers")
 
-        robot.scrollTo("Allow just this once").tap("Allow just this once")
-            .waitUntilShown("Allowed just this once. The action is checked again before it runs.")
+        robot.scrollTo("Approve: run the shell command").tap("Approve: run the shell command")
+            .tapInDialog("Approve: run the shell command")
+            .waitUntilShown("Approved. It runs once, exactly as shown, unless something changed meanwhile; then the agent is told it was not run.")
             .back()
-            .waitUntilShown("Done: your list is in notes/todo.md.")
-            .assertShown("Allowed just once")
+            .waitUntilShown("Done: your notes are listed.")
 
-        assertEquals("Buy milk", written().readText())
+        assertEquals(listOf("ls notes"), app.shell.runs.map { it.command })
         val request = runBlocking { app.ownerRequestStore.observeRecent(10).first() }.single()
-        assertEquals(OwnerRequestKind.PERMISSION, request.kind)
-        assertEquals(GrantScope.ONCE, request.decisionScope)
-        // The ONCE grant was used by that call and by nothing else.
-        assertNotNull(runBlocking { app.permissions.findByRequest(request.id) }?.consumedAt)
-        val call = runBlocking { app.activityLog.recent() }.first { it.type == ActivityType.TOOL_CALL && "Write a workspace file" in it.title }
-        assertEquals("Tool used: Write a workspace file", call.title)
-        assertTrue(request.id.value in call.data.toString(), "the call's log entry names the request the owner answered")
+        assertEquals(OwnerRequestKind.APPROVAL, request.kind)
+        assertEquals(OwnerRequestStatus.APPROVED, request.status)
+        assertTrue(runBlocking { app.permissions.observeAll().first() }.isEmpty(), "an approval gives no permission")
     }
 
     @Test
@@ -134,8 +119,8 @@ class ApprovalJourneysTest {
         robot.given {
             settings.update { it.copy(operatorEnabled = true) }
             val operator = agentNamed("Operator").profile
-            val conversation = graph.agentChat.startConversation(operator.id, "My list")
-            turns.launch { graph.agentChat.send(conversation.id, "Save my list: buy milk") }
+            val conversation = graph.agentChat.startConversation(operator.id, "My notes")
+            turns.launch { graph.agentChat.send(conversation.id, "List my notes") }
         }.launch()
             .waitUntilShown("1 request waits for your answer")
             .tap("1 request waits for your answer")
@@ -152,42 +137,46 @@ class ApprovalJourneysTest {
             .assertNotShown("1 request waits for your answer")
 
         robot.waitUntil { model.requests.size == 2 }
-        assertFalse(written().exists(), "a refused call does nothing")
+        assertTrue(app.shell.runs.isEmpty(), "a refused command does not run")
         val request = runBlocking { app.ownerRequestStore.observeRecent(10).first() }.single()
         assertEquals(OwnerRequestStatus.DENIED, request.status)
         assertEquals("Not now, thanks.", request.decisionNote)
         // The agent is told, with the owner's words as quoted data.
         val toolResult = model.requests[1].messages.last { it.role == ChatRole.TOOL }.toolResult!!
         assertTrue(toolResult.isError)
-        assertTrue("did not give" in toolResult.content && "\"Not now, thanks.\"" in toolResult.content, toolResult.content)
+        assertTrue("\"Not now, thanks.\"" in toolResult.content, toolResult.content)
         assertTrue(runBlocking { app.permissions.observeAll().first() }.isEmpty(), "no grant was stored")
     }
 }
 
-/** Expiry, in virtual time: nobody answers, the request expires and the call is refused. */
 class ApprovalExpiryJourneyTest {
     @get:Rule val mainRule = MainDispatcherRule()
 
-    /** Reading a web page needs a permission nobody gave; the page reader does no disk work, so virtual time is enough. */
+    /** A shell command while the owner asked to be asked before each one; the fake shell does no disk work, so virtual time is enough. */
     private val model = ScriptedLlmClient.script(
-        ScriptStep.Calls(listOf(ScriptedLlmClient.call("call_1", "web_read_page", buildJsonObject { put("url", "https://example.org/news") }))),
-        ScriptStep.Reply("I could not read it: you did not answer in time."),
+        ScriptStep.Calls(listOf(ScriptedLlmClient.call("call_1", "scripts_run_shell", buildJsonObject { put("command", "ls notes") }))),
+        ScriptStep.Reply("I could not list them: you did not answer in time."),
     )
 
     @Test
     fun `a request nobody answers expires, the call is refused and the turn goes on`() = runTest(mainRule.dispatcher) {
-        val app = TestApp(backgroundScope, FrameworkSettings(approvalTimeoutMinutes = 5, operatorEnabled = true))
-        app.web.page("https://example.org/news", "<p>News</p>")
+        val app = TestApp(backgroundScope, FrameworkSettings(approvalTimeoutMinutes = 5, operatorEnabled = true, askBeforeEachShellCommand = true))
         val operator = app.operatorOn(model)
         val conversation = app.graph.agentChat.startConversation(operator.id, "Late")
 
-        val turn = async { app.graph.agentChat.send(conversation.id, "Read the news") }
-        runCurrent()
+        val turn = async { app.graph.agentChat.send(conversation.id, "List my notes") }
         // Read from the store: the test clock moves 37 seconds with every reading, so the owner's
         // list (which hides requests past their expiry by that clock) may already leave it out.
-        val pending = app.ownerRequestStore.observePending().first()
+        // Part of the turn runs off the test dispatcher, so the request may take a moment to appear.
+        var pending = emptyList<com.aicontrolcenter.core.operator.OwnerRequest>()
+        for (wait in 1..500) {
+            runCurrent()
+            pending = app.ownerRequestStore.observePending().first()
+            if (pending.isNotEmpty()) break
+            Thread.sleep(10)
+        }
         assertEquals(1, pending.size, "the call waits for the owner")
-        assertEquals(OwnerRequestKind.PERMISSION, pending.single().kind)
+        assertEquals(OwnerRequestKind.APPROVAL, pending.single().kind)
         assertFalse(turn.isCompleted)
 
         advanceTimeBy(6 * 60_000L)
@@ -196,7 +185,7 @@ class ApprovalExpiryJourneyTest {
         assertIs<TurnResult.Completed>(turn.await())
         val request = assertNotNull(app.ownerRequestStore.get(pending.single().id))
         assertEquals(OwnerRequestStatus.EXPIRED, request.status)
-        assertTrue(app.web.requests.isEmpty(), "the page was never requested")
+        assertTrue(app.shell.runs.isEmpty(), "the command never ran")
         val toolResult = model.requests[1].messages.last { it.role == ChatRole.TOOL }.toolResult!!
         assertTrue(toolResult.isError)
         assertTrue("did not answer within" in toolResult.content, toolResult.content)

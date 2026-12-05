@@ -77,8 +77,9 @@ class OperatorFakesTest {
         assertEquals(ScreenResult.NotAuthorised("com.other.app"), screen.find("com.other.app", ScreenTarget.ExactText("Private")))
         assertNull(screen.activeWindow()?.title, "an unauthorised app's title is not read")
         assertIs<ScreenResult.WrongWindow>(screen.read("Operator", "com.example.notes"))
-        screen.screen = FakeScreen("com.android.settings")
-        assertEquals(ScreenResult.Protected("com.android.settings"), screen.read("Operator", "com.android.settings"))
+        // Settings is no longer protected (5 December 2026); the lock screen and system UI are.
+        screen.screen = FakeScreen("com.android.systemui")
+        assertEquals(ScreenResult.Protected("com.android.systemui"), screen.read("Operator", "com.android.systemui"))
         screen.authorised += "com.aicontrolcenter.app"
         screen.screen = FakeScreen("com.aicontrolcenter.app")
         assertEquals(ScreenResult.Protected("com.aicontrolcenter.app"), screen.globalAction("Operator", "com.aicontrolcenter.app", GlobalAction.BACK))
@@ -196,12 +197,12 @@ class OperatorFakesTest {
         apps.installed += InstalledAppInfo("com.example.notes", "Notes")
         assertEquals(AppActionResult.Started, apps.open("com.example.notes"))
         assertIs<AppActionResult.NotFound>(apps.open("com.missing"))
-        assertIs<AppActionResult.Refused>(apps.open("com.android.settings"))
+        assertIs<AppActionResult.Refused>(apps.open("com.android.systemui"))
         for (link in listOf("intent://x#Intent;end", "file:///sdcard/a", " JavaScript:alert(1)", "content://x/y", "sms:123?body=hi", "https://a.b/‮x", "com.aicontrolcenter.app://approve")) {
             assertIs<AppActionResult.Refused>(apps.openLink(link), link)
         }
         assertEquals(AppActionResult.Started, apps.openLink("  https://example.com/a?b=1 "))
-        assertIs<AppActionResult.Refused>(apps.uninstall("com.android.settings"))
+        assertIs<AppActionResult.Refused>(apps.uninstall("com.android.systemui"))
         assertIs<AppActionResult.Refused>(apps.uninstall("com.aicontrolcenter.app"))
         apps.uninstallOutcome = AppActionResult.UserCancelled
         assertEquals(AppActionResult.UserCancelled, apps.uninstall("com.example.notes"))

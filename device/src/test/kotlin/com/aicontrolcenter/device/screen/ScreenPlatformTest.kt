@@ -76,10 +76,13 @@ class ScreenPlatformTest {
         val protected = ProtectedPackagesResolver.resolve(device.application)
 
         assertEquals(device.ownPackage, protected.ownPackage)
-        assertEquals(setOf("com.oem.settings", "com.oem.installer", "com.oem.appinfo", "com.oem.permissions", "com.vault.passwords"), protected.resolved)
+        // Settings screens (security, app info) are no longer protected since 5 December 2026: their dangerous pages ask instead.
+        assertEquals(setOf("com.oem.installer", "com.oem.permissions", "com.vault.passwords"), protected.resolved)
+        assertFalse(protected.isProtected("com.oem.settings"))
+        assertFalse(protected.isProtected("com.oem.appinfo"))
         assertTrue(protected.isProtected("com.oem.installer"))
         assertTrue(protected.isProtected(device.ownPackage), "this app is always protected")
-        assertTrue(protected.isProtected("com.android.settings"), "the static floor stays")
+        assertTrue(protected.isProtected("com.android.systemui"), "the static floor stays")
         assertFalse(protected.isProtected("com.example.notes"))
     }
 

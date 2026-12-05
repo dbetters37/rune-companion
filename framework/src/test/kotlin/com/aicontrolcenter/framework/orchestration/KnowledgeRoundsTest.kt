@@ -538,38 +538,35 @@ class KnowledgeRoundsTest {
     }
 
     @Test
-    fun `a summary stored by an attempt the app stopped is named in the status when no attempt is left`() = runTest {
+    fun `a summary stored by an attempt the app stopped is named once the save runs again`() = runTest {
+        // No count of attempts (an old setting of 1 is not read): one interruption is not three in a row, so the save runs again.
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 1) }.setUp()
         val (id, restarts) = lives(team) { life, at -> life == 1 && at == Point.AFTER_REMEMBER }
         assertEquals(1, restarts)
-        assertEquals(emptyList<String>(), team.notices(id), "the Director never said where it is")
-        assertEquals(
-            "Completed: 2 of 2 tasks produced results. ${partly(team.summaryId(), "saving it was interrupted 1 time(s), and no attempts are left")}",
-            team.objective(id).statusDetail,
-        )
-        assertEquals(1, team.logged(id, "Knowledge saved in part"))
-    }
-
-    @Test
-    fun `a summary stored with nothing else to keep is named in the status when the owner was never told of it`() = runTest {
-        val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 1) }.setUp()
-        val (id, _) = lives(team, notes = false) { life, at -> life == 1 && at == Point.AFTER_REMEMBER }
-        assertEquals(emptyList<String>(), team.notices(id))
-        assertEquals(
-            "Completed: 2 of 2 tasks produced results. ${ObjectiveDriver.SAVED}: the summary is in the Director's own memory (memory ${team.summaryId()}).",
-            team.objective(id).statusDetail,
-        )
+        assertEquals(listOf("Saved a summary of this objective to its own memory (memory ${team.summaryId()})."), team.notices(id))
+        assertEquals("Completed: 2 of 2 tasks produced results.", team.objective(id).statusDetail)
+        assertEquals(4, team.promoted().size)
         assertEquals(0, team.logged(id, "Knowledge saved in part") + team.logged(id, "Knowledge not saved"))
     }
 
     @Test
-    fun `an objective ended early names the stored summary and logs what its status says`() = runTest {
+    fun `a summary stored with nothing else to keep is named once the save runs again`() = runTest {
+        val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 1) }.setUp()
+        val (id, restarts) = lives(team, notes = false) { life, at -> life == 1 && at == Point.AFTER_REMEMBER }
+        assertEquals(1, restarts)
+        assertEquals(listOf("Saved a summary of this objective to its own memory (memory ${team.summaryId()})."), team.notices(id))
+        assertEquals("Completed: 2 of 2 tasks produced results.", team.objective(id).statusDetail)
+        assertEquals(0, team.logged(id, "Knowledge saved in part") + team.logged(id, "Knowledge not saved"))
+    }
+
+    @Test
+    fun `a save interrupted three times in a row names the stored summary and logs what its status says`() = runTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 10) }.setUp()
         // The first life stores the summary and dies before saying so; every later one dies as soon as it starts saving.
         val (id, restarts) = lives(team) { life, at -> (life == 1 && at == Point.AFTER_REMEMBER) || (life >= 2 && at == Point.AFTER_SAVING_MARK) }
-        assertEquals(4, restarts)
+        assertEquals(3, restarts)
         assertEquals(
-            "Completed: 2 of 2 tasks produced results. Ended early: the objective was interrupted 4 times in a row without progress. ${partly(team.summaryId(), null)}",
+            "Completed: 2 of 2 tasks produced results. ${partly(team.summaryId(), "saving it was interrupted 3 times, so it is not tried again")}",
             team.objective(id).statusDetail,
         )
         assertEquals(1, team.logged(id, "Knowledge saved in part"))
@@ -581,7 +578,7 @@ class KnowledgeRoundsTest {
         val team = TeamFixture(this) { copy(autoResumeInterruptedTasks = true, maxTaskAttempts = 2) }.setUp()
         // Every life saves everything, then dies before recording that the save ended.
         val (id, restarts) = lives(team) { _, at -> at == Point.BEFORE_DONE }
-        assertEquals(2, restarts)
+        assertEquals(3, restarts, "the save is not tried again after 3 interruptions in a row")
         assertEquals(4, team.promoted().size)
         assertTrue(team.unkept(id).isEmpty())
         assertEquals("Completed: 2 of 2 tasks produced results.", team.objective(id).statusDetail)

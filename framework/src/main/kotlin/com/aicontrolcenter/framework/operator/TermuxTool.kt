@@ -2,6 +2,7 @@ package com.aicontrolcenter.framework.operator
 
 import com.aicontrolcenter.core.operator.TermuxAvailability
 import com.aicontrolcenter.core.tools.ActionAssessment
+import com.aicontrolcenter.core.tools.OwnerAsk
 import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.ToolContext
 import com.aicontrolcenter.core.tools.ToolOutcome
@@ -30,7 +31,8 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         d.failedCommands.refusal(failedScope, command, d.failedCommands.runCount(failedScope), limits.timeoutMs, d.clock.now(), "no other Termux command has run")
             ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
         // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
-        val risk = if (d.settings().askBeforeEachShellCommand) RiskLevel.CONSEQUENTIAL else spec.risk
+        val ownerAsks = d.settings().askBeforeEachShellCommand
+        val risk = if (ownerAsks) RiskLevel.CONSEQUENTIAL else spec.risk
         val summary = "Run the command ${q(command)} in Termux"
         val details = listOf(
             "Command: ${q(command)}",
@@ -49,6 +51,7 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         return assessment(
             summary,
             risk = risk,
+            ask = if (ownerAsks) OwnerAsk.OWNER_SETTING else null,
             prepared = prepared(check = { if (d.termux.availability() == TermuxAvailability.READY) null else "Termux is no longer available" }) { ctx ->
                 d.egress.handedOver(
                     ctx, "Command handed to Termux (it can use the internet)",

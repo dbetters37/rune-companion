@@ -265,9 +265,13 @@ class OwnerServicesTest {
 
         world.gateway.pickable["content://tree/reports"] = "Reports"
         val folder = assertIs<com.aicontrolcenter.core.operator.OwnerResult.Done<com.aicontrolcenter.core.operator.SharedFolder>>(folders.add("content://tree/reports")).value
-        val grant = assertIs<com.aicontrolcenter.core.operator.OwnerResult.Done<com.aicontrolcenter.core.operator.PermissionGrant>>(
-            grants.grant(agent.id, OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(folder.id)),
-        ).value
+        // A grant an earlier version stored; a new one is not needed any more (every permission is already allowed).
+        val grant = com.aicontrolcenter.core.operator.PermissionGrant(
+            com.aicontrolcenter.core.GrantId("grt_old"), agent.id, OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(folder.id),
+            com.aicontrolcenter.core.operator.GrantScope.ALWAYS, grantedAt = 1,
+        )
+        world.grants.insert(grant)
+        assertIs<com.aicontrolcenter.core.operator.OwnerResult.Refused>(grants.grant(agent.id, OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(folder.id)))
         folders.setReadOnly(folder.id, true)
         grants.revoke(grant.id)
         apps.authorise("com.example.notes", "Notes", "ab".repeat(32))
@@ -275,7 +279,7 @@ class OwnerServicesTest {
         folders.remove(folder.id)
         assertEquals(
             listOf(
-                "Folder shared with agents: Reports", "Owner gave permission always: Read a shared folder", "Folder made read-only: Reports",
+                "Folder shared with agents: Reports", "Folder made read-only: Reports",
                 "Owner revoked a permission: Read a shared folder", "App authorised for screen control: Notes",
                 "App withdrawn from screen control: Notes", "Folder removed: Reports",
             ),

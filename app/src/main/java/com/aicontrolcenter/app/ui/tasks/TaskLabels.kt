@@ -18,6 +18,7 @@ import com.aicontrolcenter.core.tasks.MessageType
 import com.aicontrolcenter.core.tasks.ReviewDecision
 import com.aicontrolcenter.core.tasks.TaskKind
 import com.aicontrolcenter.core.tasks.TaskStatus
+import com.aicontrolcenter.core.tasks.ObjectivePauses
 import com.aicontrolcenter.core.usage.DailyLimits
 import com.aicontrolcenter.app.work.WorkResult
 import com.aicontrolcenter.framework.orchestration.TaskStatusLines
@@ -54,6 +55,7 @@ fun taskStatusLabel(status: TaskStatus, kind: TaskKind, retryAt: Long?, detail: 
     status == TaskStatus.RUNNING && kind == TaskKind.OBJECTIVE && retryAt != null && detail?.startsWith(WaitTexts.WAITING) == true ->
         StatusLabel("Waiting to try again", StatusTone.WAITING)
     status == TaskStatus.PAUSED && detail == DailyLimits.PAUSED_TEXT -> StatusLabel("Paused: today's limit", StatusTone.DISABLED)
+    status == TaskStatus.PAUSED && detail == ObjectivePauses.LOCAL_ONLY_TEXT -> StatusLabel("Paused: Local-only", StatusTone.DISABLED)
     status == TaskStatus.PAUSED && detail == WorkResult.STORAGE_PAUSED_DETAIL -> StatusLabel("Paused: phone almost full", StatusTone.DISABLED)
     else -> status.toStatusLabel(kind)
 }

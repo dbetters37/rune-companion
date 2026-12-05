@@ -54,13 +54,12 @@ class ToolAuthorizationTest {
     }
 
     @Test
-    fun `a capability that is not granted by default, or not known at all, is denied`() = runTest {
+    fun `a capability once not granted by default is allowed now, and one not known at all is denied`() = runTest {
         world.capabilities.register(CapabilityInfo(writeFiles, "Write files", "Create and change files.", ToolCategory.FILES, grantedByDefault = false))
 
-        val needsGrant = decide(tool("save", capability = writeFiles)).reason()
+        assertEquals(Authorization.Allowed, decide(tool("save", capability = writeFiles)), "agents have every permission their tools need")
         val unknown = decide(tool("teleport", capability = Capability("space.fold"))).reason()
 
-        assertTrue("\"Write files\" permission" in needsGrant && "has not been granted" in needsGrant, needsGrant)
         assertTrue("space.fold" in unknown, unknown)
     }
 

@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -27,7 +25,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -369,71 +366,22 @@ private fun AuthorisedAppCard(app: OperatorAppUi, isBusy: Boolean, actions: Scre
         PolicyChoice(app, isBusy, actions)
         RowDivider(Modifier.padding(vertical = Spacing.sm))
         SectionHeader("Who may use it")
-        app.agents.forEach { access ->
-            AgentAccessRow(
-                access = access,
-                labels = ScreenControlViewModel.KIND.labels,
-                tools = "screen tools",
-                enabled = !isBusy,
-                onChange = { level -> access.agent.id?.let { actions.onSetAccess(app.packageName, it, level) } },
-            )
-        }
+        // Since 5 December 2026 (the owner's rule of 27 November) agents have every permission their tools need: there is
+        // no per-agent choice here any more. Grants stored by earlier versions are kept but not read.
+        Caption("Every agent that has the screen tools switched on may use it, without asking you. Switch tools on or off in each agent's editor.")
     }
 }
 
 /**
- * How often the app's screen actions ask the owner. Asking before every action is the default;
- * asking less is confirmed first, because a control worded in a way the app does not recognise
- * then runs without asking.
+ * When the app's screen actions ask the owner. Since 5 December 2026 (the owner's rule of 27 November) this is not a
+ * choice: actions run without asking, except messages, buying or paying, and dangerous Settings pages. The per-app
+ * setting of earlier versions is kept in storage but no longer read or offered.
  */
 @Composable
+@Suppress("UNUSED_PARAMETER")
 private fun PolicyChoice(app: OperatorAppUi, isBusy: Boolean, actions: ScreenControlActions) {
-    var confirmRelaxed by rememberSaveable(app.packageName) { mutableStateOf(false) }
     SectionHeader("When it asks you")
-    Column(Modifier.selectableGroup()) {
-        for (policy in ScreenActionPolicy.entries) {
-            val chosen = app.policy == policy
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .selectable(selected = chosen, enabled = !isBusy, role = Role.RadioButton) {
-                        when {
-                            chosen -> Unit
-                            policy == ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY -> confirmRelaxed = true
-                            else -> actions.onSetPolicy(app.packageName, policy)
-                        }
-                    }
-                    .padding(vertical = Spacing.xs),
-            ) {
-                RadioButton(selected = chosen, onClick = null, enabled = !isBusy)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(ScreenPolicyText.title(policy), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                    Caption(ScreenPolicyText.description(policy, app.label))
-                }
-            }
-        }
-    }
-    if (confirmRelaxed) {
-        ConfirmDialog(
-            title = "Ask less in ${app.label}?",
-            message = ScreenPolicyText.description(ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY, app.label) +
-                " Avoid this for banking, payment, shopping, mail and messaging apps.",
-            confirmLabel = "Ask less",
-            dismissLabel = "Back",
-            icon = AppIcons.Accessibility,
-            cautionary = true,
-            widens = true,
-            guarded = true,
-            onConfirm = {
-                confirmRelaxed = false
-                actions.onSetPolicy(app.packageName, ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY)
-            },
-            onDismiss = { confirmRelaxed = false },
-        )
-    }
+    Caption(ScreenPolicyText.rule(app.label))
 }
 
 /**
@@ -448,10 +396,10 @@ private fun AppPicker(picker: AppPickerUi, actions: ScreenControlActions) {
     if (app != null) {
         ConfirmDialog(
             title = "Authorise ${app.label}?",
-            message = "Agents you then choose can see ${app.label}'s screen, and tap and type in it as if they were you, one action " +
-                "at a time. Each of those actions asks you first, with what the screen shows; you can make ${app.label} ask " +
-                "less afterwards. Take care with banking, payment, messaging and terminal apps: an agent allowed there can act " +
-                "as you there.",
+            message = "Agents with the screen tools can then see ${app.label}'s screen, and tap and type in it as if they were you, " +
+                "one action at a time, without asking you. Only sending a message, calling, buying or paying asks you first, " +
+                "recognised by the words on screen. Take care with banking, payment, messaging and terminal apps: an agent " +
+                "there can act as you there.",
             confirmLabel = "Authorise",
             dismissLabel = "Back",
             icon = AppIcons.Accessibility,

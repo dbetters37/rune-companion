@@ -30,7 +30,6 @@ import com.aicontrolcenter.app.ui.icons.History
 import com.aicontrolcenter.app.ui.theme.Spacing
 import com.aicontrolcenter.core.AgentId
 import com.aicontrolcenter.core.RequestId
-import com.aicontrolcenter.core.operator.OwnerRequest
 import com.aicontrolcenter.core.operator.OwnerRequestKind
 
 /** What the Requests tab can ask for. */
@@ -62,8 +61,8 @@ fun RequestsTab(state: RequestsUiState, actions: RequestsActions) {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 Text(
                     "Every time an agent asked you for a permission or an approval, or asked you a question, and what happened. Open one " +
-                        "to see exactly what it asked; one that is still waiting can be answered there. After you refuse a permission, its agent cannot " +
-                        "ask for it again for ${OwnerRequest.REFUSAL_COOLDOWN_MS / 60_000} minutes, unless you let it here.",
+                        "to see exactly what it asked; one that is still waiting can be answered there. Agents only ask before messages " +
+                        "to people, buying or paying, and dangerous settings.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

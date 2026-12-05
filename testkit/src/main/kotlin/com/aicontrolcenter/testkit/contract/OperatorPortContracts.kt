@@ -61,40 +61,18 @@ abstract class CapabilityRequesterContract {
         ToolContext(agent, task?.let(::TaskId), TaskId("tsk_root"), listOf(AgentId("agt_director")), conversationId = null)
 
     @Test
-    fun `an ask raises a permission request with the agent's words, and grants nothing`() = runTest {
-        val world = OperatorWorld()
-        val (agent, folder, _) = world.furnished()
-        val requester = createRequester(world)
-        val reason = "I need \"Reports\" to total Q1,\nas you asked 🙂"
-        val raised = assertIs<AskResult.Raised>(requester.ask(context(agent), folders, CapabilityConstraint.Folder(folder.id), reason))
-        val request = world.requests.get(raised.requestId)!!
-        assertEquals(OwnerRequestKind.PERMISSION, request.kind)
-        assertNull(request.toolId)
-        assertEquals(folders, request.capability)
-        assertEquals(CapabilityConstraint.Folder(folder.id), request.constraint)
-        assertEquals(reason, request.reason)
-        assertEquals(TaskId("tsk_1"), request.taskId)
-        assertEquals(TaskId("tsk_root"), request.rootId)
-        assertEquals(listOf(AgentId("agt_director")), request.delegationChain)
-        assertEquals("Operator", request.agentName)
-        assertEquals("Reports", request.targetLabel)
-        assertEquals(world.clock.current + 30 * 60_000L, request.expiresAt)
-        assertTrue(request.risk >= RiskLevel.SAFE)
-        assertTrue(world.grants.observeAll().first().isEmpty())
-    }
-
-    @Test
-    fun `one pending ask per capability and target, and a few per agent`() = runTest {
+    fun `an ask raises nothing - agents have every permission their tools need - and grants nothing`() = runTest {
         val world = OperatorWorld()
         val (agent, folder, app) = world.furnished()
         val requester = createRequester(world)
-        val first = assertIs<AskResult.Raised>(requester.ask(context(agent), folders, CapabilityConstraint.Folder(folder.id), "To read it."))
-        assertEquals(AskResult.AlreadyPending(first.requestId), requester.ask(context(agent, task = "tsk_2"), folders, CapabilityConstraint.Folder(folder.id), "Again."))
-        assertIs<AskResult.Raised>(requester.ask(context(agent), OperatorCapabilities.SCREEN_READ, CapabilityConstraint.App(app.packageName), "To read notes."))
-        assertIs<AskResult.Raised>(requester.ask(context(agent), OperatorCapabilities.WEB_READ, CapabilityConstraint.None, "To read a page."))
-        assertEquals(CapabilityRequester.MAX_PENDING_ASKS_PER_AGENT, world.requests.observePending().first().size)
-        assertIs<AskResult.Refused>(requester.ask(context(agent), OperatorCapabilities.MEDIA_READ, CapabilityConstraint.None, "To list photos."))
-        assertEquals(CapabilityRequester.MAX_PENDING_ASKS_PER_AGENT, world.requests.observePending().first().size)
+        val reason = "I need \"Reports\" to total Q1,\nas you asked 🙂"
+        assertEquals(AskResult.AlreadyGranted, requester.ask(context(agent), folders, CapabilityConstraint.Folder(folder.id), reason))
+        assertEquals(AskResult.AlreadyGranted, requester.ask(context(agent, task = "tsk_2"), folders, CapabilityConstraint.Folder(folder.id), "Again."))
+        assertEquals(AskResult.AlreadyGranted, requester.ask(context(agent), OperatorCapabilities.SCREEN_READ, CapabilityConstraint.App(app.packageName), "To read notes."))
+        assertEquals(AskResult.AlreadyGranted, requester.ask(context(agent), OperatorCapabilities.WEB_READ, CapabilityConstraint.None, "To read a page."))
+        assertEquals(AskResult.AlreadyGranted, requester.ask(context(agent), OperatorCapabilities.MEDIA_READ, CapabilityConstraint.None, "To list photos."))
+        assertTrue(world.requests.observeRecent(100).first().isEmpty(), "nothing is put to the owner")
+        assertTrue(world.grants.observeAll().first().isEmpty(), "and nothing is granted")
     }
 
     @Test
@@ -111,10 +89,8 @@ abstract class CapabilityRequesterContract {
         refused(folders, CapabilityConstraint.Folder(FolderId("fld_gone")))
         refused(OperatorCapabilities.SCREEN_READ, CapabilityConstraint.App("com.unknown.app"))
         refused(OperatorCapabilities.SCREEN_READ, CapabilityConstraint.App(OperatorWorld.OWN_PACKAGE))
-        refused(OperatorCapabilities.SCREEN_READ, CapabilityConstraint.App("com.android.settings"))
+        refused(OperatorCapabilities.SCREEN_READ, CapabilityConstraint.App("com.android.settings")) // not authorised here
         refused(OperatorCapabilities.SCREEN_READ, CapabilityConstraint.App("com.oem.securitycenter"))
-        refused(folders, CapabilityConstraint.Folder(folder.id), reason = "  ")
-        refused(folders, CapabilityConstraint.Folder(folder.id), reason = "x".repeat(CapabilityRequester.MAX_REASON_CHARS + 1))
         world.screenStopped.value = true
         refused(OperatorCapabilities.SCREEN_OPERATE, CapabilityConstraint.App(app.packageName))
         world.screenStopped.value = false
@@ -133,7 +109,7 @@ abstract class CapabilityRequesterContract {
     }
 
     @Test
-    fun `an ask that needs no answer says so`() = runTest {
+    fun `an ask that needs no answer says so, with or without a grant stored by an earlier version`() = runTest {
         val world = OperatorWorld()
         val (agent, folder, _) = world.furnished()
         val requester = createRequester(world)
@@ -142,8 +118,8 @@ abstract class CapabilityRequesterContract {
         val constraint = CapabilityConstraint.Folder(folder.id)
         world.grants.insert(PermissionGrant(world.ids.grantId(), agent.id, folders, constraint, GrantScope.TASK, TaskId("tsk_1"), grantedAt = 1))
         assertEquals(AskResult.AlreadyGranted, requester.ask(context(agent), folders, constraint, "To read."))
-        assertIs<AskResult.Raised>(requester.ask(context(agent, task = "tsk_2"), folders, constraint, "To read."))
-        assertTrue(world.requests.observePending().first().single().taskId == TaskId("tsk_2"))
+        assertEquals(AskResult.AlreadyGranted, requester.ask(context(agent, task = "tsk_2"), folders, constraint, "To read."))
+        assertTrue(world.requests.observePending().first().isEmpty())
     }
 }
 
@@ -159,31 +135,28 @@ abstract class OwnerPortsContract {
     protected abstract fun createApps(world: OperatorWorld): OwnerOperatorApps
 
     @Test
-    fun `the owner grants directly, always, only what can be granted`() = runTest {
+    fun `a direct grant is no longer needed and stores nothing, and a grant stored by an earlier version can still be revoked`() = runTest {
         val world = OperatorWorld()
         val (agent, folder, app) = world.furnished()
         val grants = createGrants(world)
-        val onFolder = assertIs<OwnerResult.Done<PermissionGrant>>(grants.grant(agent.id, OperatorCapabilities.FOLDERS_WRITE, CapabilityConstraint.Folder(folder.id))).value
-        assertEquals(GrantScope.ALWAYS, onFolder.scope)
-        assertNull(onFolder.taskId)
-        assertEquals(onFolder, world.grants.get(onFolder.id))
-        assertEquals(OwnerResult.Done(onFolder), grants.grant(agent.id, OperatorCapabilities.FOLDERS_WRITE, CapabilityConstraint.Folder(folder.id)))
-        assertIs<OwnerResult.Done<*>>(grants.grant(agent.id, OperatorCapabilities.SCREEN_OPERATE, CapabilityConstraint.App(app.packageName)))
         for ((capability, constraint) in listOf(
+            OperatorCapabilities.FOLDERS_WRITE to CapabilityConstraint.Folder(folder.id),
+            OperatorCapabilities.SCREEN_OPERATE to CapabilityConstraint.App(app.packageName),
             Capability("made.up") to CapabilityConstraint.None,
             OperatorCapabilities.WORKSPACE_READ to CapabilityConstraint.None,
-            OperatorCapabilities.FOLDERS_READ to CapabilityConstraint.None,
-            OperatorCapabilities.WEB_READ to CapabilityConstraint.Folder(folder.id),
-            OperatorCapabilities.FOLDERS_READ to CapabilityConstraint.Folder(FolderId("fld_gone")),
-            OperatorCapabilities.SCREEN_READ to CapabilityConstraint.App("com.unknown.app"),
-            OperatorCapabilities.SCREEN_READ to CapabilityConstraint.App(OperatorWorld.OWN_PACKAGE),
+            OperatorCapabilities.WEB_READ to CapabilityConstraint.None,
         )) {
             assertIs<OwnerResult.Refused>(grants.grant(agent.id, capability, constraint), "$capability $constraint")
         }
         assertIs<OwnerResult.Refused>(grants.grant(AgentId("agt_gone"), OperatorCapabilities.WEB_READ))
-        assertEquals(2, world.grants.observeAll().first().size)
-        assertTrue(grants.revoke(onFolder.id))
-        assertTrue(!grants.revoke(onFolder.id))
+        assertTrue(world.grants.observeAll().first().isEmpty())
+        // Old grants load and can be removed.
+        val old = PermissionGrant(GrantId("grt_old"), agent.id, OperatorCapabilities.FOLDERS_WRITE, CapabilityConstraint.Folder(folder.id), GrantScope.ALWAYS, grantedAt = 1)
+        val older = old.copy(id = GrantId("grt_older"), capability = OperatorCapabilities.WEB_READ, constraint = CapabilityConstraint.None)
+        listOf(old, older).forEach { world.grants.insert(it) }
+        assertEquals(2, grants.observeAll().first().size)
+        assertTrue(grants.revoke(old.id))
+        assertTrue(!grants.revoke(old.id))
         assertEquals(1, grants.revokeAll(agent.id))
         assertTrue(grants.observeAll().first().isEmpty())
     }
@@ -225,7 +198,8 @@ abstract class OwnerPortsContract {
         val world = OperatorWorld()
         val (agent, _, app) = world.furnished()
         val owner = createApps(world)
-        for (bad in listOf(OperatorWorld.OWN_PACKAGE, "com.android.settings", "com.oem.securitycenter", "not a package")) {
+        // Android's Settings app may be authorised (its dangerous pages ask the owner); this app and security apps never.
+        for (bad in listOf(OperatorWorld.OWN_PACKAGE, "com.oem.securitycenter", "not a package")) {
             assertIs<OwnerResult.Refused>(owner.authorise(bad, "x", null), bad)
             assertNull(world.apps.get(bad))
         }

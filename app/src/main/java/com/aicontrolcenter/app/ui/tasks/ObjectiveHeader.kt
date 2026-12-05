@@ -37,6 +37,7 @@ import com.aicontrolcenter.app.ui.components.InfoBanner
 import com.aicontrolcenter.app.ui.components.StackedAvatar
 import com.aicontrolcenter.app.ui.components.StatusChip
 import com.aicontrolcenter.app.ui.icons.AppIcons
+import com.aicontrolcenter.app.ui.icons.CloudOff
 import com.aicontrolcenter.app.ui.icons.Egress
 import com.aicontrolcenter.app.ui.icons.OnDevice
 import com.aicontrolcenter.app.ui.icons.Pause
@@ -156,6 +157,7 @@ private fun PauseNotice(pause: PauseNoticeUi) {
     val (tone, icon) = when (pause.kind) {
         PauseKind.DAILY_LIMIT -> StatusTone.ATTENTION to AppIcons.Speed
         PauseKind.STORAGE -> StatusTone.ATTENTION to AppIcons.Storage
+        PauseKind.LOCAL_ONLY -> StatusTone.ATTENTION to AppIcons.CloudOff
         PauseKind.PROVIDER_WAIT -> StatusTone.WAITING to AppIcons.Schedule
     }
     InfoBanner(title = pause.title, text = pause.text, tone = tone, icon = icon)

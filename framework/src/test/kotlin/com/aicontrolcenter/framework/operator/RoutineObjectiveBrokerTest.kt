@@ -48,10 +48,8 @@ class RoutineObjectiveBrokerTest {
             assertEquals(ObjectiveOptions.SCREEN_ACTIONS_NOT_ALLOWED, denied.reason)
         }
         assertTrue(f.allRequests().isEmpty(), "nothing is put to the owner")
-        // Other tools of the same objective are decided as usual: a missing grant asks.
-        val write = f.start(f.writeFolder, f.assessment(RiskLevel.MODIFYING))
-        assertEquals(OperatorCapabilities.FOLDERS_WRITE, f.pending().capability)
-        write.cancel()
+        // Other tools of the same objective are decided as usual: they run without asking.
+        assertEquals(Authorization.Allowed, f.broker.authorize(f.writeFolder, f.assessment(RiskLevel.MODIFYING), f.context()))
     }
 
     @Test
@@ -73,12 +71,14 @@ class RoutineObjectiveBrokerTest {
     fun `objectives the owner starts by hand, ticked routines and chats keep screen tools`() = runTest {
         for (options in listOf(null, ObjectiveOptions(), ObjectiveOptions(routineId = RoutineId("rtn_1"), screenActionsAllowed = true))) {
             val f = fixture(options)
-            val call = f.start(f.tap, f.assessment(RiskLevel.MODIFYING, constraint = f.inNotes))
+            assertEquals(Authorization.Allowed, f.broker.authorize(f.tap, f.assessment(RiskLevel.MODIFYING, constraint = f.inNotes), f.context()), "runs ($options)")
+            // A tap that sends still asks.
+            val call = f.start(f.tap, f.assessment(RiskLevel.CONSEQUENTIAL, constraint = f.inNotes))
             assertEquals(OperatorCapabilities.SCREEN_OPERATE, f.pending().capability, "asked as before ($options)")
             call.cancel()
         }
         val chat = fixture(ObjectiveOptions(screenActionsAllowed = false))
-        val call = chat.start(chat.tap, chat.assessment(RiskLevel.MODIFYING, constraint = chat.inNotes), chat.context(task = null).copy(rootTaskId = null))
+        val call = chat.start(chat.tap, chat.assessment(RiskLevel.CONSEQUENTIAL, constraint = chat.inNotes), chat.context(task = null).copy(rootTaskId = null))
         assertEquals(OperatorCapabilities.SCREEN_OPERATE, chat.pending().capability, "a chat belongs to no objective")
         call.cancel()
     }
@@ -87,7 +87,7 @@ class RoutineObjectiveBrokerTest {
     fun `a routine's approval time-out is the one its requests wait, within 1 to 240 minutes`() = runTest {
         for ((minutes, expected) in listOf(120 to 120L, null to 30L, 0 to 1L, 999 to 240L)) {
             val f = fixture(ObjectiveOptions(routineId = RoutineId("rtn_1"), approvalTimeoutMinutes = minutes))
-            val call = f.start(f.writeFolder, f.assessment(RiskLevel.MODIFYING))
+            val call = f.start(f.writeFolder, f.assessment(RiskLevel.CONSEQUENTIAL))
             val request = f.pending()
             assertEquals(expected * BrokerFixture.MINUTE, request.expiresAt - request.createdAt, "time-out $minutes")
             call.cancel()

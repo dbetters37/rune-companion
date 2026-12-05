@@ -177,7 +177,8 @@ class OwnerControlTest {
         assertEquals(TaskStatus.RUNNING, team.objective(objective.id).status)
         team.settle()
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
-        assertEquals(listOf(1, 0), team.work(objective.id).map { it.attempt })
+        // No count of attempts: the same failure 3 times in a row stopped it (attempts 0, 1, 2); the owner's run again is the 4th.
+        assertEquals(listOf(3, 0), team.work(objective.id).map { it.attempt })
         assertTrue(team.work(objective.id).all { it.status == TaskStatus.COMPLETED })
         assertEquals(2, team.script.seenBy(OrchestrationProtocol.SYNTHESIS).size)
         assertFailsWith<IllegalStateException> { team.orchestrator.retryTask(find.id) }
@@ -200,35 +201,36 @@ class OwnerControlTest {
     }
 
     @Test
-    fun `a task that runs past its time limit times out`() = runTest {
+    fun `a task has no time limit - an old one-minute setting does not time out a five-minute task`() = runTest {
         val team = TeamFixture(this) { copy(taskTimeoutMinutes = 1, maxTaskAttempts = 1) }.setUp()
         team.script.work = {
             delay(5 * MINUTE_MS)
-            ScriptStep.Reply("too late")
+            ScriptStep.Reply("done in five minutes")
         }
         val objective = team.start()
         team.settle()
         val work = team.work(objective.id).single()
-        assertEquals(TaskStatus.TIMED_OUT, work.status)
-        assertTrue(work.error!!.contains("longer than 1 minutes"), work.error)
-        assertEquals(TaskStatus.FAILED, team.objective(objective.id).status)
+        assertEquals(TaskStatus.COMPLETED, work.status, work.error)
+        assertEquals("done in five minutes", work.result)
+        assertEquals(null, work.deadlineAt)
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+        assertTrue(team.limitMessages(objective.id).isEmpty())
     }
 
     @Test
-    fun `the objective's time limit stops unfinished work and the final result is written from what exists`() = runTest {
+    fun `an objective has no time limit - work goes on past an old three-minute setting until the owner stops it`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 3, taskTimeoutMinutes = 60) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research")), task("b", "Compare apps", listOf("comparison"))))) }
         team.script.work = { s -> if (s.agent == "Analyst") awaitCancellation() else ScriptStep.Reply("Apps found") }
         val objective = team.start()
-        team.settle(2 * MINUTE_MS)
-        assertEquals(TaskStatus.RUNNING, team.byTitle(objective.id, "Compare apps").status)
+        team.settle(5 * 60 * MINUTE_MS)
+        assertEquals(TaskStatus.RUNNING, team.byTitle(objective.id, "Compare apps").status, "five hours on, still working")
+        assertEquals(TaskStatus.RUNNING, team.objective(objective.id).status)
+        assertEquals(null, team.objective(objective.id).deadlineAt)
+        assertTrue(team.limitMessages(objective.id).isEmpty())
+        team.orchestrator.cancel(objective.id)
         team.settle()
-        val compare = team.byTitle(objective.id, "Compare apps")
-        assertEquals(TaskStatus.CANCELLED, compare.status)
-        assertTrue(compare.error!!.contains("objective reached its time limit of 3 minutes"))
-        assertTrue(team.limitMessages(objective.id).single().body.contains("time limit of 3 minutes"))
-        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
-        assertTrue(team.script.seenBy(OrchestrationProtocol.SYNTHESIS).single().brief.contains("Apps found"))
+        assertEquals(TaskStatus.CANCELLED, team.objective(objective.id).status)
     }
 
     @Test

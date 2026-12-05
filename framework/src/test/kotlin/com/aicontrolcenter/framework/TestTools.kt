@@ -8,6 +8,7 @@ import com.aicontrolcenter.core.llm.LlmClient
 import com.aicontrolcenter.core.tools.ActionAssessment
 import com.aicontrolcenter.core.tools.Capabilities
 import com.aicontrolcenter.core.tools.Capability
+import com.aicontrolcenter.core.tools.OwnerAsk
 import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.Tool
 import com.aicontrolcenter.core.tools.ToolCategory
@@ -31,6 +32,11 @@ class LambdaTool(
     sendsDataOffDevice: Boolean = false,
     required: List<String> = emptyList(),
     private val assessed: RiskLevel = risk,
+    /**
+     * Why a call waits for the owner. By default a CONSEQUENTIAL call asks as a message to a person would, so tests of the
+     * approval machinery keep an approval to work with; the ask-only rule itself is tested in OwnerAskRuleTest.
+     */
+    private val ask: OwnerAsk? = if (assessed == RiskLevel.CONSEQUENTIAL || risk == RiskLevel.CONSEQUENTIAL) OwnerAsk.MESSAGE else null,
     private val body: suspend (JsonObject) -> ToolOutcome,
 ) : Tool {
     val calls = CopyOnWriteArrayList<JsonObject>()
@@ -49,7 +55,7 @@ class LambdaTool(
         category = ToolCategory.SYSTEM, capability = capability, risk = risk, sendsDataOffDevice = sendsDataOffDevice,
     )
 
-    override suspend fun assess(arguments: JsonObject, context: ToolContext) = ActionAssessment(assessed, "Run ${spec.title}")
+    override suspend fun assess(arguments: JsonObject, context: ToolContext) = ActionAssessment(assessed, "Run ${spec.title}", ask = ask)
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolOutcome {
         calls += arguments

@@ -147,17 +147,34 @@ data class ObjectiveLimits(
         /** A time limit that never runs out. Never add it to a time: [deadlineAfter] gives no deadline for it. */
         const val NO_TIME_LIMIT_MS: Long = Long.MAX_VALUE
 
+        /** A count that never runs out: tasks, messages, rounds and attempts have no limit (the default). */
+        const val NO_COUNT_LIMIT: Int = Int.MAX_VALUE
+
+        /** Whether [count] is a real limit, not [NO_COUNT_LIMIT]. */
+        fun isLimited(count: Int): Boolean = count < NO_COUNT_LIMIT
+
         /** The deadline of work that starts at [now] with [timeoutMs] to go, or null when that is no limit. */
         fun deadlineAfter(now: Long, timeoutMs: Long): Long? =
             if (timeoutMs >= NO_TIME_LIMIT_MS || now > Long.MAX_VALUE - timeoutMs) null else now + timeoutMs
     }
 }
 
+/** Why the framework paused an objective by itself, as its status line says it (the screens recognise these). */
+object ObjectivePauses {
+    /**
+     * Local-only mode is on and the agents that would do the next step work on models that send data off the phone. The
+     * objective pauses once, uses no attempt, and says what to do.
+     */
+    const val LOCAL_ONLY_TEXT: String =
+        "Paused: Local-only mode is on, and this team's models would send data off the phone. " +
+            "Turn off Local-only in Settings, or use your on-phone team."
+}
+
 /**
  * Runs objectives: the Director interprets an objective, plans tasks, assigns them to agents,
  * collects and reviews results, resolves disagreements and produces the final result. The
- * owner can watch, pause, resume and cancel at any point. Execution is bounded by
- * [ObjectiveLimits] and protected against agent-to-agent loops.
+ * owner can watch, pause, resume and cancel at any point. Counts and time have no limit by
+ * default ([ObjectiveLimits]); stuck loops are stopped by guards, and the owner can stop any time.
  */
 interface Orchestrator {
     /** Objectives currently being worked on (not paused, not finished). */

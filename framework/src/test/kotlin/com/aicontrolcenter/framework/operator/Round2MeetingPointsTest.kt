@@ -184,13 +184,13 @@ class Round2MeetingPointsTest {
     // ---- FILES and BROKER at the broker: the objective's bulk count (F6), "Let it ask again" (B2), stored deadlines (B3), the kept version (F1) ----
 
     @Test
-    fun `an edit that fills the objective's count is refused, opened again by the owner, approved, keeps the version, and every wait is in the stored deadlines once`() = runTest {
+    fun `an edit past the objective's count runs without asking, keeps the version, is logged and moves no deadline`() = runTest {
         val w = world("workspace.replace_text")
         val limit = ConsequentialControls.BULK_FILE_LIMIT
         w.b.runningTask("tsk_lead", deadlineAt = START + 60 * MINUTE, status = TaskStatus.WAITING_FOR_AGENT)
         w.b.runningTask("tsk_work", deadlineAt = START + 20 * MINUTE, parent = "tsk_lead")
 
-        // Another agent of the same objective has replaced as many files as the bulk rule lets pass unasked (F6 counts per objective).
+        // Another agent of the same objective has replaced as many files as the bulk count marks (F6 counts per objective).
         val writer = ToolContext(Samples.agent(id = "agt_writer", name = "Writer"), TaskId("tsk_writing"), TaskId("tsk_root"))
         val write = w.tools.getValue("workspace.write")
         repeat(limit) { i ->
@@ -203,61 +203,24 @@ class Round2MeetingPointsTest {
         w.f.put("plan.md", "the owner's plan")
         fun edit(path: String = "plan.md") =
             async { w.call("workspace_replace_text", "path" to path, "find" to "owner's", "replace" to "agent's") }.also { runCurrent() }
-        suspend fun pending(): OwnerRequest = w.b.pending()
 
-        // The agent has no permission to change the workspace yet. The owner takes a minute, and says no.
-        val first = edit()
-        val refusal = pending()
-        assertEquals(OwnerRequestKind.PERMISSION, refusal.kind)
-        advanceTimeBy(MINUTE)
-        w.b.owner.deny(refusal.id)
-        assertEquals(ToolCallEnd.DENIED, first.await().end)
-        assertEquals(21 * MINUTE, w.deadline("tsk_work"), "the owner's minute is in the stored deadline")
-
-        // B2: asked again inside the ten minutes, the call is refused unasked; nothing is changed, kept or counted.
-        val unasked = edit().await()
-        assertEquals(ToolCallEnd.DENIED, unasked.end)
-        assertTrue("not asked again" in unasked.outcome.content && "Let it ask again" in unasked.outcome.content, unasked.outcome.content)
-        assertTrue(w.b.owner.pending.first().isEmpty())
-        assertEquals("the owner's plan", w.f.file("plan.md").readText())
-        assertEquals(21 * MINUTE, w.deadline("tsk_work"), "a call refused unasked waited for nobody")
-
-        // The owner changes their mind on the refused request: that gives nothing, the next call is put to them as usual.
-        assertIs<OwnerResult.Done<OwnerRequest>>(w.b.owner.letAskAgain(refusal.id))
-        assertTrue(w.b.grants.observeAll().first().isEmpty())
-        val second = edit()
-        val permission = pending()
-        assertEquals(OwnerRequestKind.PERMISSION, permission.kind)
-        advanceTimeBy(2 * MINUTE)
-        w.b.owner.grant(permission.id, GrantScope.TASK)
-        runCurrent()
-
-        // F6: with the permission given, the edit still asks, because the objective's agents together are at the limit.
-        val approval = pending()
-        assertEquals(OwnerRequestKind.APPROVAL, approval.kind)
-        assertEquals(RiskLevel.CONSEQUENTIAL, approval.risk)
-        assertTrue(approval.details.any { "more than $limit existing files" in it && "by the agents working on this objective" in it }, approval.details.toString())
-        assertTrue(WorkspaceReplaceText.KEPT_IN_TRASH in approval.details, approval.details.toString())
-        assertEquals("the owner's plan", w.f.file("plan.md").readText(), "nothing is changed while the owner is asked")
-        advanceTimeBy(3 * MINUTE)
-        w.b.owner.approve(approval.id)
-        val done = second.await()
+        // No permission and no approval: the edit is not a message, a payment or a dangerous setting.
+        val done = edit().await()
         assertEquals(ToolCallEnd.OK, done.end, done.outcome.content)
+        assertTrue(w.b.allRequests().isEmpty(), "nothing was asked")
+        assertTrue(w.b.grants.observeAll().first().isEmpty())
 
         // F1: the edit ran and the owner's version is in the trash.
         assertEquals("the agent's plan", w.f.file("plan.md").readText())
         assertEquals("the owner's plan", w.kept(w.trash().single { it.originalPath == "plan.md" }))
-        // B3: one minute, two minutes and three minutes of the owner's time, each in the stored deadlines once,
-        // for the task and for the task that delegated to it.
-        assertEquals(26 * MINUTE, w.deadline("tsk_work"))
-        assertEquals(66 * MINUTE, w.deadline("tsk_lead"))
+        // B3: nobody waited, so the stored deadlines are as they were.
+        assertEquals(20 * MINUTE, w.deadline("tsk_work"))
+        assertEquals(60 * MINUTE, w.deadline("tsk_lead"))
         assertEquals(TaskStatus.RUNNING, w.b.tasks.get(TaskId("tsk_work"))?.status)
-        assertTrue(w.b.owner.pending.first().isEmpty() && w.b.waiters.waiting.value.isEmpty())
-        // The approved edit counts too: the next one asks again, for the same reason.
+        // The next one runs too.
         w.f.put("next.md", "the owner's next file")
-        val next = edit(path = "next.md")
-        assertEquals(OwnerRequestKind.APPROVAL, pending().kind)
-        next.cancel()
+        assertEquals(ToolCallEnd.OK, edit(path = "next.md").await().end)
+        assertTrue(w.b.owner.pending.first().isEmpty() && w.b.waiters.waiting.value.isEmpty())
     }
 
     // ---- SCREEN and BROKER: a window too large to fingerprint (S1), the wait for the app after an approval, stored deadlines (B3) ----

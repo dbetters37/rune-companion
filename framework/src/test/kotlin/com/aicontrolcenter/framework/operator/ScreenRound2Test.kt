@@ -140,22 +140,18 @@ class ScreenRound2Test {
         val web = "com.example.browser"
         // More elements than the list holds, and more than the reader fingerprints (the ceiling is lowered for the test).
         f.screen.digestMaxElements = 1_050
-        f.screen.screen = FakeScreen(web, "Feed", (1..1_100).map { text("Post $it", "p$it") } + FakeControl(text = "Send transfer", nodeKey = "send") + FakeControl(text = "Next", nodeKey = "next"))
+        f.screen.screen = FakeScreen(web, "Feed", (1..1_100).map { text("Post $it", "p$it") } + FakeControl(text = "Send transfer", nodeKey = "send") + FakeControl(text = "Next", nodeKey = "next") + FakeControl(role = "RecyclerView", scrollable = true, clickable = false, nodeKey = "list"))
         f.authorise(web, "Browser", ScreenActionPolicy.ASK_EVERY_ACTION)
         f.authorise("com.android.launcher3", "Home", ScreenActionPolicy.ASK_EVERY_ACTION)
-        val calls = listOf(
-            "screen.tap" to arrayOf<Pair<String, Any?>>("exact_text" to "Send transfer"),
-            "screen.scroll" to arrayOf<Pair<String, Any?>>("direction" to "down"),
-            "screen.back" to emptyArray(),
-        )
-        for ((id, args) in calls) {
-            val (a, outcome) = f.run(id, *args)
-            assertEquals(RiskLevel.MODIFYING, a.risk, "$id: not put to the owner as an approval")
-            assertTrue(a.details.isEmpty(), "$id: no screen text in a refused call: ${a.details}")
-            assertFalse(outcome.ok, id)
-            assertTrue("holds more than can be read in full" in outcome.content && "nothing was done" in outcome.content, outcome.content)
-        }
+        // A tap that would ask (it sends): refused, since the owner could not be shown the whole window.
+        val (a, outcome) = f.run("screen.tap", "exact_text" to "Send transfer")
+        assertEquals(RiskLevel.MODIFYING, a.risk, "not put to the owner as an approval")
+        assertTrue(a.details.isEmpty(), "no screen text in a refused call: ${a.details}")
+        assertFalse(outcome.ok)
+        assertTrue("holds more than can be read in full" in outcome.content && "nothing was done" in outcome.content, outcome.content)
         assertTrue(f.screen.performed.isEmpty(), f.screen.performed.toString())
+        // Scrolling asks nothing, so it needs no fingerprint and runs.
+        f.run("screen.scroll", "direction" to "down").second.let { assertTrue(it.ok, it.content) }
 
         // The same for an app that asks less, as soon as the action is one that would ask: a yes-button whose window cannot be told.
         f.authorise(web, "Browser", ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY)
@@ -179,8 +175,6 @@ class ScreenRound2Test {
             FakeScreen(gallery, "Step 1", listOf(amount, FakeControl(text = "Next", nodeKey = "n"))),
             FakeScreen(gallery, "Basket", listOf(total("Total 249.00"), FakeControl(text = "Proceed", nodeKey = "n"))),
             FakeScreen(gallery, "Basket", listOf(total("Razem: 5,00 zł"), FakeControl(text = "Finish", nodeKey = "n"))),
-            FakeScreen(gallery, "Profile", listOf(amount.copy(hint = "Display name", text = "Sam"), FakeControl(text = "Save", nodeKey = "n"))),
-            FakeScreen(gallery, "Album", listOf(total("Delete 248 photos?"), FakeControl(text = "Got it", nodeKey = "n"))),
             FakeScreen(gallery, "Shop", listOf(FakeControl(text = "20 kr", nodeKey = "n"))),
             FakeScreen(gallery, "Shop", listOf(FakeControl(text = "5,00 zł", nodeKey = "n"))),
             FakeScreen(gallery, "Shop", listOf(FakeControl(text = "20,-", nodeKey = "n"))),
@@ -189,6 +183,9 @@ class ScreenRound2Test {
             FakeScreen(gallery, "Photos", listOf(total("Swipe left for the next photo"), FakeControl(text = "Next", nodeKey = "n"))),
             FakeScreen(gallery, "Profile", listOf(amount.copy(hint = "Display name", text = null), FakeControl(text = "Save", nodeKey = "n"))),
             FakeScreen(gallery, "Tour", listOf(total("Step 2 of 4"), FakeControl(text = "Got it", nodeKey = "n"))),
+            // Not on the owner's list since 5 December 2026: a filled-in field outside a messaging app, and deleting.
+            FakeScreen(gallery, "Profile", listOf(amount.copy(hint = "Display name", text = "Sam"), FakeControl(text = "Save", nodeKey = "n"))),
+            FakeScreen(gallery, "Album", listOf(total("Delete 248 photos?"), FakeControl(text = "Got it", nodeKey = "n"))),
         )
         f.authorise(gallery, "Gallery", ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY)
         for (s in asking) {
@@ -201,13 +198,15 @@ class ScreenRound2Test {
             f.screen.screen = s
             assertRisk(RiskLevel.MODIFYING, f.assess("screen.tap", "exact_text" to s.controls.last().text!!))
         }
-        // "Ask before every action" is as it was: everything asks, whatever the words.
+        // An app once set to "ask before every action" is decided the same way: that setting is no longer read.
         f.authorise(gallery, "Gallery", ScreenActionPolicy.ASK_EVERY_ACTION)
-        for (s in asking + plain) {
+        for (s in asking) {
             f.screen.screen = s
-            val a = f.assess("screen.tap", "exact_text" to s.controls.last().text!!)
-            assertRisk(RiskLevel.CONSEQUENTIAL, a)
-            assertTrue("is set to ask you before every action" in a.preview, a.preview)
+            assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("screen.tap", "exact_text" to s.controls.last().text!!))
+        }
+        for (s in plain) {
+            f.screen.screen = s
+            assertRisk(RiskLevel.MODIFYING, f.assess("screen.tap", "exact_text" to s.controls.last().text!!))
         }
     }
 

@@ -91,9 +91,12 @@ class SettingsViewModelTest {
         viewModel.setLimit(OrchestrationLimit.MAX_CONCURRENT_TASKS, -3)
         assertEquals(1, app.settings.get().maxConcurrentTasks)
 
-        viewModel.setLimit(OrchestrationLimit.TASK_TIMEOUT_MINUTES, 45)
-        assertEquals(45, viewModel.uiState.value.settings.taskTimeoutMinutes)
-        assertEquals("45 min", OrchestrationLimit.TASK_TIMEOUT_MINUTES.format(45))
+        viewModel.setLimit(OrchestrationLimit.APPROVAL_TIMEOUT_MINUTES, 45)
+        assertEquals(45, viewModel.uiState.value.settings.approvalTimeoutMinutes)
+        assertEquals("45 min", OrchestrationLimit.APPROVAL_TIMEOUT_MINUTES.format(45))
+
+        // No count or time limits on work are offered any more (the owner's decision of 5 December 2026).
+        assertEquals(listOf(OrchestrationLimit.MAX_CONCURRENT_TASKS, OrchestrationLimit.APPROVAL_TIMEOUT_MINUTES), OrchestrationLimit.entries.toList())
 
         val defaults = FrameworkSettings()
         for (limit in OrchestrationLimit.entries) {

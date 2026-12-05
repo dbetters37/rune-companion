@@ -280,8 +280,8 @@ class OperatorDependencyTest {
         assertEquals(45, OperatorTools.all.size)
         assertTrue(registered[PermissionRequestTool.ID] is PermissionRequestTool)
         assertEquals(OperatorCapabilities.all, OperatorCapabilities.all.map { app.graph.capabilities.info(it.capability) })
-        // Only reading the workspace is granted without asking.
-        assertEquals(listOf(OperatorCapabilities.WORKSPACE_READ), OperatorCapabilities.all.filter { it.grantedByDefault }.map { it.capability })
+        // Every permission is granted to every agent (5 December 2026): only messages, payments and dangerous settings ask.
+        assertEquals(OperatorCapabilities.all.map { it.capability }, OperatorCapabilities.all.filter { it.grantedByDefault }.map { it.capability })
         // The registry holds no second copy of any tool id.
         assertEquals(registered.size, app.graph.toolRegistry.all().size)
         assertTrue(ToolId("workspace.write") in registered)

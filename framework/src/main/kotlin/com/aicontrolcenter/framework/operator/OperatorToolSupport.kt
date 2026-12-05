@@ -9,6 +9,7 @@ import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.tools.ActionAssessment
 import com.aicontrolcenter.core.tools.CapabilityConstraint
 import com.aicontrolcenter.core.tools.PreparedAction
+import com.aicontrolcenter.core.tools.OwnerAsk
 import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.Tool
 import com.aicontrolcenter.core.tools.ToolContext
@@ -144,9 +145,10 @@ abstract class OperatorTool(
         constraint: CapabilityConstraint = CapabilityConstraint.None,
         dataGoesTo: String? = null,
         leadsTo: String? = null,
+        ask: OwnerAsk? = null,
     ) = ActionAssessment(
         risk = maxOf(risk, spec.risk), summary = summary, details = details, constraint = constraint,
-        dataGoesTo = dataGoesTo, prepared = prepared, leadsTo = leadsTo,
+        dataGoesTo = dataGoesTo, prepared = prepared, leadsTo = leadsTo, ask = ask,
     )
 
     /** A prepared call of this tool; [afterOwner] replaces [check] right after the owner answered a request for it. */

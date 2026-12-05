@@ -3,7 +3,6 @@ package com.aicontrolcenter.app.ui.approvals
 import androidx.compose.runtime.Immutable
 import com.aicontrolcenter.app.ui.components.StatusLabel
 import com.aicontrolcenter.app.ui.components.formatCompactTimestamp
-import com.aicontrolcenter.app.ui.components.formatTimeOfDay
 import com.aicontrolcenter.app.ui.tasks.AgentFaceUi
 import com.aicontrolcenter.app.ui.theme.StatusTone
 import com.aicontrolcenter.core.ConversationId
@@ -186,7 +185,8 @@ fun OwnerRequest.statusAt(now: Long): StatusLabel = when (status) {
         GrantScope.ONCE -> StatusLabel("Allowed just once", StatusTone.READY)
         GrantScope.TASK -> StatusLabel("Allowed for the task", StatusTone.READY)
         GrantScope.ALWAYS -> StatusLabel("Always allowed", StatusTone.READY)
-        null -> StatusLabel("Approved", StatusTone.READY)
+        // A permission question from before 5 December 2026, closed as allowed at start-up: nothing asks for permission now.
+        null -> if (kind == OwnerRequestKind.PERMISSION) StatusLabel("Allowed, no longer asked", StatusTone.READY) else StatusLabel("Approved", StatusTone.READY)
     }
     OwnerRequestStatus.DENIED -> StatusLabel("Denied", StatusTone.UNAVAILABLE)
     OwnerRequestStatus.EXPIRED -> StatusLabel("Expired", StatusTone.DISABLED)
@@ -203,7 +203,7 @@ fun RiskLevel.toRiskLabel(): StatusLabel = when (this) {
     RiskLevel.MODIFYING -> StatusLabel("Makes changes", StatusTone.INFO, "Changes something on this phone that you can see and undo.")
     RiskLevel.CONSEQUENTIAL -> StatusLabel(
         "Hard to undo", StatusTone.UNAVAILABLE,
-        "It may be permanent, or reach other people, money or installed apps. You are asked every time.",
+        "It may be permanent, or reach other people, money or installed apps."
     )
 }
 
@@ -304,9 +304,7 @@ fun requestUi(
                 RequestChoice.ALLOW_ONCE to "Only what is shown above, this one time. ${agent.name} asks you again next time.",
                 RequestChoice.ALLOW_FOR_TASK to "${agent.name} may $breadth$notOnly until this task ends.",
                 RequestChoice.ALLOW_ALWAYS to "${agent.name} may $breadth$notOnly in any task or chat, until you remove it in Tools › Allowed.",
-                RequestChoice.DENY to "${agent.name} is refused and told, with your note if you write one. It cannot ask you for this " +
-                    "permission again for ${OwnerRequest.REFUSAL_COOLDOWN_MS / MINUTE_MS} minutes, unless you open the refused request " +
-                    "in Tools › History and tap “$LET_ASK_AGAIN”.",
+                RequestChoice.DENY to "${agent.name} is refused and told, with your note if you write one.",
             ).filterKeys { it in choicesFor(request) }
         },
         approveLabel = action?.let { "Approve: " + it.replaceFirstChar(Char::lowercaseChar) } ?: RequestChoice.APPROVE.label,
@@ -315,10 +313,9 @@ fun requestUi(
             title = "Always let ${agent.name} $breadth?",
             message = "${agent.name} may then $breadth$notOnly in any task or chat without asking you, until you remove it in " +
                 "Tools › Allowed. " + if (actsOnScreen) {
-                    "Each action on ${app ?: "the app"}'s screen still asks you, unless you set the app to ask only before buying, " +
-                        "sending, deleting and similar."
+                    "Sending a message, calling, buying or paying in ${app ?: "the app"} still asks you every time."
                 } else {
-                    "Buying, sending, deleting and similar still ask you every time."
+                    "Messages to people, buying or paying, and dangerous settings still ask you every time."
                 },
             confirm = "Always allow ${agent.name}",
         ),
@@ -366,28 +363,21 @@ fun OwnerRequest.isCoveredBy(grants: List<PermissionGrant>, now: Long): Boolean 
 }
 
 /**
- * For a permission the owner refused: that [agentName] cannot ask again until the cool-down ends,
- * with the way to end it now; or, once the owner did, that it may ask. Null for any other
- * request, once the cool-down is over by itself, and while the refusal holds nothing back because
- * the owner has since given that permission directly ([covered]: a grant in force covers the
- * same agent, permission and target, so its calls run and there is nothing to let it ask for).
- * [covered] is null when the caller does not know the grants; then the line is left out too,
- * since it could be untrue.
+ * For a permission the owner refused and later let its agent ask for again (in versions before
+ * 5 December 2026): when that was. Null for any other request. Since that date a refusal holds
+ * nothing back (agents have every permission their tools need), so nothing is offered here any
+ * more; [covered] is kept for the callers and no longer changes the answer.
  */
+@Suppress("UNUSED_PARAMETER")
 fun askAgainOf(request: OwnerRequest, agentName: String, now: Long, zone: ZoneId, covered: Boolean?): AskAgainUi? {
     if (request.kind != OwnerRequestKind.PERMISSION || request.status != OwnerRequestStatus.DENIED) return null
     val opened = request.askAgainAt
-    val decided = request.decidedAt
     return when {
         // What happened, and no more: whether a later call was put to the owner depends on what was granted since.
         opened != null -> AskAgainUi("You let $agentName ask again (${formatCompactTimestamp(opened, now, zone)}).", canLetAskAgain = false)
         covered != false -> null
-        decided != null && request.holdsBackAt(now) -> AskAgainUi(
-            "$agentName cannot ask you for this permission again until ${formatTimeOfDay(decided + OwnerRequest.REFUSAL_COOLDOWN_MS, zone)}: " +
-                "its calls that need it are refused without asking you.",
-            canLetAskAgain = true,
-            consequence = "Changed your mind? Then its next call or request for this permission is put to you as usual. This allows nothing by itself.",
-        )
+        // Since 5 December 2026 a refusal holds nothing back: agents have every permission their tools need, and the
+        // permission is never asked for again, so there is nothing to let it ask for.
         else -> null
     }
 }

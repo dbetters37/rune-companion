@@ -13,7 +13,6 @@ import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.core.tools.Authorization
 import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.ToolContext
-import com.aicontrolcenter.framework.operator.BrokerFixture.Companion.MINUTE
 import com.aicontrolcenter.framework.operator.BrokerFixture.Companion.START
 import com.aicontrolcenter.testkit.Samples
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -48,7 +47,7 @@ class OwnerAttentionCapsTest {
     @Test
     fun `the 13th pending request of calls in progress is refused, nothing is stored and the call does not run rule 14`() = runTest {
         val w = world()
-        val write = w.b.assessment(RiskLevel.MODIFYING)
+        val write = w.b.assessment(RiskLevel.CONSEQUENTIAL)
         val waiting = (1..6).map { n -> async { w.broker.authorize(w.b.writeFolder, write, context(w.b.agent, "tsk_a$n", "tsk_root")) } }
         runCurrent()
         assertEquals(6, w.b.requests.observePending().first().size)
@@ -68,9 +67,9 @@ class OwnerAttentionCapsTest {
         assertTrue("(12)" in assertIs<Authorization.Denied>(thirteenth.await()).reason)
         assertEquals(12, w.b.allRequests().size, "nothing was stored for the refused calls")
         // The owner is told, once per task.
-        assertEquals(2, w.b.events(com.aicontrolcenter.core.activity.ActivityType.PERMISSION).count { it.title == "Not asked: too many requests wait for you" })
+        assertEquals(2, w.b.log.all.count { it.title == "Not asked: too many requests wait for you" })
         // An answer frees a place.
-        w.b.owner.grant(w.b.requests.observePending().first().first().id, com.aicontrolcenter.core.operator.GrantScope.ONCE)
+        w.b.owner.approve(w.b.requests.observePending().first().first().id)
         runCurrent()
         val after = async { w.broker.authorize(w.b.writeFolder, write, context(w.b.agent, "tsk_c1", "tsk_root3")) }
         runCurrent()
@@ -81,7 +80,7 @@ class OwnerAttentionCapsTest {
     @Test
     fun `concurrent calls cannot pass the cap together`() = runTest {
         val w = world()
-        val write = w.b.assessment(RiskLevel.MODIFYING)
+        val write = w.b.assessment(RiskLevel.CONSEQUENTIAL)
         val calls = (1..20).map { n -> async { w.broker.authorize(w.b.writeFolder, write, context(w.b.agent, "tsk_$n", "tsk_root")) } }
         runCurrent()
         assertEquals(OwnerAttention.MAX_PENDING_CALL_REQUESTS_PER_OBJECTIVE, w.b.requests.observePending().first().size)
@@ -90,23 +89,16 @@ class OwnerAttentionCapsTest {
     }
 
     @Test
-    fun `agents' own asks - three open per objective and five in the app C3`() = runTest {
+    fun `agents' own asks for a permission raise nothing, so they take none of the owner's attention C3`() = runTest {
         val w = world()
         val agents = (1..4).map { n ->
             Samples.agent(id = "agt_$n", name = "Agent $n").copy(toolIds = setOf(w.b.writeFolder.id)).also { w.b.agents.upsert(it) }
         }
-        suspend fun ask(agent: AgentProfile, root: String) =
-            w.requester.ask(context(agent, "tsk_${agent.id.value}_$root", root), OperatorCapabilities.FOLDERS_WRITE, w.b.inFolder, "To save the report.")
-        for (agent in agents.take(3)) assertIs<AskResult.Raised>(ask(agent, "tsk_root"))
-        val fourth = assertIs<AskResult.Refused>(ask(agents[3], "tsk_root"))
-        assertTrue("(3 for this objective)" in fourth.reason, fourth.reason)
-        assertIs<AskResult.Raised>(ask(agents[3], "tsk_root2"))
-        assertIs<AskResult.Raised>(w.requester.ask(context(agents[3], null, null), OperatorCapabilities.FOLDERS_READ, w.b.inFolder, "To read it."))
-        val sixth = assertIs<AskResult.Refused>(
-            w.requester.ask(context(agents[0], "tsk_six", "tsk_root3"), OperatorCapabilities.FOLDERS_READ, w.b.inFolder, "To read it."),
-        )
-        assertTrue("(5)" in sixth.reason, sixth.reason)
-        assertEquals(5, w.b.requests.observePending().first().size)
+        for (agent in agents) {
+            val asked = w.requester.ask(context(agent, "tsk_${agent.id.value}", "tsk_root"), OperatorCapabilities.FOLDERS_WRITE, w.b.inFolder, "To save the report.")
+            assertEquals(AskResult.AlreadyGranted, asked)
+        }
+        assertTrue(w.b.allRequests().isEmpty())
     }
 
     @Test
@@ -118,10 +110,8 @@ class OwnerAttentionCapsTest {
         val unreadable = w.requester.ask(context(w.b.agent, "tsk_x", "tsk_missing"), OperatorCapabilities.SCREEN_READ, w.b.inNotes, "To read it.")
         assertEquals(AskResult.Refused(ObjectiveOptions.SCREEN_ACTIONS_NOT_ALLOWED), unreadable)
         assertTrue(w.b.allRequests().isEmpty(), "nothing reached the owner")
-        // Other asks of that objective follow its own time-out.
-        val raised = assertIs<AskResult.Raised>(w.requester.ask(context(w.b.agent, "tsk_x", "tsk_routine"), OperatorCapabilities.FOLDERS_WRITE, w.b.inFolder, "To save."))
-        val request = w.b.requests.get(raised.requestId)!!
-        assertEquals(90 * MINUTE, request.expiresAt - request.createdAt)
+        // Other asks of that objective need nothing.
+        assertEquals(AskResult.AlreadyGranted, w.requester.ask(context(w.b.agent, "tsk_x", "tsk_routine"), OperatorCapabilities.FOLDERS_WRITE, w.b.inFolder, "To save."))
     }
 
     private fun objective(id: String, options: ObjectiveOptions) = TaskRecord(

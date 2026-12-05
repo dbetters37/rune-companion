@@ -35,14 +35,15 @@ class KnowledgeAndEgressTest {
     }
 
     @Test
-    fun `a run stopped by the per-task model call limit is reported as a limit reached`() = runTest {
+    fun `no count stops a task - a stored low model call limit is ignored and a long run completes`() = runTest {
+        // An old saved setting of 2 model calls per task and 1 attempt: no longer read (the owner's decision of 5 December 2026).
         val team = TeamFixture(this) { copy(maxModelCallsPerTask = 2, maxTaskAttempts = 1) }.setUp()
-        team.script.work = { ScriptStep.Calls(listOf(call("c${team.script.seen.size}", "clock_now"))) }
+        team.script.work = { if (team.script.seen.size < 30) ScriptStep.Calls(listOf(call("c${team.script.seen.size}", "clock_now"))) else ScriptStep.Reply("Done after many calls.") }
         val objective = team.start()
         team.settle()
         val work = team.work(objective.id).single()
-        assertEquals(TaskStatus.FAILED, work.status)
-        assertTrue(team.limitMessages(objective.id).single().body.contains("Stopped after 2 model calls"), team.limitMessages(objective.id).toString())
+        assertEquals(TaskStatus.COMPLETED, work.status, team.limitMessages(objective.id).toString())
+        assertTrue(team.limitMessages(objective.id).isEmpty(), team.limitMessages(objective.id).toString())
     }
 
     @Test

@@ -49,7 +49,7 @@ class OwnerTimeDeadlineTest {
 
                 override suspend fun changedSinceOwnerAnswered(): String? = WaitClock.pausedWhile { delay(returnMs); null }
             }
-            return ActionAssessment(RiskLevel.CONSEQUENTIAL, "Delete 3 files in Reports", listOf("3 files"), constraint, prepared = prepared)
+            return ActionAssessment(RiskLevel.CONSEQUENTIAL, "Delete 3 files in Reports", listOf("3 files"), constraint, prepared = prepared, ask = com.aicontrolcenter.core.tools.OwnerAsk.MESSAGE)
         }
 
         override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolOutcome = error("the framework runs the assessment it authorised")

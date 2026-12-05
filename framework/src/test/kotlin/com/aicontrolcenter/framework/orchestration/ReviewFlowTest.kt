@@ -20,6 +20,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -60,7 +61,7 @@ class ReviewFlowTest {
     }
 
     @Test
-    fun `when the revision rounds are used up the Director decides, and its decision is recorded`() = runTest {
+    fun `there is no count of revision rounds - when the reviewer asks for the same changes again the Director decides, and its decision is recorded`() = runTest {
         val team = reviewed(verdict("revise", "Close", "Add prices"), verdict("revise", "Still", "Cite every source"), settings = { copy(maxRevisionRounds = 1) })
         val objective = team.start()
         team.settle()
@@ -71,7 +72,8 @@ class ReviewFlowTest {
         assertEquals(team.director.id, arbitration.assignee)
         assertEquals(TaskStatus.COMPLETED, arbitration.status)
         val brief = team.script.seenBy(OrchestrationProtocol.ARBITRATE).single().brief
-        assertTrue(brief.contains("revised 1 times, the limit") && brief.contains("Cite every source"), brief)
+        assertTrue(brief.contains("still disagree") && brief.contains("Cite every source"), brief)
+        assertFalse(brief.contains("the limit"), "an old setting of 1 round is not read")
         val decision = team.messagesOf(objective.id, MessageType.REVIEW_RESULT).last()
         assertEquals(Participant.Agent(team.director.id), decision.from)
         assertEquals(Participant.Agent(team.researcher.id), decision.to)
@@ -141,10 +143,10 @@ class ReviewFlowTest {
     }
 
     @Test
-    fun `a result that cannot be reviewed within the task limit is used, says so, and the limit is reported`() = runTest {
+    fun `a result that cannot be reviewed within the owner's own number of tasks is used, says so, and the limit is reported`() = runTest {
         // The plan keeps a place for the first review; the revision's review would need a third.
-        val team = reviewed(verdict("revise", "x", "y"), settings = { copy(maxTasksPerObjective = 2) })
-        val objective = team.start()
+        val team = reviewed(verdict("revise", "x", "y"))
+        val objective = team.start(options = ObjectiveOptions(maxTasks = 2))
         team.settle()
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, work.status)

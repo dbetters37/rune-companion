@@ -72,14 +72,16 @@ class ToolsViewModelsTest {
         assertEquals("Creates a text file in the workspace, or replaces one. A replaced file goes to the workspace trash.", write.plainWords)
         assertEquals("Makes changes", write.risk.text)
         assertEquals("Change the workspace", write.permission)
-        assertEquals("Needs your permission", write.permissionNote)
+        // Owner decision of 5 December 2026: agents have every permission their tools need.
+        assertEquals("Allowed for every agent", write.permissionNote)
         assertEquals(listOf("Operator"), write.agents.map { it.name }, "only the Operator has the phone tools switched on")
         assertEquals("Allowed for every agent", workspace.tools.first { it.id == ToolId("workspace.read") }.permissionNote)
 
         val web = state.families.first { it.family == ToolFamily.WEB }.tools.first { it.id == ToolId("web.read_page") }
         assertTrue(web.sendsDataOffPhone)
-        assertEquals("Needs your permission, folder by folder", state.families.first { it.family == ToolFamily.FOLDERS }.tools.first().permissionNote)
-        assertEquals("Needs your permission, app by app", state.families.first { it.family == ToolFamily.SCREEN }.tools.first().permissionNote)
+        assertEquals("Allowed for every agent", state.families.first { it.family == ToolFamily.FOLDERS }.tools.first().permissionNote)
+        assertEquals("Allowed for every agent", state.families.first { it.family == ToolFamily.SCREEN }.tools.first().permissionNote)
+        assertTrue(state.families.flatMap { it.tools }.none { it.permissionNote.startsWith("Needs your permission") }, "nothing needs a permission")
         // Owner decision of 5 December 2026: shell commands no longer ask each time, so the tool only makes changes.
         assertEquals("Makes changes", state.families.first { it.family == ToolFamily.SCRIPTS }.tools.first { it.id == ToolId("scripts.run_shell") }.risk.text)
         // Built-in tools keep the first sentence of their description.
@@ -160,8 +162,12 @@ class ToolsViewModelsTest {
         val researcher = app.id("Researcher")
         app.folderAccess.grant("content://tree/documents", "Documents")
         val folder = (app.graph.ownerFolders.add("content://tree/documents") as com.aicontrolcenter.core.operator.OwnerResult.Done).value
-        app.graph.ownerGrants.grant(operator, OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(folder.id))
-        app.graph.ownerGrants.grant(operator, OperatorCapabilities.WEB_READ)
+        // Grants given by earlier versions: kept, listed, no longer needed. The owner can no longer give new ones.
+        assertIs<com.aicontrolcenter.core.operator.OwnerResult.Refused>(app.graph.ownerGrants.grant(operator, OperatorCapabilities.WEB_READ))
+        app.permissions.insert(
+            PermissionGrant(GrantId("grt_folder"), operator, OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(folder.id), GrantScope.ALWAYS, grantedAt = app.clock.current),
+        )
+        app.permissions.insert(PermissionGrant(GrantId("grt_web"), operator, OperatorCapabilities.WEB_READ, scope = GrantScope.ALWAYS, grantedAt = app.clock.current))
         app.permissions.insert(
             PermissionGrant(GrantId("grt_task"), researcher, OperatorCapabilities.WEB_READ, scope = GrantScope.TASK, taskId = TaskId("tsk_1"), requestId = RequestId("req_1"), grantedAt = app.clock.current),
         )
@@ -173,7 +179,7 @@ class ToolsViewModelsTest {
         assertEquals(listOf("Read a shared folder", "Read web pages"), operatorGrants.map { it.permission })
         assertEquals("Folder “Documents”", operatorGrants.first().target)
         assertEquals("Always", operatorGrants.first().scope)
-        assertTrue(operatorGrants.first().granted.endsWith("by you, directly"))
+        assertTrue(operatorGrants.first().granted.endsWith("by you, directly"), operatorGrants.first().granted)
         val taskGrant = state.groups.last().grants.single()
         assertEquals("For the task", taskGrant.scope)
         assertTrue(taskGrant.granted.endsWith("in answer to a request"))
@@ -189,14 +195,15 @@ class ToolsViewModelsTest {
     fun `revoking one permission, then all of an agent's, ends them at once`() = runTest(mainRule.dispatcher) {
         val app = started()
         val operator = app.id("Operator")
-        app.graph.ownerGrants.grant(operator, OperatorCapabilities.WEB_READ)
-        app.graph.ownerGrants.grant(operator, OperatorCapabilities.APPS_OPEN)
-        app.graph.ownerGrants.grant(operator, OperatorCapabilities.SCRIPTS_JS)
+        // Grants given by earlier versions.
+        for ((id, capability) in listOf("grt_web" to OperatorCapabilities.WEB_READ, "grt_open" to OperatorCapabilities.APPS_OPEN, "grt_js" to OperatorCapabilities.SCRIPTS_JS)) {
+            app.permissions.insert(PermissionGrant(GrantId(id), operator, capability, scope = GrantScope.ALWAYS, grantedAt = app.clock.current))
+        }
         val vm = permissions(app, operator)
         val web = vm.uiState.value.groups.single().grants.first { it.permission == "Read web pages" }
 
         vm.revoke(web.id)
-        assertEquals("Removed. The agent asks you again the next time it needs this.", vm.uiState.value.message?.text)
+        assertEquals("Removed. Agents have every permission their tools need, so this changes nothing they can do.", vm.uiState.value.message?.text)
         assertEquals(2, vm.uiState.value.groups.single().grants.size)
         assertTrue(app.permissions.observeAll().first().none { it.capability == OperatorCapabilities.WEB_READ })
 
@@ -204,7 +211,7 @@ class ToolsViewModelsTest {
         assertEquals("That permission had already ended. Nothing changed.", vm.uiState.value.message?.text)
 
         vm.revokeAll(operator)
-        assertEquals("2 permissions removed. The agent asks you again when it needs one.", vm.uiState.value.message?.text)
+        assertEquals("2 permissions removed. Agents have every permission their tools need, so this changes nothing they can do.", vm.uiState.value.message?.text)
         assertEquals(emptyList(), vm.uiState.value.groups.single().grants)
     }
 
@@ -253,7 +260,9 @@ class ToolsViewModelsTest {
     }
 
     @Test
-    fun `choosing who may use a folder gives and revokes standing grants narrowed to it`() = runTest(mainRule.dispatcher) {
+    fun `a shared folder needs no per-agent choice, and an old grant for it can still be taken away`() = runTest(mainRule.dispatcher) {
+        // Owner decision of 5 December 2026: every agent with the folder tools may use a shared folder, so nothing is given
+        // per agent any more. A grant an earlier version stored can still be taken away.
         val app = started()
         app.folderAccess.pickable["content://tree/documents"] = "Documents"
         val vm = folders(app)
@@ -264,37 +273,26 @@ class ToolsViewModelsTest {
         suspend fun capabilities() = app.permissions.observeAll().first().filter { it.agentId == operator && it.constraint == constraint }.map { it.capability }.toSet()
 
         vm.setAccess(folderId, operator, AccessLevel.READ)
-        assertEquals("May now read this folder.", vm.uiState.value.message?.text)
-        assertEquals(setOf(OperatorCapabilities.FOLDERS_READ), capabilities())
-        assertTrue(app.permissions.observeAll().first().all { it.scope == GrantScope.ALWAYS })
+        assertEquals("\"Read a shared folder\" is already allowed for every agent.", vm.uiState.value.message?.text)
+        assertEquals(emptySet(), capabilities(), "nothing is stored: nothing is needed")
 
-        vm.setAccess(folderId, operator, AccessLevel.CHANGE)
-        assertEquals(setOf(OperatorCapabilities.FOLDERS_READ, OperatorCapabilities.FOLDERS_WRITE), capabilities())
-        val access = vm.uiState.value.folders.single().agents
-        assertEquals(AccessLevel.CHANGE, access.first { it.agent.name == "Operator" }.level)
-        assertTrue(access.first { it.agent.name == "Operator" }.hasTools)
-        assertFalse(access.first { it.agent.name == "Writer" }.hasTools, "the Writer has no folder tools switched on")
-
-        // A grant for one task, from an answer to a request, also ends when access is taken away.
-        app.permissions.insert(
-            PermissionGrant(GrantId("grt_task"), operator, OperatorCapabilities.FOLDERS_WRITE, constraint, GrantScope.TASK, TaskId("tsk_1"), RequestId("req_1"), app.clock.current),
-        )
-        assertEquals("Also allowed for a task in progress (see Allowed).", vm.uiState.value.folders.single().agents.first { it.agent.name == "Operator" }.note)
-        vm.setAccess(folderId, operator, AccessLevel.READ)
-        assertEquals(setOf(OperatorCapabilities.FOLDERS_READ), capabilities())
+        app.permissions.insert(PermissionGrant(GrantId("grt_old"), operator, OperatorCapabilities.FOLDERS_WRITE, constraint, GrantScope.ALWAYS, grantedAt = app.clock.current))
         vm.setAccess(folderId, operator, AccessLevel.NONE)
         assertEquals(emptySet(), capabilities())
         assertEquals("No access any more. Its permissions for this folder were removed.", vm.uiState.value.message?.text)
     }
 
     @Test
-    fun `read-only and removal go through the owner's folder service, which narrows first`() = runTest(mainRule.dispatcher) {
+    fun `read-only and removal go through the owner's folder service, which removes old grants first`() = runTest(mainRule.dispatcher) {
         val app = started()
         app.folderAccess.pickable["content://tree/documents"] = "Documents"
         val vm = folders(app)
         vm.add("content://tree/documents")
         val folderId = vm.uiState.value.folders.single().id
-        vm.setAccess(folderId, app.id("Operator"), AccessLevel.CHANGE)
+        // A grant an earlier version stored for this folder.
+        app.permissions.insert(
+            PermissionGrant(GrantId("grt_old"), app.id("Operator"), OperatorCapabilities.FOLDERS_WRITE, CapabilityConstraint.Folder(folderId), GrantScope.ALWAYS, grantedAt = app.clock.current),
+        )
 
         vm.setReadOnly(folderId, true)
         assertTrue(vm.uiState.value.folders.single().readOnly)
@@ -306,9 +304,6 @@ class ToolsViewModelsTest {
         assertEquals(emptyList(), app.permissions.observeAll().first())
         assertTrue("releaseAccess content://tree/documents" in app.folderAccess.calls)
         assertTrue(app.activityLog.all.any { it.title == "Folder removed: Documents" })
-
-        vm.setAccess(folderId, app.id("Operator"), AccessLevel.READ)
-        assertEquals("That folder was removed.", vm.uiState.value.message?.text, "the folder service refuses a removed folder")
     }
 
     // --- Phase 6: another app's storage, pick-up rules switched off (Folders), Android switching screen control off (D7) ---
@@ -638,11 +633,11 @@ class ToolsViewModelsTest {
         assertFalse(vm.uiState.value.ready)
         vm.resume()
         assertFalse(app.screen.stopped.value)
-        assertEquals("Resumed. Agents can use the authorised apps again, with your permission.", vm.uiState.value.message?.text)
+        assertEquals("Resumed. Agents can use the authorised apps again.", vm.uiState.value.message?.text)
     }
 
     @Test
-    fun `authorising an installed app records its certificate, and protected apps and unreadable certificates are refused`() = runTest(mainRule.dispatcher) {
+    fun `authorising an installed app records its certificate, Settings can be chosen, and the lock screen and unreadable certificates are refused`() = runTest(mainRule.dispatcher) {
         val app = started()
         app.installSampleApps()
         app.certificates["org.example.notes"] = "12".repeat(32)
@@ -651,9 +646,8 @@ class ToolsViewModelsTest {
         vm.openPicker()
         val picker = assertNotNull(vm.uiState.value.picker)
         assertEquals(listOf("Notes", "Settings", "Terminal"), picker.apps.map { it.label })
-        val settings = picker.apps.first { it.packageName == "com.android.settings" }
-        assertFalse(settings.selectable)
-        assertEquals("Never operated: it can change the phone's security", settings.note)
+        // Owner decision of 5 December 2026: the Settings app can be operated; its dangerous pages ask the owner first.
+        assertTrue(picker.apps.first { it.packageName == "com.android.settings" }.selectable)
 
         vm.authorise("org.example.notes", "Notes")
         assertNull(vm.uiState.value.picker, "the picker closes")
@@ -671,39 +665,37 @@ class ToolsViewModelsTest {
             vm.uiState.value.message?.text,
         )
         assertNull(app.operatorApps.get("org.example.terminal"))
-        vm.authorise("com.android.settings", "Settings")
-        assertEquals("Settings is never operated by agents: it can change the phone's security.", vm.uiState.value.message?.text)
+        // The lock screen stays protected: never operated.
+        vm.authorise("com.android.systemui", "System UI")
+        assertNull(app.operatorApps.get("com.android.systemui"))
+        assertTrue("never operated" in vm.uiState.value.message?.text.orEmpty(), vm.uiState.value.message?.text)
     }
 
-    /** Review 5, P4: every authorised app asks before every action until the owner chooses to be asked less. */
+    /** Owner decision of 5 December 2026: one rule for every app, no per-app choice. An old stored choice changes nothing. */
     @Test
-    fun `an authorised app asks before every action until the owner chooses fewer questions, and can go back`() = runTest(mainRule.dispatcher) {
+    fun `every authorised app follows one rule, and an old per-app choice changes nothing`() = runTest(mainRule.dispatcher) {
         val app = started()
         app.installSampleApps()
         app.certificates["org.example.notes"] = "12".repeat(32)
         val vm = screen(app)
         vm.authorise("org.example.notes", "Notes")
-        assertEquals(ScreenActionPolicy.ASK_EVERY_ACTION, vm.uiState.value.apps.single().policy)
-        assertEquals(ScreenActionPolicy.ASK_EVERY_ACTION, app.operatorApps.get("org.example.notes")?.policy)
 
         vm.setPolicy("org.example.notes", ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY)
-        assertEquals("Only actions recognised as buying, sending, deleting and similar ask you first in Notes now.", vm.uiState.value.message?.text)
-        assertEquals(ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY, vm.uiState.value.apps.single().policy)
-        assertEquals(ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY, app.operatorApps.get("org.example.notes")?.policy)
-
+        assertEquals(ScreenPolicyText.rule("Notes"), vm.uiState.value.message?.text)
         vm.setPolicy("org.example.notes", ScreenActionPolicy.ASK_EVERY_ACTION)
-        assertEquals("Every action in Notes asks you first now.", vm.uiState.value.message?.text)
-        assertEquals(ScreenActionPolicy.ASK_EVERY_ACTION, app.operatorApps.get("org.example.notes")?.policy)
+        assertEquals(ScreenPolicyText.rule("Notes"), vm.uiState.value.message?.text, "the same rule, whatever was stored")
         vm.setPolicy("org.example.gone", ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY)
         assertEquals("That app is not authorised any more.", vm.uiState.value.message?.text)
-        // The owner is told plainly what the fewer questions can miss.
-        val relaxed = ScreenPolicyText.description(ScreenActionPolicy.ASK_CONSEQUENTIAL_ONLY, "Notes")
-        assertTrue("can be missed" in relaxed && "Other actions in Notes run without asking" in relaxed, relaxed)
-        assertTrue("Every tap, typing, scroll, Back and Home" in ScreenPolicyText.description(ScreenActionPolicy.ASK_EVERY_ACTION, "Notes"))
+        // The owner is told plainly what asks, and what can be missed.
+        val rule = ScreenPolicyText.rule("Notes")
+        assertTrue("without asking you" in rule && "sending a message, calling, buying or paying" in rule && "can be missed" in rule, rule)
+        assertTrue("Password fields are never typed into" in rule)
     }
 
     @Test
-    fun `who may see or use an app is kept as standing grants for that app, and withdrawing revokes them`() = runTest(mainRule.dispatcher) {
+    fun `an authorised app needs no per-agent choice, and withdrawing it removes old grants for it`() = runTest(mainRule.dispatcher) {
+        // Owner decision of 5 December 2026: every agent with the screen tools may use an authorised app; nothing is given
+        // per agent. Withdrawing the app still removes the grants an earlier version stored for it.
         val app = started()
         app.installSampleApps()
         app.certificates["org.example.notes"] = "12".repeat(32)
@@ -712,10 +704,11 @@ class ToolsViewModelsTest {
         val operator = app.id("Operator")
 
         vm.setAccess("org.example.notes", operator, AccessLevel.CHANGE)
-        val grants = app.permissions.observeAll().first()
-        assertEquals(setOf(OperatorCapabilities.SCREEN_READ, OperatorCapabilities.SCREEN_OPERATE), grants.map { it.capability }.toSet())
-        assertTrue(grants.all { it.constraint == CapabilityConstraint.App("org.example.notes") && it.scope == GrantScope.ALWAYS })
-        assertEquals(AccessLevel.CHANGE, vm.uiState.value.apps.single().agents.first { it.agent.name == "Operator" }.level)
+        assertTrue("already allowed for every agent" in vm.uiState.value.message?.text.orEmpty(), vm.uiState.value.message?.text)
+        assertEquals(emptyList(), app.permissions.observeAll().first())
+        app.permissions.insert(
+            PermissionGrant(GrantId("grt_old"), operator, OperatorCapabilities.SCREEN_OPERATE, CapabilityConstraint.App("org.example.notes"), GrantScope.ALWAYS, grantedAt = app.clock.current),
+        )
 
         vm.withdraw("org.example.notes")
         assertEquals("Removed. Every permission for it was removed too, and no agent can operate it.", vm.uiState.value.message?.text)
@@ -754,8 +747,9 @@ class ToolsViewModelsTest {
             .also { it.uiState.activeIn(backgroundScope) }
 
     @Test
-    fun `U1 - once the owner gave the permission directly, the refused request's card no longer says its calls are refused, nor offers to let it ask again`() = runTest(mainRule.dispatcher) {
-        // The verifier's case: a folder permission refused, then given in Tools > Folders within the ten minutes.
+    fun `U1 - a refused permission's card never says its calls are refused, as a refusal holds nothing back`() = runTest(mainRule.dispatcher) {
+        // Owner decision of 5 December 2026: a refusal holds nothing back any more, so a refused permission's card never
+        // says its calls are refused, nor offers to let it ask again. It stays in the history as a refusal.
         val app = started()
         val operator = app.id("Operator")
         val folder = CapabilityConstraint.Folder(FolderId("fld_documents"))
@@ -764,33 +758,20 @@ class ToolsViewModelsTest {
             samplePermission(operator, agentName = "Operator", id = "req_folder", createdAt = t0, minutes = 240)
                 .copy(capability = OperatorCapabilities.FOLDERS_WRITE, constraint = folder, toolId = ToolId("folders.write"), targetLabel = "Documents", dataGoesTo = null),
         )
-        app.raise(samplePermission(operator, agentName = "Operator", id = "req_web", createdAt = t0, minutes = 240))
         app.graph.ownerRequests.deny(RequestId("req_folder"))
-        app.graph.ownerRequests.deny(RequestId("req_web"))
         val decided = app.ownerRequestStore.get(RequestId("req_folder"))!!.decidedAt!!
-        // The test clock jumps ahead on every read: every step below is set to a moment within the ten minutes.
         app.clock.current = decided + 1_000
         val vm = requests(app)
         fun shown(id: String) = vm.uiState.value.requests.first { it.id.value == id }
-        val held = assertNotNull(shown("req_folder").askAgain, "refused and nothing given: its agent is held")
-        assertTrue(held.canLetAskAgain && "refused without asking you" in held.text, held.text)
 
-        // What Tools > Folders does when the owner switches the agent on for the folder.
-        app.clock.current = decided + 60_000
-        val given = app.graph.ownerGrants.grant(operator, OperatorCapabilities.FOLDERS_WRITE, folder)
-        val grant = assertNotNull((given as? com.aicontrolcenter.core.operator.OwnerResult.Done)?.value, given.toString())
-        assertNull(shown("req_folder").askAgain, "the agent's calls run now: the card says neither that they are refused nor offers \"Let it ask again\"")
+        assertNull(shown("req_folder").askAgain, "nothing is held back")
         assertEquals("Denied", shown("req_folder").status.text, "the refusal stays in the history as a refusal")
-        assertNotNull(shown("req_web").askAgain, "the other permission it was refused is still held")
-
-        // The owner takes the permission away again within the ten minutes: the refusal holds once more, and the card says so.
-        app.clock.current = decided + 120_000
-        assertTrue(app.graph.ownerGrants.revoke(grant.id))
-        assertTrue(assertNotNull(shown("req_folder").askAgain).canLetAskAgain)
     }
 
     @Test
-    fun `B2 - in the history a refused permission offers to let its agent ask again, and doing so ends the wait`() = runTest(mainRule.dispatcher) {
+    fun `B2 - the history offers nothing after a refusal, and still shows an agent let ask again earlier`() = runTest(mainRule.dispatcher) {
+        // Owner decision of 5 December 2026: nothing is held back after a refusal, so nothing is offered. An agent an earlier
+        // version let ask again is still shown as such.
         val app = started()
         val operator = app.id("Operator")
         app.raise(samplePermission(operator, agentName = "Operator", id = "req_refused", createdAt = app.clock.current, minutes = 240))
@@ -798,26 +779,22 @@ class ToolsViewModelsTest {
         app.raise(samplePermission(app.id("Researcher"), id = "req_waiting", createdAt = app.clock.current, minutes = 240))
         app.graph.ownerRequests.deny(RequestId("req_refused"))
         app.graph.ownerRequests.deny(RequestId("req_denied_approval"))
-        // The test clock jumps ahead on every read: back to just after the refusal, so the ten minutes are not over.
         app.clock.current = app.ownerRequestStore.get(RequestId("req_refused"))!!.decidedAt!! + 1_000
         val vm = requests(app)
         fun shown(id: String) = vm.uiState.value.requests.first { it.id.value == id }
 
-        assertTrue(assertNotNull(shown("req_refused").askAgain).canLetAskAgain)
-        assertNull(shown("req_denied_approval").askAgain, "an approval is always put to the owner again")
+        assertNull(shown("req_refused").askAgain)
+        assertNull(shown("req_denied_approval").askAgain)
         assertNull(shown("req_waiting").askAgain)
 
         vm.letAskAgain(RequestId("req_refused"))
-        assertEquals("Operator can ask again. Its next call or request for this permission is put to you.", vm.uiState.value.message?.text)
         val opened = assertNotNull(shown("req_refused").askAgain)
         assertFalse(opened.canLetAskAgain)
         assertTrue(opened.text.startsWith("You let Operator ask again ("), opened.text)
-        assertNull(app.ownerRequestStore.lastRefusal(operator, OperatorCapabilities.WEB_READ, CapabilityConstraint.None, 0))
         assertTrue(app.permissions.observeAll().first().isEmpty(), "nothing was given")
         vm.messageShown()
         assertNull(vm.uiState.value.message)
 
-        // Not a refused permission: said, nothing changes.
         vm.letAskAgain(RequestId("req_waiting"))
         assertEquals("Only a permission you refused keeps an agent from asking again.", vm.uiState.value.message?.text)
         assertNull(app.ownerRequestStore.get(RequestId("req_waiting"))?.askAgainAt)

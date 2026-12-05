@@ -48,7 +48,7 @@ class ScreenActionSafetyTest {
     private val f = OperatorFixture(initialScreen = transfer)
 
     @Test
-    fun `an app asks before every tap, typing, scroll, Back and Home by default, with the whole window shown`() = runTest {
+    fun `an app once set to ask before every action asks only before sending or paying, with the whole window shown`() = runTest {
         f.authorise(pkg, "Pay", ScreenActionPolicy.ASK_EVERY_ACTION)
         f.authorise("com.android.launcher3", "Home")
         val calls = listOf(
@@ -60,13 +60,16 @@ class ScreenActionSafetyTest {
         )
         for ((id, args) in calls) {
             val a = f.assess(id, *args)
-            assertRisk(RiskLevel.CONSEQUENTIAL, a)
-            assertTrue("Asked because \"Pay\" ($pkg) is set to ask you before every action." in a.preview, a.preview)
-            // The owner sees the whole window: its title, the payee, the fields and every other text.
-            assertTrue("window \"Transfer\"" in a.preview && "TextView: \"To: Alice Smith (alice@bank)\"" in a.preview, a.preview)
-            assertTrue("Field \"Amount\" contains: \"20.00\"" in a.preview, a.preview)
-            assertTrue("May send data off this phone through \"Pay\" ($pkg)." in a.preview, a.preview)
+            assertRisk(RiskLevel.MODIFYING, a)
+            assertNull(a.ask, a.preview)
         }
+        // "Send money" moves money: it asks, and the owner sees the whole window: its title, the payee, the fields.
+        val send = f.assess("screen.tap", "exact_text" to "Send money")
+        assertRisk(RiskLevel.CONSEQUENTIAL, send)
+        assertNotNull(send.ask)
+        assertTrue("window \"Transfer\"" in send.preview && "TextView: \"To: Alice Smith (alice@bank)\"" in send.preview, send.preview)
+        assertTrue("Field \"Amount\" contains: \"20.00\"" in send.preview, send.preview)
+        assertTrue("May send data off this phone through \"Pay\" ($pkg)." in send.preview, send.preview)
         // Reading, waiting and screenshots do not act, so they do not ask.
         assertRisk(RiskLevel.SAFE, f.assess("screen.read"))
         assertRisk(RiskLevel.SAFE, f.assess("screen.wait_for", "text" to "Details"))
@@ -77,7 +80,7 @@ class ScreenActionSafetyTest {
     }
 
     @Test
-    fun `an ordinary tap assessed while the app asked only before consequential actions is refused once the owner makes it ask every time`() = runTest {
+    fun `changing the old per-app setting changes nothing - an ordinary tap runs`() = runTest {
         f.authorise(pkg, "Pay")
         val args = json("exact_text" to "Details")
         val tap = f.tool("screen.tap")
@@ -85,29 +88,33 @@ class ScreenActionSafetyTest {
         assertRisk(RiskLevel.MODIFYING, assessment)
         f.operatorApps.upsert(f.operatorApps.get(pkg)!!.copy(policy = ScreenActionPolicy.ASK_EVERY_ACTION))
         val outcome = tap.execute(args, f.context, assessment)
-        assertFalse(outcome.ok)
-        assertTrue("ask before every action" in outcome.content, outcome.content)
-        assertTrue(taps.isEmpty())
+        assertTrue(outcome.ok, outcome.content)
+        assertEquals(1, taps.size)
     }
 
-    /** P4b and the triage's P4x: OK in a delete dialog, Empty trash, a ride request, OAuth Allow, a slider, a code field, Continue under a purchase title. */
+    /** P4b and the triage's P4x, under the owner's rule of 5 December 2026: what buys or pays asks, the rest does not. */
     @Test
-    fun `controls the first word list missed ask even where the owner chose fewer questions`() = runTest {
+    fun `controls that buy or pay ask wherever they are, and deleting or signing in do not`() = runTest {
         val gallery = "com.example.gallery"
-        val screens = listOf(
-            FakeScreen(gallery, "Delete 248 photos?", listOf(FakeControl(text = "Cancel", nodeKey = "c"), FakeControl(text = "OK", nodeKey = "ok", context = "Delete 248 photos?"))),
-            FakeScreen(gallery, "Trash", listOf(FakeControl(text = "Empty trash", nodeKey = "e"))),
-            FakeScreen(gallery, "Ride", listOf(FakeControl(text = "Request Lyft XL", nodeKey = "r"))),
-            FakeScreen(gallery, "Sign in", listOf(FakeControl(text = "Allow", nodeKey = "a", context = "Example App wants to access your Google Account"))),
+        val asking = listOf(
             FakeScreen(gallery, "Confirm purchase of 3 items for 249.00", listOf(FakeControl(text = "Continue", nodeKey = "go"))),
             FakeScreen(gallery, "Basket", listOf(FakeControl(role = "TextView", text = "Total: €249.00", clickable = false, nodeKey = "t"), FakeControl(text = "Done", nodeKey = "d"))),
         )
+        val plain = listOf(
+            FakeScreen(gallery, "Delete 248 photos?", listOf(FakeControl(text = "Cancel", nodeKey = "c"), FakeControl(text = "OK", nodeKey = "ok", context = "Delete 248 photos?"))),
+            FakeScreen(gallery, "Trash", listOf(FakeControl(text = "Empty trash", nodeKey = "e"))),
+            FakeScreen(gallery, "Sign in", listOf(FakeControl(text = "Allow", nodeKey = "a", context = "Example App wants to access your Google Account"))),
+        )
         f.authorise(gallery, "Gallery")
-        for (s in screens) {
+        for (s in asking) {
             f.screen.screen = s
-            val target = s.controls.last().text!!
-            val a = f.assess("screen.tap", "exact_text" to target)
+            val a = f.assess("screen.tap", "exact_text" to s.controls.last().text!!)
             assertRisk(RiskLevel.CONSEQUENTIAL, a)
+            assertEquals(com.aicontrolcenter.core.tools.OwnerAsk.PAYMENT, a.ask, a.preview)
+        }
+        for (s in plain) {
+            f.screen.screen = s
+            assertRisk(RiskLevel.MODIFYING, f.assess("screen.tap", "exact_text" to s.controls.last().text!!))
         }
         f.screen.screen = FakeScreen(
             gallery, "Pay",
@@ -121,7 +128,7 @@ class ScreenActionSafetyTest {
         assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("screen.scroll", "direction" to "right"))
         val read = f.ok("screen.read").data!!.jsonObject.getValue("snapshot").jsonPrimitive.long
         assertRisk(RiskLevel.CONSEQUENTIAL, f.assess("screen.type", "snapshot" to read, "element" to 2, "text" to "481516"))
-        // A plain "OK" on a screen that asks for nothing consequential stays an ordinary tap.
+        // A plain "OK" on a screen that asks for nothing stays an ordinary tap.
         f.screen.screen = FakeScreen(gallery, "Photos", listOf(FakeControl(role = "TextView", text = "Swipe left for the next photo", clickable = false, nodeKey = "h"), FakeControl(text = "OK", nodeKey = "ok")))
         assertRisk(RiskLevel.MODIFYING, f.assess("screen.tap", "exact_text" to "OK"))
     }

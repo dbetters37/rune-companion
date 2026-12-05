@@ -7,6 +7,7 @@ import com.aicontrolcenter.core.ProviderId
 import com.aicontrolcenter.core.ToolId
 import com.aicontrolcenter.core.agents.AgentAvailability
 import com.aicontrolcenter.core.agents.AgentProfile
+import com.aicontrolcenter.core.agents.UnavailableReason
 import com.aicontrolcenter.core.llm.ChatMessage
 import com.aicontrolcenter.core.llm.LlmException
 import com.aicontrolcenter.core.localbrain.OnPhoneModels
@@ -56,7 +57,13 @@ internal sealed interface Readiness {
      * which passes by itself: the work waits for it ([provider] names it) instead of failing or moving to an agent
      * farther from the phone (rule 25). Every other reason is the owner's to fix.
      */
-    data class NotReady(val reason: String, val transient: Boolean = false, val provider: ProviderSide? = null) : Readiness
+    data class NotReady(
+        val reason: String,
+        val transient: Boolean = false,
+        val provider: ProviderSide? = null,
+        /** Only Local-only mode stops it: its model would send data off the phone. The objective pauses and says so once. */
+        val localOnly: Boolean = false,
+    ) : Readiness
 
     /** The provider an agent's primary model is on, for a wait's status line and its re-check. */
     data class ProviderSide(val id: ProviderId, val name: String, val locality: Locality)
@@ -107,6 +114,7 @@ internal class StepRunner(
                     "${entry.profile.name} cannot run right now. ${availability.detail}",
                     transient = availability.reason.isTransient && provider != null,
                     provider = provider?.let { Readiness.ProviderSide(it.id, it.name, it.effectiveLocality) },
+                    localOnly = availability.reason == UnavailableReason.BLOCKED_BY_LOCAL_ONLY_MODE,
                 )
             }
             is AgentAvailability.Ready -> {
@@ -186,7 +194,7 @@ internal class StepRunner(
                 if (text.isEmpty()) failed(StepEnd.FAILED, run.notice ?: "The answer was cut off.")
                 else StepResult(StepEnd.SUCCESS, "$text\n\n[$TRUNCATED_NOTE]", null, null, usage, run.produced, run.modelName)
             RunEnd.TIMED_OUT -> failed(StepEnd.TIMED_OUT, run.notice ?: "The task ran out of time.")
-            RunEnd.MODEL_CALL_LIMIT, RunEnd.TOOL_CALL_LIMIT -> failed(StepEnd.FAILED, run.notice ?: "A limit stopped the task.", run.notice)
+            RunEnd.MODEL_CALL_LIMIT, RunEnd.TOOL_CALL_LIMIT, RunEnd.STUCK -> failed(StepEnd.FAILED, run.notice ?: "A limit stopped the task.", run.notice)
             RunEnd.FAILED -> failed(StepEnd.FAILED, "${ready.agent.name} could not work: ${run.notice ?: "the model call failed."}")
             RunEnd.REFUSED, RunEnd.STOPPED_BY_OWNER -> failed(StepEnd.FAILED, run.notice ?: "The run was stopped.")
         }

@@ -114,16 +114,17 @@ internal object BulkRule {
             RecentFileChanges.Scope.AGENT -> "by ${context.agent.name} within $MINUTES minutes, counted across its tasks"
             RecentFileChanges.Scope.OBJECTIVE -> "within $MINUTES minutes by the agents working on this objective"
         }
-        return "You are asked because this makes more than $LIMIT existing files replaced, edited or removed $who " +
-            "(${before} before this call, ${OperatorText.count(files, "file")} in it)."
+        return "Many changes: this makes more than $LIMIT existing files replaced, edited or removed $who " +
+            "(${before} before this call, ${OperatorText.count(files, "file")} in it). It runs without asking; the log shows it."
     }
 
     /**
-     * Counts the call's [files] right before it acts. Null to go on; otherwise why it must not
-     * run: other calls filled the window since it was assessed, and the owner did not approve it.
+     * Counts the call's [files] right before it acts. Since 5 December 2026 many changes no longer ask the owner (the
+     * owner's rule, OwnerAskRules), so the count only marks the log and this always lets the call go on (null).
      */
-    fun take(d: OperatorToolDependencies, context: ToolContext, files: Int, assessed: RiskLevel): String? =
-        if (d.recentChanges.take(key(context), files, d.clock.now(), approved = assessed == RiskLevel.CONSEQUENTIAL)) null
-        else "Nothing was done: since this call was checked, enough other files were changed that it now makes more than " +
-            "$LIMIT within $MINUTES minutes, which needs the owner's approval. Call it again to ask."
+    @Suppress("UNUSED_PARAMETER")
+    fun take(d: OperatorToolDependencies, context: ToolContext, files: Int, assessed: RiskLevel): String? {
+        d.recentChanges.take(key(context), files, d.clock.now(), approved = true)
+        return null
+    }
 }

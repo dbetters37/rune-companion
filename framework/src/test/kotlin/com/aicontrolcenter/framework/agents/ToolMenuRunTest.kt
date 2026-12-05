@@ -155,31 +155,27 @@ class ToolMenuRunTest {
 
     @Test
     fun `a tool reached through the menu is authorised exactly as without one`() = runBlocking<Unit> {
-        // The same call, by an agent offered a menu and by one offered its only tool directly: the broker asks the same question.
-        suspend fun requestRaisedBy(agent: AgentProfile, opens: Boolean): OwnerRequest {
+        // The same call, by an agent offered a menu and by one offered its only tool directly: both run without asking
+        // (a workspace write is not one of the three things the owner is asked about), and both are logged the same way.
+        suspend fun runBy(agent: AgentProfile, opens: Boolean): String {
             val client = ScriptedLlmClient { _, index ->
                 when {
                     opens && index == 0 -> ScriptStep.Calls(listOf(open("c1", "workspace")))
                     index <= (if (opens) 1 else 0) -> ScriptStep.Calls(listOf(call("c2", "workspace_write", "path" to "a.txt", "content" to "A")))
-                    else -> ScriptStep.Reply("Asked.")
+                    else -> ScriptStep.Reply("Written.")
                 }
             }
             val model = world.serve(client)
-            val run = async { world.runner.run(AgentRunRequest(agent, model.id, listOf(ChatMessage.user("Write a.txt")))) }
-            val pending = world.requests.observePending().first { it.isNotEmpty() }.single()
-            world.ownerRequests.deny(pending.id)
-            assertEquals(RunEnd.COMPLETED, run.await().end)
+            val run = world.runner.run(AgentRunRequest(agent, model.id, listOf(ChatMessage.user("Write a.txt"))))
+            assertEquals(RunEnd.COMPLETED, run.end)
             assertTrue(namesIn(client.requests.first()).contains(ToolMenu.FUNCTION_NAME) == opens)
-            return pending
+            assertTrue(world.requests.observePending().first().isEmpty(), "nothing waits for the owner")
+            return resultOf(run.produced, "c2")
         }
-        val withMenu = requestRaisedBy(operator(), opens = true)
-        val direct = requestRaisedBy(operator(setOf(ToolId("workspace.write")), name = "Writer of files"), opens = false)
-
-        assertEquals(OwnerRequestKind.PERMISSION, withMenu.kind)
-        for (field in listOf<(OwnerRequest) -> Any?>({ it.kind }, { it.capability }, { it.constraint }, { it.risk }, { it.summary }, { it.toolId }, { it.details })) {
-            assertEquals(field(direct), field(withMenu))
-        }
-        assertFalse(operatorTools.file("a.txt").exists(), "refused by the owner both times")
+        val withMenu = runBy(operator(), opens = true)
+        val direct = runBy(operator(setOf(ToolId("workspace.write")), name = "Writer of files"), opens = false)
+        for (result in listOf(withMenu, direct)) assertFalse(result.startsWith("Refused") || "permission" in result, result)
+        assertTrue(operatorTools.file("a.txt").exists(), "written both times, without asking")
     }
 
     @Test

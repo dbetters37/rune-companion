@@ -40,6 +40,11 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
             val ready = when (val readiness = ctx.prepareChecked(directorId)) {
                 is Readiness.Ready -> readiness
                 is Readiness.NotReady -> {
+                    // Local-only mode stops the Director's cloud model: the objective pauses and says so once.
+                    if (readiness.localOnly) {
+                        ctx.pauseForLocalOnly(rt, "The Director cannot plan: ${readiness.reason}.")
+                        return false
+                    }
                     if (!readiness.transient) return failObjective(rt, "The Director cannot plan: ${readiness.reason}.")
                     if (!waitToPlan(rt, ProviderWaits.named(readiness.provider, "The provider"), null)) return false
                     continue
@@ -108,10 +113,11 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         }
         val reviewOn = objective.options?.reviewResults ?: true
         val notes = ctx.ownerNotes(planning.id).map { it.id.value to it.body }
-        // A Director on a model on this phone plans from the short brief, without tools, under the owner's cap for such plans.
+        // A Director on a model on this phone plans from the short brief, without tools. No count of tasks for any model
+        // (the owner's decision of 5 December 2026): only a number the owner set on the objective itself.
         val onPhone = ready.onPhone
         val tools = StepRunner.offersTools(ready)
-        val planCap = if (onPhone) minOf(settings.onPhoneLimits.maxPlanTasks, limits.maxTasks).coerceAtLeast(1) else limits.maxTasks
+        val planCap = limits.maxTasks
         val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)
         val budget = ctx.steps.briefBudget(ready, tools = tools)
         var prompt = if (onPhone) ctx.briefs.planOnPhone(planning, roster, ready.agent.name, planCap, reviewOn, budget, notes)
@@ -161,9 +167,9 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
                 prompt = ctx.briefs.planCorrection(problems, planCap)
             }
         }
-        // A model on this phone that answered but could not write a usable plan twice still gets the work done: as one task.
-        // (A Director whose model call failed is another matter: the work would fail the same way.)
-        if (onPhone && answered) {
+        // A Director that answered but could not write a usable plan twice still gets the work done: as one task, for every
+        // model. (A Director whose model call failed is another matter: the work would fail the same way.)
+        if (answered) {
             val why = StoredText.capChars(problems.joinToString(" "), StoredText.MAX_REASON_CHARS)
             ctx.journal.warn(planning.rootId, planning, ONE_TASK_PLAN, "The Director could not produce a usable plan ($why), so the objective is done as one task.", directorId)
             return Planned.Done(store(rt, planning, directorId, oneTaskPlan(planning, reviewOn), reviewOn, limits.maxTasks))
@@ -191,6 +197,10 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
     private suspend fun store(rt: ObjectiveRuntime, objective: TaskRecord, directorId: AgentId, plan: ObjectivePlan, reviewOn: Boolean, maxTasks: Int): Boolean {
         val snapshot = ctx.directory.snapshot()
         val team = snapshot.agents
+        val blockedByLocalOnly = team.any {
+            (it.availability as? com.aicontrolcenter.core.agents.AgentAvailability.Unavailable)?.reason ==
+                com.aicontrolcenter.core.agents.UnavailableReason.BLOCKED_BY_LOCAL_ONLY_MODE
+        }
         val load = ctx.runtimes.loads().toMutableMap()
         val idsByKey = plan.tasks.associate { it.key to ctx.ids.taskId() }
         val base = ctx.clock.now()
@@ -208,9 +218,15 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
                     load[selection.agent.id] = (load[selection.agent.id] ?: 0) + 1
                     record.copy(assignee = selection.agent.id, statusDetail = "Assigned to ${selection.agent.name}: ${selection.why}.")
                 }
-                is Selection.NoneSuitable -> record.copy(
-                    status = TaskStatus.FAILED, error = "No suitable agent: ${selection.reason}.", statusDetail = "No suitable agent: ${selection.reason}.", finishedAt = at,
-                )
+                // Local-only mode keeps the team's models off: the task waits, unassigned, and its turn pauses the objective
+                // once with what to do (WorkSteps), using no attempt; it is not failed for it.
+                is Selection.NoneSuitable -> if (blockedByLocalOnly) {
+                    record.copy(statusDetail = "Waits: Local-only mode is on.")
+                } else {
+                    record.copy(
+                        status = TaskStatus.FAILED, error = "No suitable agent: ${selection.reason}.", statusDetail = "No suitable agent: ${selection.reason}.", finishedAt = at,
+                    )
+                }
             }
         }
         val synthesisAt = base + works.size

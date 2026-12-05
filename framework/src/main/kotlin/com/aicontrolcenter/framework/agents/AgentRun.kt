@@ -134,9 +134,15 @@ enum class RunEnd {
 
     /** The provider declined or filtered the reply. */
     REFUSED,
+    /** A model-call limit the caller set for this run ([RunLimits.maxModelCalls]); the framework sets none. */
     MODEL_CALL_LIMIT,
+
+    /** A tool-call limit the caller set for this run ([RunLimits.maxToolCalls]); the framework sets none. */
     TOOL_CALL_LIMIT,
     TIMED_OUT,
+
+    /** The stuck-loop guard: the same tool call with the same arguments got the same answer 3 times in a row. */
+    STUCK,
 
     /** A model call failed; see [AgentRunResult.error]. */
     FAILED,

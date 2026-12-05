@@ -136,7 +136,8 @@ class OperatorModelTest {
     fun `request invariants hold`() {
         val r = request()
         assertFailsWith<IllegalArgumentException> { r.copy(expiresAt = r.createdAt) }
-        assertFailsWith<IllegalArgumentException> { r.copy(status = OwnerRequestStatus.APPROVED, decidedAt = 1_100) }
+        // A permission question from before 5 December 2026, closed as allowed at start-up, carries no scope (no grant).
+        r.copy(status = OwnerRequestStatus.APPROVED, decidedAt = 1_100)
         assertFailsWith<IllegalArgumentException> { r.copy(status = OwnerRequestStatus.DENIED) }
         assertFailsWith<IllegalArgumentException> { r.copy(decidedAt = 1_100) }
         assertFailsWith<IllegalArgumentException> { r.copy(status = OwnerRequestStatus.DENIED, decidedAt = 1_100, decisionScope = GrantScope.ONCE) }
@@ -158,12 +159,13 @@ class OperatorModelTest {
     }
 
     @Test
-    fun `operator capabilities are unique, and only reading the workspace is granted by default`() {
+    fun `operator capabilities are unique, and every one is granted by default`() {
         val all = OperatorCapabilities.all
         assertEquals(14, all.size)
         assertEquals(all.size, all.map { it.capability }.toSet().size)
         assertTrue(all.none { it.capability in Capabilities.builtIn.map { b -> b.capability } })
-        assertEquals(listOf(OperatorCapabilities.WORKSPACE_READ), all.filter { it.grantedByDefault }.map { it.capability })
+        // Since 5 December 2026 agents need no permission: only messages, payments and dangerous settings ask (OwnerAskRules).
+        assertEquals(all.map { it.capability }, all.filter { it.grantedByDefault }.map { it.capability })
         assertEquals(setOf(OperatorCapabilities.FOLDERS_READ, OperatorCapabilities.FOLDERS_WRITE), all.filter { it.constrainedBy == ConstraintKind.FOLDER }.map { it.capability }.toSet())
         assertEquals(setOf(OperatorCapabilities.SCREEN_READ, OperatorCapabilities.SCREEN_OPERATE), all.filter { it.constrainedBy == ConstraintKind.APP }.map { it.capability }.toSet())
         assertTrue(all.all { it.title.isNotBlank() && it.description.endsWith(".") })
@@ -285,7 +287,9 @@ class OperatorModelTest {
     @Test
     fun `protected packages include the system screens and this app`() {
         val list = ConsequentialControls.PROTECTED_PACKAGES
-        for (p in listOf("com.android.settings", "com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+        // Settings is operable since 5 December 2026: its dangerous pages ask the owner (OwnerAskRules), the rest runs.
+        assertFalse("com.android.settings" in list)
+        for (p in listOf("com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
             "com.android.packageinstaller", "com.google.android.packageinstaller", "android")) {
             assertTrue(p in list, p)
         }
@@ -299,10 +303,12 @@ class OperatorModelTest {
         // Handlers resolved on the device are added to the static floor, never replacing it.
         val device = ProtectedPackages("com.aicontrolcenter.app", resolved = setOf("com.samsung.android.permissioncontroller"))
         assertTrue(device.isProtected("com.samsung.android.permissioncontroller"))
-        assertTrue(device.isProtected("com.android.settings"))
+        assertTrue(device.isProtected("com.android.systemui"))
+        assertFalse(device.isProtected("com.android.settings"), "the Settings app is operated; its dangerous pages ask the owner")
         assertTrue(device.isProtected("com.aicontrolcenter.app"))
         assertFalse(device.isProtected("com.example.notes"))
-        assertTrue(ConsequentialControls.PROTECTED_HANDLER_ACTIONS.containsAll(listOf("android.settings.SETTINGS", "android.intent.action.INSTALL_PACKAGE")))
+        assertTrue(ConsequentialControls.PROTECTED_HANDLER_ACTIONS.contains("android.intent.action.INSTALL_PACKAGE"))
+        assertFalse(ConsequentialControls.PROTECTED_HANDLER_ACTIONS.contains("android.settings.SETTINGS"))
     }
 
     @Test

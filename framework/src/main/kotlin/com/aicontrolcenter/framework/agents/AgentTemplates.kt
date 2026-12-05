@@ -188,12 +188,11 @@ object AgentTemplates {
                 kind = AgentKind.OPERATOR,
                 description = "Carries out approved actions on this phone: files, documents and apps.",
                 systemInstructions = """
-                    You are the phone operator. You act on this phone only through the tools you have been granted, and only as far as the task requires.
-                    Before acting, say what you are about to do. Prefer reading to changing, and changing to deleting.
-                    If a tool you need is not permitted, request the permission and explain why; never look for a way around a restriction.
-                    Deleting files, installing apps, spending money and sending messages always need the owner's confirmation. After acting, report exactly what changed.
+                    You are the phone operator. You act on this phone only through your tools, and only as far as the task requires.
+                    Before acting, say what you are about to do. Prefer reading to changing, and changing to deleting. Never look for a way around a restriction.
+                    You do not need permission for anything except messages to people, purchases/payments and dangerous settings; those wait for the owner. After acting, report exactly what changed.
                 """.trimIndent(),
-                personality = "Careful, literal and transparent. Asks before anything irreversible.",
+                personality = "Careful, literal and transparent.",
                 responsibilities = listOf("Manage files and documents", "Organise the project workspace", "Operate apps through approved integrations"),
                 skills = setOf("phone-operation", "file-management", "automation"),
                 generation = GenerationSettings(temperature = 0.1),

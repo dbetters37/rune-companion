@@ -31,6 +31,7 @@ import com.aicontrolcenter.app.ui.theme.Spacing
 import com.aicontrolcenter.app.ui.theme.StatusTone
 import com.aicontrolcenter.app.ui.theme.appColors
 import com.aicontrolcenter.core.tasks.TaskKind
+import com.aicontrolcenter.core.tasks.ObjectiveLimits
 
 /**
  * One step of the plan. Planned work carries its number; reviews and delegated work sit under
@@ -111,22 +112,25 @@ private fun StepMarker(row: PlanRowUi) {
     }
 }
 
-/** How much of each limit is used. Limits keep a runaway team from looping or spending without end. */
+/**
+ * What the objective has used, and that there is no count or time limit (the owner's decision of 5 December 2026): only a
+ * number of tasks the owner set on the objective itself is shown as "x of y". How long it has been working moves every
+ * second while it runs.
+ */
 @Composable
 internal fun LimitsCard(limits: LimitsUi, workingFor: String = "") {
     AppCard {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            KeyValueRow("Tasks", "${limits.tasksUsed} of ${limits.maxTasks}")
-            KeyValueRow("Messages", "${limits.messagesUsed} of ${limits.maxMessages}")
+            KeyValueRow("Tasks", if (ObjectiveLimits.isLimited(limits.maxTasks)) "${limits.tasksUsed} of ${limits.maxTasks}" else "${limits.tasksUsed}")
+            KeyValueRow("Messages", if (ObjectiveLimits.isLimited(limits.maxMessages)) "${limits.messagesUsed} of ${limits.maxMessages}" else "${limits.messagesUsed}")
             if (limits.noTimeLimit) {
-                // A team on this phone has no time limit (the owner's decision): say so, and how long it has been working.
                 KeyValueRow("Time limit", "none")
-                if (workingFor.isNotEmpty()) Text(workingFor, style = MaterialTheme.typography.bodyMedium)
             } else {
                 KeyValueRow("Time limit", "${limits.timeLimitMinutes} min" + (limits.endsAt?.let { " · ends $it" } ?: ""))
             }
+            if (workingFor.isNotEmpty()) Text(workingFor, style = MaterialTheme.typography.bodyMedium)
             Text(
-                "The Director stops planning, messaging or working when a limit is reached and writes the result from what exists. Change the limits in Settings.",
+                NO_LIMITS_NOTE,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = Spacing.xs),
@@ -134,3 +138,8 @@ internal fun LimitsCard(limits: LimitsUi, workingFor: String = "") {
         }
     }
 }
+
+/** What the limits card says stops work, now that there is no count or time limit. */
+internal const val NO_LIMITS_NOTE =
+    "No limit on tasks, messages or time. The team stops when you press Stop, at today's money limit for cloud models, " +
+        "or when an agent goes round in circles."

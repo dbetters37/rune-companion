@@ -1,13 +1,12 @@
 package com.aicontrolcenter.framework.operator
 
 import com.aicontrolcenter.core.AgentId
-import com.aicontrolcenter.core.operator.ConsequentialControls
 import com.aicontrolcenter.core.operator.DocResult
 import com.aicontrolcenter.core.operator.FrontState
 import com.aicontrolcenter.core.operator.GlobalAction
 import com.aicontrolcenter.core.operator.OperatorApp
+import com.aicontrolcenter.core.operator.OwnerAskRules
 import com.aicontrolcenter.core.operator.RelativePath
-import com.aicontrolcenter.core.operator.ScreenActionPolicy
 import com.aicontrolcenter.core.operator.ScreenElement
 import com.aicontrolcenter.core.operator.ScreenOperator
 import com.aicontrolcenter.core.operator.ScreenPreview
@@ -46,10 +45,10 @@ import java.util.Locale
  * is checked to be authorised and not protected; a refused call's summary holds no screen text.
  *
  * Tap, type, scroll, Back and Home act on the app, which may send data off the phone, so
- * local-only mode refuses them. Every app asks before each of them by default
- * ([ScreenActionPolicy.ASK_EVERY_ACTION]): such a call is CONSEQUENTIAL. For an app the owner set
- * to ask only before consequential actions, [ConsequentialControls] decides from the control, its
- * row and its window. A consequential call's preview shows the window's title and every text in it
+ * local-only mode refuses them. Since 5 December 2026 (the owner's rule of 27 November) they run without asking,
+ * except what [OwnerAskRules] names from the control, its row and its window: sending a message, calling or emailing,
+ * buying or paying, and the dangerous pages of Android's Settings app. The per-app setting of earlier versions
+ * (ScreenActionPolicy) is no longer read. A call that asks is CONSEQUENTIAL; its preview shows the window's title and every text in it
  * ([ScreenPreview]), read without starting a session; before it acts, the window must still show
  * exactly that (its digest is compared, which covers the whole window: also the elements a long
  * list leaves out and the end of a cut text) and the control must be the same one. A window too
@@ -65,18 +64,15 @@ internal object ScreenTools {
         ScreenRead(d), ScreenWaitFor(d), ScreenScreenshot(d), ScreenTap(d), ScreenType(d), ScreenScroll(d), ScreenBack(d), ScreenHome(d),
     )
 
-    /** The app in front, checked before anything of it is read. */
-    class Front(val packageName: String, val app: OperatorApp?, val protected: Boolean) {
+    /** The app in front, checked before anything of it is read. [settings]: Android's Settings app, whose dangerous pages ask. */
+    class Front(val packageName: String, val app: OperatorApp?, val protected: Boolean, val settings: Boolean = false) {
         val label: String get() = app?.label ?: packageName
         val constraint get() = CapabilityConstraint.App(packageName)
-
-        /** Every action in the app asks the owner (the default), rather than only consequential ones. */
-        val asksEveryTime: Boolean get() = (app?.policy ?: ScreenActionPolicy.ASK_EVERY_ACTION) == ScreenActionPolicy.ASK_EVERY_ACTION
 
         /** Why this app is not operated, or null. */
         val refusal: String?
             get() = when {
-                protected -> "$packageName is a protected app (system settings, installers, this app); agents never operate it."
+                protected -> "$packageName is a protected app (Android's permission and installer screens, the lock screen, this app); agents never operate it."
                 app == null -> "$packageName is not an app the owner authorised for screen control."
                 else -> null
             }
@@ -103,8 +99,9 @@ internal object ScreenTools {
             FrontState.Hidden -> throw ToolCallRejected(HIDDEN_WINDOW)
             FrontState.None -> throw ToolCallRejected("No app window is in front, so there is nothing to operate.")
         }
-        val protected = d.protectedPackages().isProtected(window.packageName)
-        return Front(window.packageName, if (protected) null else d.authorisedApps.get(window.packageName), protected)
+        val packages = d.protectedPackages()
+        val protected = packages.isProtected(window.packageName)
+        return Front(window.packageName, if (protected) null else d.authorisedApps.get(window.packageName), protected, packages.isSettings(window.packageName))
     }
 
     /**
@@ -154,11 +151,9 @@ internal object ScreenTools {
         return if (now == packageName) null else "the app in front changed (it is now ${now ?: "unknown"})"
     }
 
-    /** For a call assessed as not consequential: why it must now ask, because the owner set its app to ask before every action. */
-    suspend fun policyChange(d: OperatorToolDependencies, packageName: String): String? {
-        val app = d.authorisedApps.get(packageName) ?: return "the app is no longer authorised for screen control"
-        return if (app.policy == ScreenActionPolicy.ASK_EVERY_ACTION) "the owner set the app to ask before every action" else null
-    }
+    /** Why [packageName] may no longer be operated: the owner took back its authorisation meanwhile. */
+    suspend fun authorisationChange(d: OperatorToolDependencies, packageName: String): String? =
+        if (d.authorisedApps.get(packageName) == null) "the app is no longer authorised for screen control" else null
 
     /** Why [packageName]'s window no longer shows what was approved ([ScreenPreview.digest]), or null. */
     suspend fun windowChange(d: OperatorToolDependencies, packageName: String, digest: String): String? =
@@ -211,9 +206,6 @@ internal object ScreenTools {
         "The window of ${front.name()} holds more than can be read in full (over ${ScreenOperator.DIGEST_MAX_ELEMENTS} elements, or " +
             "nested too deep), so the owner could not be shown everything an approval would cover, and nothing was done. " +
             "Do not retry on this screen: go to a simpler screen of the app first, or leave this step to the owner."
-
-    /** Why an action in [front]'s app asks when the app asks before every action; null for an app that asks only before consequential ones. */
-    fun everyTime(front: Front): String? = if (front.asksEveryTime) "${front.name()} is set to ask you before every action" else null
 
     /** Where data may go when an agent acts in [front]'s app. */
     fun dataLine(front: Front): String = "May send data off this phone through ${front.name()}."
@@ -425,15 +417,15 @@ internal abstract class ScreenActingTool(
         }
 
     /**
-     * The assessment of an action in [front]'s app: CONSEQUENTIAL when [reason] is not null, else
-     * MODIFYING.
+     * The assessment of an action in [front]'s app. It waits for the owner only when [asked] is not null: the owner's
+     * rule ([OwnerAskRules]) names it a message to another person, buying or paying, or a dangerous Settings page. Then
+     * it is CONSEQUENTIAL and [ActionAssessment.ask] is set; otherwise it is MODIFYING and runs without asking.
      * - The details name the app (and [element], the control acted on, with its row), then
      *   [extra], where data may go, and why the owner is asked.
-     * - A consequential action shows the whole [window] (read now when not given): title, fields
+     * - An action that asks shows the whole [window] (read now when not given): title, fields
      *   and every text, and pins its [ScreenPreview.digest].
-     * - Before acting: the app is still in front; a MODIFYING call's app was not set meanwhile to
-     *   ask before every action; [pinned] (the control, the launcher) still holds; a consequential
-     *   call's window shows exactly what was approved.
+     * - Before acting: the app is still in front and still authorised; [pinned] (the control, the launcher) still
+     *   holds; an asked call's window shows exactly what was approved.
      * - Right after the owner answered, those checks wait for the app to be in front again
      *   ([ScreenTools.afterOwnerAnswered]).
      */
@@ -441,16 +433,16 @@ internal abstract class ScreenActingTool(
         front: ScreenTools.Front,
         summary: String,
         element: ScreenElement?,
-        reason: String?,
+        asked: OwnerAskRules.Asked?,
         extra: List<String> = emptyList(),
         window: ScreenSnapshot? = null,
         leadsTo: String? = null,
         pinned: suspend () -> String? = { null },
         act: suspend (ToolContext) -> ToolOutcome,
     ): ActionAssessment {
-        val consequential = reason != null
+        val asks = asked != null
         val shown = when {
-            !consequential -> null
+            !asks -> null
             window != null -> window
             else -> inspect(front, summary, leadsTo).let { (read, failed) -> read ?: return failed!! }
         }
@@ -459,11 +451,11 @@ internal abstract class ScreenActingTool(
             return assessment(summary, failing(ScreenTools.tooLarge(front)), constraint = front.constraint, leadsTo = leadsTo)
         }
         val digest = shown?.let(ScreenPreview::digest)
-        val where = if (element != null) ScreenPreview.details(front.label, element, shown, consequential) else ScreenPreview.windowDetails(front.label, front.packageName, shown)
-        val details = where + extra + ScreenTools.dataLine(front) + listOfNotNull(reason?.let { "Asked because $it." })
+        val where = if (element != null) ScreenPreview.details(front.label, element, shown, asks) else ScreenPreview.windowDetails(front.label, front.packageName, shown)
+        val details = where + extra + ScreenTools.dataLine(front) + listOfNotNull(asked?.let { "Asked because ${it.reason}." })
         val check: suspend () -> String? = {
             ScreenTools.frontChange(d, front.packageName)
-                ?: (if (!consequential) ScreenTools.policyChange(d, front.packageName) else null)
+                ?: ScreenTools.authorisationChange(d, front.packageName)
                 ?: pinned()
                 ?: digest?.let { ScreenTools.windowChange(d, front.packageName, it) }
         }
@@ -471,11 +463,16 @@ internal abstract class ScreenActingTool(
             summary,
             prepared(check = check, afterOwner = { ScreenTools.afterOwnerAnswered(d, front, check) }, action = act),
             details,
-            risk = if (consequential) RiskLevel.CONSEQUENTIAL else RiskLevel.MODIFYING,
+            risk = if (asks) RiskLevel.CONSEQUENTIAL else RiskLevel.MODIFYING,
             constraint = front.constraint,
             leadsTo = leadsTo,
+            ask = asked?.ask,
         )
     }
+
+    /** A call refused because it would operate this app's own page in Settings (agents never control this app). */
+    protected fun ownPage(front: ScreenTools.Front, summary: String, why: String): ActionAssessment =
+        assessment(summary, failing("$why. Agents never operate ${OwnerAskRules.OWN_APP_NAME} itself, also not through Settings."), constraint = front.constraint)
 }
 
 /** What tap and type share: find the control, classify it, and re-check it before acting. */
@@ -510,8 +507,8 @@ internal abstract class ScreenControlTool(
 /** screen.tap */
 internal class ScreenTap(d: OperatorToolDependencies) : ScreenControlTool(
     d, "screen.tap", "Tap on screen",
-    "Taps a control in the app in front, named by its number from screen_read or its exact text. The owner approves each tap, " +
-        "unless the owner set that app to ask only before buying, sending, deleting and similar.",
+    "Taps a control in the app in front, named by its number from screen_read or its exact text. Runs without asking, " +
+        "except a tap that sends a message, calls, buys or pays, or changes a dangerous setting: that waits for the owner's yes.",
     objectSchema { with(ScreenTools) { targetProps("control") } },
 ) {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
@@ -520,14 +517,11 @@ internal class ScreenTap(d: OperatorToolDependencies) : ScreenControlTool(
         val front = found.front
         val element = found.element
         val summary = "Tap ${ScreenPreview.nameOf(element)} in ${front.name()}"
-        var window: ScreenSnapshot? = null
-        val reason = ScreenTools.everyTime(front) ?: ConsequentialControls.consequentialReason(element) ?: run {
-            // "OK", "Yes", "Continue": what they answer is in the window around them.
-            if (!ConsequentialControls.isPositive(element)) return@run null
-            window = inspect(front, summary).let { (read, failed) -> read ?: return failed!! }
-            ConsequentialControls.consequentialReason(element, window)
-        }
-        return acting(front, summary, element, reason, window = window, pinned = { controlChange(found) }) { ctx ->
+        // "OK", "Yes", "Continue" and anything in Settings: what they do shows in the window around them.
+        val window = if (OwnerAskRules.needsWindow(element, front.settings)) inspect(front, summary).let { (read, failed) -> read ?: return failed!! } else null
+        if (front.settings) OwnerAskRules.ownAppIn(element, window)?.let { return ownPage(front, summary, it) }
+        val asked = OwnerAskRules.forControl(element, window, front.packageName, front.settings)
+        return acting(front, summary, element, asked, window = window, pinned = { controlChange(found) }) { ctx ->
             when (val r = d.screen.tap(ctx.agent.name, element)) {
                 is ScreenResult.Ok -> ToolOutcome.success("Tapped ${ScreenPreview.nameOf(element)}. Read the screen again to see what changed.")
                 else -> ToolOutcome.failure(ScreenTools.problem(r, "Tapping ${ScreenPreview.nameOf(element)}"))
@@ -540,8 +534,9 @@ internal class ScreenTap(d: OperatorToolDependencies) : ScreenControlTool(
 internal class ScreenType(d: OperatorToolDependencies) : ScreenControlTool(
     d, "screen.type", "Type on screen",
     "Replaces the text of an editable field in the app in front. With \"submit\": true it then presses the keyboard's action key " +
-        "(send, go, search). The owner approves each time, unless the owner set that app to ask only before consequential actions; " +
-        "pressing the action key and typing a code always ask.",
+        "(send, go, search). Runs without asking, except when it would send a message (the action key in a messaging app or a " +
+        "message field), pay (a security or one-time code), or change a dangerous setting: that waits for the owner's yes. " +
+        "Password fields are never typed into.",
     objectSchema("text") {
         with(ScreenTools) { targetProps("field") }
         stringProp("text", "The text to put in the field.")
@@ -560,10 +555,11 @@ internal class ScreenType(d: OperatorToolDependencies) : ScreenControlTool(
         val summary = "Type ${q(text)} into ${ScreenPreview.nameOf(element)} in ${front.name()}" +
             if (submit) ", then press the keyboard's action key (it may send)" else ""
         if (!element.editable) return assessment(summary, failing("${ScreenPreview.nameOf(element)} does not take text."), constraint = front.constraint)
-        val reason = ScreenTools.everyTime(front) ?: ConsequentialControls.typingReason(element)
-            ?: if (submit) "pressing the keyboard's action key may send what is typed" else null
+        val window = if (front.settings) inspect(front, summary).let { (read, failed) -> read ?: return failed!! } else null
+        if (front.settings) OwnerAskRules.ownAppIn(element, window)?.let { return ownPage(front, summary, it) }
+        val asked = OwnerAskRules.forTyping(element, submit, front.packageName, front.settings, window)
         val extra = listOfNotNull("Text to type: ${q(text)}", "Then: press the keyboard's action key.".takeIf { submit })
-        return acting(front, summary, element, reason, extra, pinned = { controlChange(found) }) { ctx ->
+        return acting(front, summary, element, asked, extra, window = window, pinned = { controlChange(found) }) { ctx ->
             when (val r = d.screen.type(ctx.agent.name, element, text, submit)) {
                 is ScreenResult.Ok -> ToolOutcome.success("Typed into ${ScreenPreview.nameOf(element)}${if (submit) " and pressed the action key" else ""}.")
                 else -> ToolOutcome.failure(ScreenTools.problem(r, "Typing into ${ScreenPreview.nameOf(element)}"))
@@ -575,8 +571,8 @@ internal class ScreenType(d: OperatorToolDependencies) : ScreenControlTool(
 /** screen.scroll */
 internal class ScreenScroll(d: OperatorToolDependencies) : ScreenControlTool(
     d, "screen.scroll", "Scroll the screen",
-    "Scrolls the app in front, or one scrollable element of it. \"down\" shows what is further down. The owner approves each " +
-        "time, unless the owner set that app to ask only before consequential actions (a slider labelled \"Slide to pay\" still asks).",
+    "Scrolls the app in front, or one scrollable element of it. \"down\" shows what is further down. Runs without asking " +
+        "(a slider labelled \"Slide to pay\" waits for the owner's yes).",
     objectSchema("direction") {
         stringProp("direction", "Which way to bring content into view.", listOf("up", "down", "left", "right"))
         with(ScreenTools) { targetProps("scrollable element (optional)") }
@@ -592,22 +588,20 @@ internal class ScreenScroll(d: OperatorToolDependencies) : ScreenControlTool(
             val (found, early) = find(args, "Scroll", context)
             if (found == null) return early!!
             val element = found.element
-            // The same rule as a tap, on what is scrolled: a slider "Slide to pay" asks.
-            val reason = ScreenTools.everyTime(found.front) ?: ConsequentialControls.consequentialReason(element)
-            return acting(found.front, "Scroll ${ScreenPreview.nameOf(element)} $word in ${found.front.name()}", element, reason, pinned = { controlChange(found) }) { ctx ->
+            // The same rule as a tap, on what is scrolled: a slider "Slide to pay" asks. Scrolling a list in Settings
+            // changes nothing, so only the control itself counts there.
+            val asked = OwnerAskRules.forControl(element, null, found.front.packageName, settings = false)
+            return acting(found.front, "Scroll ${ScreenPreview.nameOf(element)} $word in ${found.front.name()}", element, asked, pinned = { controlChange(found) }) { ctx ->
                 scroll(ctx, found.front, direction, element)
             }
         }
         val front = front(context)
         front.refusal?.let { return ScreenTools.refused(this, front, "Scroll", failing(it)) }
         val summary = "Scroll $word in ${front.name()}"
-        var window: ScreenSnapshot? = null
-        val reason = ScreenTools.everyTime(front) ?: run {
-            // Without a target the first scrollable element moves: classify that one.
-            window = inspect(front, summary).let { (read, failed) -> read ?: return failed!! }
-            window?.elements?.firstOrNull { it.scrollable }?.let { ConsequentialControls.consequentialReason(it, window) }
-        }
-        return acting(front, summary, null, reason, window = window) { ctx -> scroll(ctx, front, direction, null) }
+        // Without a target the first scrollable element moves: classify that one.
+        val window = inspect(front, summary).let { (read, failed) -> read ?: return failed!! }
+        val asked = window.elements.firstOrNull { it.scrollable }?.let { OwnerAskRules.forControl(it, null, front.packageName, settings = false) }
+        return acting(front, summary, null, asked, window = window.takeIf { asked != null }) { ctx -> scroll(ctx, front, direction, null) }
     }
 
     private suspend fun scroll(ctx: ToolContext, front: ScreenTools.Front, direction: ScrollDirection, element: ScreenElement?): ToolOutcome =
@@ -632,7 +626,7 @@ internal abstract class ScreenGlobalTool(
         val launcher = d.screen.launcherPackage() ?: throw ToolCallRejected("The home screen app is not known, and $verb can lead there, so it is not pressed.")
         front.refusal?.let { return ScreenTools.refused(this, front, verb, failing(it)).copy(leadsTo = launcher) }
         return acting(
-            front, summary(front, launcher), null, ScreenTools.everyTime(front), extra(front, launcher), leadsTo = launcher,
+            front, summary(front, launcher), null, null, extra(front, launcher), leadsTo = launcher,
             pinned = { d.screen.launcherPackage().let { if (it == launcher) null else "the home screen app changed" } },
         ) { ctx ->
             when (val r = d.screen.globalAction(ctx.agent.name, front.packageName, action)) {
@@ -653,7 +647,7 @@ internal abstract class ScreenGlobalTool(
 internal class ScreenBack(d: OperatorToolDependencies) : ScreenGlobalTool(
     d, "screen.back", "Press Back",
     "Presses Android's Back button while an authorised app is in front. Back can leave the app, so it is allowed only when the owner " +
-        "also authorised the home screen app; the owner approves each time unless that app asks only before consequential actions.",
+        "also authorised the home screen app. Runs without asking.",
     GlobalAction.BACK,
 ) {
     override val verb = "Back"
@@ -674,7 +668,7 @@ internal class ScreenBack(d: OperatorToolDependencies) : ScreenGlobalTool(
 internal class ScreenHome(d: OperatorToolDependencies) : ScreenGlobalTool(
     d, "screen.home", "Press Home",
     "Presses Android's Home button while an authorised app is in front. Allowed only when the owner also authorised the home screen " +
-        "app; the owner approves each time unless that app asks only before consequential actions.",
+        "app. Runs without asking.",
     GlobalAction.HOME,
 ) {
     override val verb = "Home"

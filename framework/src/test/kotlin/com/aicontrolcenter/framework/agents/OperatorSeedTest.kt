@@ -86,7 +86,7 @@ class OperatorSeedTest {
         assertEquals(setOf(ToolId("clock.now")), world.agents.get(handMade.id)!!.toolIds, "an agent not made from a template is left alone")
         val event = world.log.all.single { it.title == "Phone operator tools switched on" }
         assertTrue("5 agents" in event.detail && "The Operator also has the phone tools" in event.detail, event.detail)
-        assertTrue("gives no permission" in event.detail, event.detail)
+        assertTrue("only messages to people, buying or paying, and dangerous settings ask you first" in event.detail, event.detail)
         assertTrue(world.log.all.none { it.title == "Memory tools switched on" || it.title == "Information tools switched on" }, "earlier steps do not run again")
         assertEquals(grantsBefore, world.grants.observeAll().first(), "switching tools on grants nothing")
         assertTrue(grantsBefore.isEmpty())

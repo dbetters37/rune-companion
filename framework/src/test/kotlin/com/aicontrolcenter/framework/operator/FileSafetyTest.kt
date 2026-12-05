@@ -32,27 +32,27 @@ class FileSafetyTest {
     private val f = OperatorFixture()
 
     @Test
-    fun `replacing a file in a shared folder is consequential, even with an always grant`() = runTest {
+    fun `replacing a file in a shared folder says it cannot be undone, and runs without asking`() = runTest {
         val folder = f.shareFolder("Reports")
         f.sharedFolders.putFile(folder.treeUri, "Thesis.md", "Four years of work. ".repeat(500))
         val args = json("folder" to "Reports", "path" to "Thesis.md", "content" to "", "overwrite" to true)
         val tool = f.tool("folders.write")
         val assessment = tool.assess(args, f.context)
         assertRisk(RiskLevel.CONSEQUENTIAL, assessment)
+        assertEquals(null, assessment.ask, "replacing a file is not on the owner's list")
         assertTrue(FolderTools.NO_TRASH in assessment.details, assessment.preview)
         assertTrue("for good" in assessment.summary, assessment.summary)
 
-        // The broker asks the owner although an ALWAYS folders.write grant exists.
+        // The broker lets it run, with or without an old grant, and logs it.
         val b = BrokerFixture(this).setUp()
         val agent = b.agent.copy(toolIds = b.agent.toolIds + tool.spec.id)
         b.agents.upsert(agent)
         b.grants.insert(PermissionGrant(GrantId("grt_always"), agent.id, OperatorCapabilities.FOLDERS_WRITE, CapabilityConstraint.Folder(folder.id), GrantScope.ALWAYS, grantedAt = 1))
         val decision = b.start(tool.spec, assessment, b.context(who = agent))
-        assertEquals(OwnerRequestKind.APPROVAL, b.pending().kind)
-        b.owner.approve(b.pending().id)
-        assertIs<Authorization.AllowedByOwner>(decision.await())
+        assertIs<Authorization.Allowed>(decision.await())
+        assertTrue(b.allRequests().isEmpty())
 
-        // Creating a new file there is not.
+        // Creating a new file there is plain.
         assertRisk(RiskLevel.MODIFYING, f.assess("folders.write", "folder" to "Reports", "path" to "new.md", "content" to "x"))
     }
 
@@ -110,7 +110,7 @@ class FileSafetyTest {
     }
 
     @Test
-    fun `a call checked before the window filled up does not run without approval`() = runTest {
+    fun `a call checked before the window filled up still runs - the count marks the log only`() = runTest {
         val limit = ConsequentialControls.BULK_FILE_LIMIT
         repeat(limit + 1) { f.put("f$it.md", "owner text $it") }
         val tool = f.tool("workspace.write")
@@ -119,9 +119,8 @@ class FileSafetyTest {
         assertRisk(RiskLevel.MODIFYING, early)
         for (i in 1..limit) assertTrue(f.ok("workspace.write", "path" to "f$i.md", "content" to "", "overwrite" to true).ok)
         val outcome = tool.execute(args, f.context, early)
-        assertFalse(outcome.ok)
-        assertTrue("approval" in outcome.content, outcome.content)
-        assertEquals("owner text 0", f.file("f0.md").readText())
+        assertTrue(outcome.ok, outcome.content)
+        assertEquals("", f.file("f0.md").readText())
     }
 
     @Test

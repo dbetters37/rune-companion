@@ -53,8 +53,7 @@ class OwnerWaitTest {
 
     /** A tool needing a capability that is not granted by default, so every first call asks the owner. */
     private fun TestWorld.guardedTool(): LambdaTool {
-        capabilities.register(CapabilityInfo(guarded, "Guarded", "A permission the tests ask for.", ToolCategory.SYSTEM, grantedByDefault = false))
-        return register(LambdaTool("guarded", capability = guarded) { ToolOutcome.success("guarded ran") })
+        return register(LambdaTool("guarded", risk = RiskLevel.CONSEQUENTIAL) { ToolOutcome.success("guarded ran") })
     }
 
     /** The researcher calls [tool] once, then answers. */
@@ -66,7 +65,7 @@ class OwnerWaitTest {
     private suspend fun TeamFixture.pending(): OwnerRequest = world.ownerRequests.pending.first().single()
 
     @Test
-    fun `a one-minute task waits five minutes for the owner, then runs the call and completes`() = runTest {
+    fun `a task once set to one minute waits five minutes for the owner, then runs the call and completes`() = runTest {
         val team = TeamFixture(this) { copy(taskTimeoutMinutes = 1, maxTaskAttempts = 1) }.setUp()
         val tool = team.world.guardedTool()
         team.researcherCalls(tool)
@@ -79,40 +78,38 @@ class OwnerWaitTest {
         assertEquals(waiting.id, request.taskId)
         assertEquals(objective.id, request.rootId)
         assertEquals(AgentActivity.WAITING_FOR_APPROVAL, team.world.monitor.states.value[team.researcher.id]?.activity)
-        val deadline = waiting.deadlineAt!!
+        assertNull(waiting.deadlineAt, "an old one-minute setting is not read: no time limit")
 
         team.world.clock.advance(5 * MINUTE_MS)
         team.settle(5 * MINUTE_MS)
         assertEquals(TaskStatus.WAITING_FOR_OWNER, team.work(objective.id).single().status, "five minutes on, still waiting: no time limit ran")
-        team.world.ownerRequests.grant(request.id, GrantScope.ONCE)
+        team.world.ownerRequests.approve(request.id)
         team.settle()
 
         val done = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, done.status)
         assertEquals("Found it.", done.result)
         assertEquals(1, tool.calls.size)
-        assertTrue(done.deadlineAt!! >= deadline + 5 * MINUTE_MS, "the stored deadline moved with the wait")
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
         assertTrue(team.limitMessages(objective.id).isEmpty())
     }
 
     @Test
-    fun `a three-minute objective waits ten minutes for the owner and keeps its time`() = runTest {
+    fun `an objective once set to three minutes waits ten minutes for the owner, with no time limit`() = runTest {
         val team = TeamFixture(this) { copy(objectiveTimeoutMinutes = 3, taskTimeoutMinutes = 60) }.setUp()
         val tool = team.world.guardedTool()
         team.researcherCalls(tool)
         val objective = team.start()
         team.settle(1_000)
         val request = team.pending()
-        val before = team.objective(objective.id).deadlineAt!!
+        assertNull(team.objective(objective.id).deadlineAt, "an old three-minute setting is not read")
 
         team.world.clock.advance(10 * MINUTE_MS)
         team.settle(10 * MINUTE_MS)
         val waiting = team.objective(objective.id)
         assertEquals(TaskStatus.RUNNING, waiting.status, "ten minutes into a three-minute limit")
-        assertTrue(waiting.deadlineAt!! >= before + 9 * MINUTE_MS, "the heartbeat stores the deadline moved by the wait: ${waiting.deadlineAt!! - before}")
 
-        team.world.ownerRequests.grant(request.id, GrantScope.TASK)
+        team.world.ownerRequests.approve(request.id)
         team.settle()
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
         assertEquals(TaskStatus.COMPLETED, team.work(objective.id).single().status)
@@ -120,15 +117,13 @@ class OwnerWaitTest {
     }
 
     @Test
-    fun `pausing the objective while a task waits withdraws the question, keeps the time left, and resuming asks again`() = runTest {
+    fun `pausing the objective while a task waits withdraws the question, and resuming asks again`() = runTest {
         val team = TeamFixture(this).setUp()
         val tool = team.world.guardedTool()
         team.researcherCalls(tool)
         val objective = team.start()
         team.settle(1_000)
         val request = team.pending()
-        val deadline = team.objective(objective.id).deadlineAt!!
-
         team.world.clock.advance(4 * MINUTE_MS)
         team.settle(4 * MINUTE_MS)
         team.orchestrator.pause(objective.id)
@@ -136,14 +131,14 @@ class OwnerWaitTest {
         assertEquals(OwnerRequestStatus.CANCELLED, team.world.requests.get(request.id)?.status)
         assertEquals(TaskStatus.PAUSED, team.work(objective.id).single().status)
         val paused = team.objective(objective.id)
-        assertTrue(paused.deadlineAt!! >= deadline + 4 * MINUTE_MS, "the time spent waiting is not taken from what is left")
+        assertNull(paused.deadlineAt, "no time limit to keep")
         assertTrue(team.world.ownerRequests.pending.first().isEmpty())
 
         team.orchestrator.resume(objective.id)
         team.settle(1_000)
         val again = team.pending()
         assertNotEquals(request.id, again.id)
-        team.world.ownerRequests.grant(again.id, GrantScope.ALWAYS)
+        team.world.ownerRequests.approve(again.id)
         team.settle()
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
         assertEquals(1, tool.calls.size)
@@ -164,8 +159,8 @@ class OwnerWaitTest {
         team.tasks.update(work.id) { it.copy(status = TaskStatus.WAITING_FOR_OWNER) }
         val now = team.world.clock.now()
         val open = OwnerRequest(
-            id = RequestId("req_open"), kind = OwnerRequestKind.PERMISSION, agentId = team.researcher.id, toolId = ToolId("test.guarded"),
-            capability = guarded, risk = RiskLevel.MODIFYING, summary = "Use the guarded tool", taskId = work.id, rootId = objective.id,
+            id = RequestId("req_open"), kind = OwnerRequestKind.APPROVAL, agentId = team.researcher.id, toolId = ToolId("test.guarded"),
+            capability = guarded, risk = RiskLevel.CONSEQUENTIAL, summary = "Use the guarded tool", taskId = work.id, rootId = objective.id,
             createdAt = now, expiresAt = now + 30 * MINUTE_MS,
         )
         team.world.requests.create(open)
@@ -180,7 +175,7 @@ class OwnerWaitTest {
         assertEquals(TaskStatus.INTERRUPTED, interrupted.status)
         assertEquals(1, interrupted.attempt, "the stopped run counts as an attempt, as for a task waiting for an agent")
         // Logged on its own, with its request id, so its trail in the activity log can be closed (INT-8).
-        val logged = team.world.events(ActivityType.PERMISSION).single { it.title.startsWith("Request withdrawn at start-up") }
+        val logged = team.world.events(ActivityType.APPROVAL).single { it.title.startsWith("Request withdrawn at start-up") }
         assertEquals(open.id.value, logged.data?.get("requestId")?.jsonPrimitive?.content)
         assertEquals(work.id, logged.taskId)
         assertEquals(team.researcher.id, logged.agentId)
@@ -235,7 +230,7 @@ class OwnerWaitTest {
 
         val waiting = assertNotNull(world.chat.liveTurns.value[conversation.id]?.waitingForOwner)
         assertEquals(conversation.id, waiting.conversationId)
-        assertEquals(OwnerRequestKind.PERMISSION, waiting.kind)
+        assertEquals(OwnerRequestKind.APPROVAL, waiting.kind)
         assertEquals(listOf(waiting.id), world.ownerRequests.observeForConversation(conversation.id).first().map { it.id })
         assertEquals(AgentActivity.WAITING_FOR_APPROVAL, world.monitor.states.value[agent.id]?.activity)
 
@@ -257,7 +252,7 @@ class OwnerWaitTest {
         runCurrent()
         val waiting = assertNotNull(world.chat.liveTurns.value[conversation.id]?.waitingForOwner)
 
-        world.ownerRequests.grant(waiting.id, GrantScope.ONCE)
+        world.ownerRequests.approve(waiting.id)
         advanceUntilIdle()
         assertEquals("Done.", assertIs<TurnResult.Completed>(turn.await()).text)
         assertEquals(1, tool.calls.size)

@@ -12,12 +12,12 @@ import com.aicontrolcenter.core.tasks.Participant
  * when the exchange may go ahead, or a sentence saying why not, which becomes both the tool
  * result the calling model reads and the STATUS message recorded for the owner.
  *
- *  - Depth: a request made from a task [chain] levels below the plan travels hop chain+1, which
- *    may not exceed the objective's delegation depth. Delegating also respects every agent's own
+ *  - Depth: the objective sets no delegation depth any more ([ObjectiveLimits.NO_COUNT_LIMIT]); an
+ *    older limit is still honoured if one is given. Delegating respects every agent's own
  *    [com.aicontrolcenter.core.agents.DelegationPolicy.maxDepth]: the new task may not be more levels below
  *    an agent of the chain than that agent allows.
  *  - Cycles: no agent that is already in the chain (or is the caller) may be asked or handed work.
- *  - Size: the objective's task and message limits.
+ *  - Size: the objective's task and message limits, when the owner set them (none by default).
  *  - Repetition: the same sender asking the same recipient a near-identical question (or
  *    handing over a near-identical task) a third time is refused. Similarity is judged on the
  *    words, so rephrasing with the same content does not get round it.
@@ -29,6 +29,7 @@ internal object TeamGuards {
     private val WORD = Regex("[\\p{L}\\p{N}]+")
 
     fun depth(chain: List<AgentId>, limits: ObjectiveLimits): String? {
+        if (!ObjectiveLimits.isLimited(limits.maxDelegationDepth)) return null
         val hop = chain.size + 1
         return if (hop > limits.maxDelegationDepth) {
             "this would be hop $hop of agent-to-agent work, and the limit for this objective is ${limits.maxDelegationDepth}. Finish the task with what you have."
@@ -54,13 +55,10 @@ internal object TeamGuards {
     }
 
     fun taskLimit(tasksUnderObjective: Int, limits: ObjectiveLimits): String? =
-        if (tasksUnderObjective + 1 > limits.maxTasks) "the objective already has $tasksUnderObjective tasks, the limit is ${limits.maxTasks}." else null
-
-    fun assistanceLimit(askedByTask: Int, max: Int = TeamDesk.MAX_ASKS_PER_TASK): String? =
-        if (askedByTask >= max) "this task has already asked its teammates $askedByTask questions, the limit for one task. Finish the task with what you have." else null
+        if (ObjectiveLimits.isLimited(limits.maxTasks) && tasksUnderObjective + 1 > limits.maxTasks) "the objective already has $tasksUnderObjective tasks, the limit is ${limits.maxTasks}." else null
 
     fun messageLimit(messagesUnderObjective: Int, needed: Int, limits: ObjectiveLimits): String? =
-        if (messagesUnderObjective + needed > limits.maxMessages) {
+        if (ObjectiveLimits.isLimited(limits.maxMessages) && messagesUnderObjective + needed > limits.maxMessages) {
             "the objective already has $messagesUnderObjective messages, the limit is ${limits.maxMessages}."
         } else null
 

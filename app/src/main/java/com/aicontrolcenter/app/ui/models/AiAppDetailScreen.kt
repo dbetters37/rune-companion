@@ -172,12 +172,11 @@ fun AiAppDetailScreen(state: AiAppDetailUiState, actions: AiAppDetailActions) {
         when (dialog) {
             AppDialog.ACCESSIBILITY_WARNING -> ConfirmDialog(
                 title = "Allow operating ${app.label}'s screen?",
-                message = "What it allows: agents you choose operating ${app.label} through Android's accessibility " +
+                message = "What it allows: agents with the screen tools operating ${app.label} through Android's accessibility " +
                     "service. That means reading everything the app shows, including your conversations in it, and tapping " +
                     "and typing in it as if they were you, one action at a time, with a Stop banner showing.\n\n" +
-                    "What still applies: each agent also needs your permission for this app (Tools › Screen), both " +
-                    "operator switches in Settings must be on, and every action asks you first unless you set the app to ask " +
-                    "less in Tools › Screen control. " +
+                    "What still applies: both operator switches in Settings must be on, and sending a message, calling, " +
+                    "buying or paying in it asks you first. " +
                     "Password fields and views the app marks as sensitive are never read.\n\n" +
                     "The app is checked now, so a look-alike installed later under the same name is not trusted. " +
                     "You can remove it here or in Tools › Screen at any time.",

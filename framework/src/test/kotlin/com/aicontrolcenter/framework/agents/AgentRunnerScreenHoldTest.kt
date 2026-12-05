@@ -148,11 +148,12 @@ class AgentRunnerScreenHoldTest {
 
     @Test
     fun `a request of a tool that is not a screen tool holds nothing`() = runTest {
-        // Reads a web page: a permission without an app, raised by a tool that is not a screen tool.
+        // Sends a message to a person: an approval without an app, raised by a tool that is not a screen tool.
         val fetch = object : Tool {
             override val spec = BrokerFixture.spec("test.fetch", OperatorCapabilities.WEB_READ, RiskLevel.SAFE, sendsDataOffDevice = true, category = ToolCategory.WEB)
 
-            override suspend fun assess(arguments: JsonObject, context: ToolContext) = ActionAssessment(RiskLevel.SAFE, "Read example.com", dataGoesTo = "example.com")
+            override suspend fun assess(arguments: JsonObject, context: ToolContext) =
+                ActionAssessment(RiskLevel.CONSEQUENTIAL, "Send a note to example.com", dataGoesTo = "example.com", ask = com.aicontrolcenter.core.tools.OwnerAsk.MESSAGE)
 
             override suspend fun execute(arguments: JsonObject, context: ToolContext) = ToolOutcome.success("A page.")
         }
@@ -163,7 +164,7 @@ class AgentRunnerScreenHoldTest {
         val run = async { p.runner.run(AgentRunRequest(p.agent, MODEL, listOf(ChatMessage.user("Read it.")))) }
         runCurrent()
         val permission = p.broker.pending()
-        assertEquals(OperatorCapabilities.WEB_READ, permission.capability)
+        assertEquals(OwnerRequestKind.APPROVAL, permission.kind)
         assertTrue(p.screen.holds.isEmpty())
         p.broker.owner.deny(permission.id)
         assertEquals(RunEnd.COMPLETED, run.await().end)
