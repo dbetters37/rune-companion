@@ -669,6 +669,50 @@ What the review found and what was fixed:
   scratch; the debug build succeeded. After the review fixes: 4,379 unit and screen tests, 0
   failed (1 skipped), every module run again from scratch; the debug build succeeded.
 
+## 0.6.0-preview8: Qwen4, a newer engine, fewer tokens, fact checks, web search
+
+This release joins two pieces of work: Qwen4 with a newer on-phone engine, and the token saver,
+fact check and web search described in the section above.
+
+- **Qwen4 as the suggested worker.** "On this phone" now offers Qwen4 35B-A3B (21.3 GB in two
+  files; the download asks for about 22.3 GB of free room) as the suggested worker, Qwen3.5 4B
+  (2.7 GB) as the smaller and quicker one, and Gemma 4 E4B (5.2 GB) as the checker. Qwen4 and
+  the checker are too large to stay loaded together, so they take turns. Sizes are shown in
+  decimal GB, like the phone's own settings.
+- **Models in several files.** Each file is downloaded on its own, goes on where it stopped,
+  and is checked with its own SHA-256. Delete, Cancel and the storage count cover every file.
+  One part of a split model cannot be added from the phone.
+- **Newer engine.** llama.cpp moved to a105b19, which can run Qwen4. The engine no longer
+  re-sends a model's earlier thinking, and the phone libraries were rebuilt.
+- **Fewer tokens, fact check, web search and look-up:** see the section above. Measured with a
+  scripted team (not real models), the same objective took 57 model calls and about 406,800
+  input tokens, against 73 calls and 515,200 in preview7.
+
+### How it was checked (build machine and emulator only)
+
+| Check | Result |
+|---|---|
+| Unit and screen tests, every module run again from scratch | 4,399 pass, 0 fail (1 skipped) |
+| Engine process tests on the Android emulator (x86_64, tiny test model) | 7 pass |
+| The app on the emulator (the same code before the version number changed) | Starts; Dashboard, "On this phone" (Qwen4, Qwen3.5 4B, Gemma 4 E4B, set-up steps, storage) and Settings > Web search look right; no crash |
+| Qwen4 on the build machine (Linux, not a phone) with the newer engine | Loaded, about 9.5 GB in memory, wrote 6.5 to 6.9 tokens a second, and answered 4 of the app's requests correctly (a tool call, a plan, two reviews). A small part of its second file was not downloaded for this check |
+| Whole objective on real models through the app's code (build machine, newer engine with the app's engine settings; worker Qwen3.5 4B, checker Gemma 4 E4B) | "Write a three-item packing list and save it as packing.md": 3 of 3 runs finished without help, each wrote a file with 3 items, in 5.7 to 7.1 minutes and 6 to 7 model calls |
+
+The debug and the signed release builds succeeded.
+
+### Not checked
+
+- **Nothing ran on a real phone.** The rebuilt phone (arm64) libraries were never run, and
+  Qwen4 never ran on Android. Speed, memory, heat and battery on a phone are unknown.
+- **Qwen4 in a whole objective**, and a real download of its two files.
+- **The fact check, the look-up and the hand-over between worker and checker on real
+  models.** In all three packing-list runs the Director decided the task needed no review, so
+  no review, fact check or look-up ran and the checker model was never loaded.
+- **Real web searches.** Wikipedia and Brave Search were only tried against fakes and a local
+  test server.
+- The acceptance runs used the engine through its multi-model mode on the build machine, not
+  one engine process per model as on the phone.
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and
