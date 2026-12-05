@@ -174,6 +174,24 @@ class CloudTokenAuditTest {
             else ScriptStep.Reply(verdict("approved", "Meets the criteria."))
         }
         script.synthesis = { _ -> ScriptStep.Reply(prose("Final document", 7_000)) }
+        // The look-up before each fact check (5 December 2026): two statements, searched on Wikipedia through the fake web.
+        val lookups = listOf("World of Warcraft player housing", "Dalaran mage portal")
+        for (q in lookups) {
+            val titles = listOf(q, "$q (game)")
+            operatorTools.web.page(
+                "https://en.wikipedia.org/w/rest.php/v1/search/page?q=${com.aicontrolcenter.framework.operator.Wikipedia.encode(q)}&limit=${FactLookup.RESULTS_PER_SEARCH}",
+                """{"pages":[${titles.joinToString(",") { """{"title":"$it","description":"An article"}""" }}]}""", contentType = "application/json",
+            )
+            operatorTools.web.page(
+                "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&prop=extracts&exintro=1&explaintext=1&exsentences=3" +
+                    "&exlimit=2&redirects=1&titles=${com.aicontrolcenter.framework.operator.Wikipedia.encode(titles.joinToString("|"))}",
+                """{"query":{"pages":[${titles.joinToString(",") { """{"title":"$it","extract":"${prose("Intro of $it", 500).replace("\n", " ").replace("\"", "'")}"}""" }}]}}""",
+                contentType = "application/json",
+            )
+        }
+        script.lookup = { _ ->
+            ScriptStep.Reply("""{"checks": [{"fact": "Player housing arrived in a recent patch", "search": "${lookups[0]}"}, {"fact": "Mages can port to Dalaran", "search": "${lookups[1]}"}]}""")
+        }
 
         val objective = team.start(objectiveText, ObjectiveOptions(reviewResults = true))
         team.settle()

@@ -84,7 +84,7 @@ class SettingsCodecTest {
     fun `any single field may be unreadable without costing the others, least of all local-only mode`() {
         val defaults = FrameworkSettings()
         val fields = SettingsCodec.encode(customised).removeSurrounding("{", "}").split(",")
-        assertEquals(41, fields.size)
+        assertEquals(42, fields.size)
         for (broken in fields) {
             val name = broken.substringBefore(':').trim('"')
             val stored = "{" + fields.joinToString(",") { if (it == broken) "\"$name\":[\"unreadable\"]" else it } + "}"
@@ -120,10 +120,21 @@ class SettingsCodecTest {
                 in ON_PHONE_FIELDS -> customised
                 // Unknown, so on: being asked once too often is visible and undone with one switch (see SettingsCodec).
                 "askBeforeEachShellCommand" -> customised.copy(askBeforeEachShellCommand = true)
+                // The look-up before a fact check (5 December 2026): on by default, and on in `customised`.
+                "factLookup" -> customised
                 else -> error("FrameworkSettings has a field this test does not know: $name")
             }
             assertEquals(expected, decoded.settings, "with $name unreadable")
         }
+    }
+
+    @Test
+    fun `settings stored before the look-up switch existed read it as on`() {
+        val before = SettingsCodec.encode(customised).replace(",\"factLookup\":true", "")
+        assertFalse("factLookup" in before, before)
+        val decoded = SettingsCodec.decode(before)
+        assertTrue(decoded.complete)
+        assertTrue(decoded.settings.factLookup)
     }
 
     @Test

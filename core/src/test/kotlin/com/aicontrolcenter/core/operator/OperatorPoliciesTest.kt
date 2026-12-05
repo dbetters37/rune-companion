@@ -128,7 +128,7 @@ class OperatorPoliciesTest {
         // another app (round 2, B1): what that app does with a shared text, a file or a draft is out of this app's hands.
         assertEquals(
             setOf(
-                "web.read_page", "browser.open", "apps.open_link", "scripts.run_shell", "termux.run",
+                "web.read_page", "web.search", "browser.open", "apps.open_link", "scripts.run_shell", "termux.run",
                 "screen.tap", "screen.type", "screen.scroll", "screen.back", "screen.home",
                 "apps.share_text", "workspace.export", "apps.compose_email", "apps.compose_sms", "apps.dial",
             ),
@@ -161,14 +161,18 @@ class OperatorPoliciesTest {
     )
 
     @Test
-    fun `the agents' own workspace works with Phone operator off, and nothing else does`() {
+    fun `the agents' own workspace and the web work with Phone operator off, and nothing else does`() {
         val off = on.copy(operatorEnabled = false, accessibilityOperatorEnabled = false)
         val writer = agent.copy(toolIds = agent.toolIds + ToolId("workspace.write_file") + ToolId("workspace.read_file") + ToolId("web.read_page"))
         assertNull(OperatorGate.refusal(facts(ToolId("workspace.write_file"), OperatorCapabilities.WORKSPACE_WRITE, CapabilityConstraint.None, settings = off, agent = writer)))
         assertNull(OperatorGate.refusal(facts(ToolId("workspace.read_file"), OperatorCapabilities.WORKSPACE_READ, CapabilityConstraint.None, settings = off, agent = writer)))
-        assertTrue(OperatorGate.refusal(facts(ToolId("web.read_page"), OperatorCapabilities.WEB_READ, CapabilityConstraint.None, settings = off, agent = writer))!!.startsWith("Phone operator is switched off"))
+        // Reading a page and searching the web are not phone control (5 December 2026); local-only mode still blocks them.
+        assertNull(OperatorGate.refusal(facts(ToolId("web.read_page"), OperatorCapabilities.WEB_READ, CapabilityConstraint.None, settings = off, agent = writer)))
+        val searcher = writer.copy(toolIds = writer.toolIds + ToolId("web.search"))
+        assertNull(OperatorGate.refusal(facts(ToolId("web.search"), OperatorCapabilities.WEB_SEARCH, CapabilityConstraint.None, sendsData = true, settings = off, agent = searcher)))
+        assertTrue(OperatorGate.refusal(facts(ToolId("web.search"), OperatorCapabilities.WEB_SEARCH, CapabilityConstraint.None, sendsData = true, settings = off.copy(localOnlyMode = true), agent = searcher))!!.isNotBlank())
         assertTrue(OperatorGate.refusal(facts(ToolId("folders.read"), OperatorCapabilities.FOLDERS_READ, CapabilityConstraint.Folder(folder.id), settings = off))!!.startsWith("Phone operator is switched off"))
-        assertEquals(OperatorCapabilities.all.map { it.capability }.toSet() - OperatorGate.workspaceCapabilities, OperatorGate.operatorCapabilities)
+        assertEquals(OperatorCapabilities.all.map { it.capability }.toSet() - OperatorGate.workspaceCapabilities - OperatorGate.webCapabilities, OperatorGate.operatorCapabilities)
     }
 
     @Test

@@ -150,7 +150,9 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         screens: Boolean,
     ): VerdictReading.Read {
         if (ctx.tasks.get(review.id)?.status != TaskStatus.RUNNING) return criteria
-        val brief = ctx.briefs.factCheck(content, budget)
+        val lookedUp = lookedUp(rt, review, ready, conversationId, content, budget, timeoutMs, screens)
+        if (ctx.tasks.get(review.id)?.status != TaskStatus.RUNNING) return criteria
+        val brief = ctx.briefs.factCheck(content, budget, lookedUp)
         ctx.journal.taskChanged(review, "Fact check started")
         ctx.runtimes.started(ready.agent.id, review.id)
         val result = try {
@@ -163,7 +165,53 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         }
         ctx.account(rt, review.id) { it.copy(usage = it.usage + result.usage) }
         if (!result.ok) return criteria.copy(summary = "${criteria.summary} ${FactCheck.NOT_DONE}: ${result.failure ?: "no answer"}.")
-        return FactCheck.combine(criteria, VerdictParser.review(result.text))
+        val reading = FactCheck.combine(criteria, VerdictParser.review(result.text))
+        // Statements nobody could confirm are said in the summary; they are not a reason to revise (look-up rule).
+        val notes = if (lookedUp != null) FactCheck.notes(result.text) else emptyList()
+        return if (notes.isEmpty()) reading else reading.copy(summary = "${reading.summary} ${FactCheck.NOT_CONFIRMED} ${notes.joinToString("; ")}.")
+    }
+
+    /**
+     * The look-up before the fact check ([FactLookup]), when the owner has it on and local-only mode is off: the checker
+     * names what to search for in one JSON call without tools; the app runs each search as the reviewer through the
+     * executor and the permission broker. What was found, as text for the fact-check brief, or null when nothing was
+     * searched or found. Nothing that goes wrong here stops the review.
+     */
+    private suspend fun lookedUp(
+        rt: ObjectiveRuntime,
+        review: TaskRecord,
+        ready: Readiness.Ready,
+        conversationId: com.aicontrolcenter.core.ConversationId,
+        content: ReviewBrief,
+        budget: Int,
+        timeoutMs: Long,
+        screens: Boolean,
+    ): String? {
+        val settings = ctx.settings.get()
+        // Local-only mode would refuse every search: the call that names them is not made either.
+        if (!settings.factLookup || settings.localOnlyMode) return null
+        ctx.runtimes.started(ready.agent.id, review.id)
+        val result = try {
+            ctx.steps.run(
+                ready, review, conversationId, ctx.briefs.lookup(content, budget), json = true, limits = RunLimits(timeoutMs = timeoutMs),
+                purpose = "statements of a result to look up before a fact check", screens = screens, tools = false,
+            )
+        } finally {
+            ctx.runtimes.ended(ready.agent.id, review.id)
+        }
+        ctx.account(rt, review.id) { it.copy(usage = it.usage + result.usage) }
+        if (!result.ok) return null
+        val checks = FactLookup.checks(result.text)
+        if (checks.isEmpty()) return null
+        ctx.journal.taskChanged(review, "Looking facts up on the web")
+        val found = ArrayList<FactLookup.Found>()
+        for ((i, check) in checks.withIndex()) {
+            if (ctx.tasks.get(review.id)?.status != TaskStatus.RUNNING) return null
+            val execution = ctx.steps.frameworkCall(ready, review, conversationId, FactLookup.SEARCH_TOOL, FactLookup.call(check, i + 1))
+            found += FactLookup.found(check, execution.outcome.ok, execution.outcome.content, execution.outcome.data)
+        }
+        ctx.account(rt, review.id) { it.copy(usage = it.usage + com.aicontrolcenter.core.tasks.TaskUsage(toolCalls = found.size)) }
+        return FactLookup.text(found)
     }
 
     /**

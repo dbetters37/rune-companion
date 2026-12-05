@@ -4,6 +4,10 @@ import com.aicontrolcenter.core.AgentId
 import com.aicontrolcenter.core.Clock
 import com.aicontrolcenter.core.agents.AgentActivity
 import com.aicontrolcenter.core.agents.AgentProfile
+import com.aicontrolcenter.core.ConversationId
+import com.aicontrolcenter.core.ModelId
+import com.aicontrolcenter.core.TaskId
+import com.aicontrolcenter.core.ToolId
 import com.aicontrolcenter.core.llm.CallContext
 import com.aicontrolcenter.core.llm.ChatChunk
 import com.aicontrolcenter.core.llm.ChatMessage
@@ -143,6 +147,26 @@ class AgentRunner(
 
     /** Runs going on now, per agent, so the end of one run never ends the screen indicator of another. */
     private val runningPerAgent = HashMap<AgentId, Int>()
+
+    /**
+     * One tool call the framework makes itself for [agent] outside a model's turn (the look-up before a fact check runs
+     * `web.search` as the reviewer). It goes through the same executor and permission broker as an agent's own calls, so
+     * local-only mode, the owner's rules and the log apply. [extraToolIds] count as switched on for this call, as in a run.
+     */
+    internal suspend fun runFrameworkCall(
+        agent: AgentProfile,
+        modelId: ModelId,
+        call: ToolCallRequest,
+        taskId: TaskId?,
+        rootTaskId: TaskId?,
+        conversationId: ConversationId?,
+        extraToolIds: Set<ToolId>,
+    ): ToolExecution {
+        val profile = agent.copy(toolIds = agent.toolIds + extraToolIds)
+        return withContext(AgentTurnInfo(modelId, null, conversationId, extraToolIds)) {
+            executor.execute(call, ToolContext(profile, taskId, rootTaskId, emptyList(), conversationId))
+        }
+    }
 
     suspend fun run(request: AgentRunRequest, listener: AgentRunListener = AgentRunListener.NONE): AgentRunResult {
         val limits = settings.get()

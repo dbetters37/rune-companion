@@ -19,10 +19,12 @@ class EgressLog(private val activity: ActivityRecorder, private val scope: Corou
     fun sent(egress: EgressInfo, origin: EgressOrigin?) {
         scope.launch {
             try {
+                val search = egress.purpose == com.aicontrolcenter.core.operator.WebSearchEgress.PURPOSE
                 activity.record(
                     ActivityType.DATA_EGRESS,
-                    "Web page requested from ${egress.destinationHost}",
-                    "An agent read a web page. The site received the page address and standard request headers, " +
+                    if (search) "Web search sent to ${egress.destinationHost}" else "Web page requested from ${egress.destinationHost}",
+                    if (search) "An agent searched the web with Brave Search. Brave received the search words, your Brave key and standard request headers."
+                    else "An agent read a web page. The site received the page address and standard request headers, " +
                         "with no cookies or logins.",
                     agentId = origin?.agentId,
                     taskId = origin?.taskId,

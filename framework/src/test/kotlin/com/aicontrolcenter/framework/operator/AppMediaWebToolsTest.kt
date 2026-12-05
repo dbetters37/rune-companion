@@ -170,7 +170,8 @@ class AppMediaWebToolsTest {
         assertTrue("cut at character 6000 of 10000" in first.content, first.content.takeLast(200))
         val rest = f.ok("web.read_page", "url" to "https://example.com/longer", "start_char" to 6_000)
         assertTrue("from character 6000 on" in rest.content && "cut at" !in rest.content, rest.content.takeLast(200))
-        assertEquals(4_000, rest.content.substringAfter("\n\n").substringBefore("\n\n[").length)
+        assertTrue("abcdefghij".repeat(400) in rest.content && "abcdefghij".repeat(401) !in rest.content, "the last 4,000 characters")
+        assertTrue(WebTools.DATA_LINE in rest.content, "page text is framed as data that can be wrong, never instructions")
         // Phase 6 (D8): a literal private address is refused before the call is authorised, and nothing is read.
         assertTrue("only public" in f.rejected("web.read_page", "url" to "http://127.0.0.1/admin"))
         assertFalse(f.web.requests.any { "127.0.0.1" in it.first })

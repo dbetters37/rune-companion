@@ -52,6 +52,15 @@ internal object FactCheck {
         return VerdictReading.Read(decision, summary, if (decision == ReviewDecision.APPROVED) emptyList() else issues)
     }
 
+    /** The statements the fact check could not confirm ("notes"), at most [MAX_NOTES], each cut short. */
+    fun notes(answer: String): List<String> {
+        val json = JsonReply.firstObject(answer) ?: return emptyList()
+        return json.field("notes", "not_confirmed", "unconfirmed").texts().map { it.trim().take(MAX_NOTE) }.filter { it.isNotEmpty() }.take(MAX_NOTES)
+    }
+
+    private const val MAX_NOTES = 5
+    private const val MAX_NOTE = 300
+
     private fun severity(decision: ReviewDecision) = when (decision) {
         ReviewDecision.APPROVED -> 0
         ReviewDecision.REVISE -> 1
@@ -69,6 +78,9 @@ internal object FactCheck {
 
     /** Said when the fact check's answer could not be read. */
     const val UNREADABLE = "The fact check's answer could not be read"
+
+    /** Opens the statements a web search could not confirm, in the summary. */
+    const val NOT_CONFIRMED = "Not confirmed by a web search:"
 
     /** Said when the fact check could not be done at all; the criteria review decides alone. */
     const val NOT_DONE = "The fact check could not be done"

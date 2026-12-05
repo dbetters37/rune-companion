@@ -81,7 +81,7 @@ class LeanRequestBudgetTest {
             "RULE 28 Operator first request AFTER:  ${first.tools.size} tools (${namesIn(first).joinToString()}), $afterTools tokens of tool definitions, " +
                 "system prompt $afterSystem tokens, ${afterTools + afterSystem} in all",
         )
-        assertEquals(49, enabled.size, "the Operator template's tools")
+        assertEquals(50, enabled.size, "the Operator template's tools")
         assertTrue(beforeTools > ToolMenu.THRESHOLD_TOKENS, "the Operator's whole catalogue is over the menu threshold: $beforeTools")
         assertEquals(listOf("clock_now", "memory_search", ToolMenu.FUNCTION_NAME), namesIn(first))
         assertTrue(afterTools * 4 < beforeTools, "at least four times smaller: $afterTools against $beforeTools")

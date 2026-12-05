@@ -228,6 +228,26 @@ internal class StepRunner(
         return result
     }
 
+    /**
+     * One tool call the app makes for [ready]'s agent in [task] (the look-up before a fact check), through the same
+     * executor and broker as the agent's own calls ([AgentRunner.runFrameworkCall]). [toolId] counts as switched on.
+     * The call's result goes into the task's transcript like any other.
+     */
+    suspend fun frameworkCall(
+        ready: Readiness.Ready,
+        task: TaskRecord,
+        conversationId: ConversationId?,
+        toolId: ToolId,
+        call: com.aicontrolcenter.core.llm.ToolCallRequest,
+    ): ToolExecution {
+        val execution = runner.runFrameworkCall(ready.agent, ready.modelId, call, task.id, task.rootId, conversationId, setOf(toolId))
+        conversationId?.let(transcripts::recorder)?.let { recorder ->
+            recorder.onMessage(ChatMessage.assistant("", listOf(call)), null, null)
+            recorder.onMessage(ChatMessage.toolResult(call.id, call.name, execution.outcome.content, isError = !execution.outcome.ok), null, null)
+        }
+        return execution
+    }
+
     /** A run that was stopped early and then handed in [text]: a success, its result marked as partial with [why]. */
     private fun handedIn(text: String, why: String, usage: TaskUsage, run: com.aicontrolcenter.framework.agents.AgentRunResult) =
         StepResult(StepEnd.SUCCESS, "$text\n\n[$HANDED_IN_NOTE $why]", null, null, usage, run.produced, run.modelName, handedInEarly = why)

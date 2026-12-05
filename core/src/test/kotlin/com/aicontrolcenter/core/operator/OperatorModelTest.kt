@@ -161,7 +161,7 @@ class OperatorModelTest {
     @Test
     fun `operator capabilities are unique, and every one is granted by default`() {
         val all = OperatorCapabilities.all
-        assertEquals(14, all.size)
+        assertEquals(15, all.size)
         assertEquals(all.size, all.map { it.capability }.toSet().size)
         assertTrue(all.none { it.capability in Capabilities.builtIn.map { b -> b.capability } })
         // Since 5 December 2026 agents need no permission: only messages, payments and dangerous settings ask (OwnerAskRules).

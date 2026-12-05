@@ -77,6 +77,11 @@ object OperatorTools {
         info("apps.uninstall", C.APPS_MANAGE, RiskLevel.CONSEQUENTIAL, ToolCategory.APPS),
         info("web.read_page", C.WEB_READ, RiskLevel.SAFE, ToolCategory.WEB, sendsDataOffDevice = true, rule = "dataGoesTo is the host."),
         info(
+            "web.search", C.WEB_SEARCH, RiskLevel.SAFE, ToolCategory.WEB, sendsDataOffDevice = true,
+            rule = "Search engines only (Wikipedia, or Brave's web search with the owner's key); never an AI answer engine. " +
+                "dataGoesTo is the search engine's host; the search words are logged.",
+        ),
+        info(
             "browser.open", C.APPS_OPEN, RiskLevel.MODIFYING, ToolCategory.BROWSER, sendsDataOffDevice = true,
             rule = "http(s) only; the browser sends the address, so it is blocked in local-only mode. dataGoesTo is the host.",
         ),

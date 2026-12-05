@@ -102,6 +102,7 @@ fun createProductionPorts(
             media = phone.mediaLibrary,
             appActions = phone.appActions,
             webReader = { onRequestSent -> OkHttpWebReader(onRequestSent = onRequestSent) },
+            braveSearch = { apiKey, onRequestSent -> com.aicontrolcenter.providers.web.BraveSearch(apiKey, onRequestSent = onRequestSent) },
             screenOperator = screenOperator,
             screenControl = screen.control,
             shell = phone.shellRunner,

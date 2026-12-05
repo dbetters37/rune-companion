@@ -41,6 +41,8 @@ internal class OperatorFixture(
     initialScreen: FakeScreen? = null,
     limits: OperatorLimits = OperatorLimits(),
     workspaceLimits: WorkspaceLimits = WorkspaceLimits(),
+    /** `web.search`'s engine; null: Wikipedia over [web]. */
+    searcher: com.aicontrolcenter.core.operator.WebSearcher? = null,
 ) {
     val clock = FakeClock()
     val root: File = Files.createTempDirectory("aicc-ws").toFile()
@@ -69,6 +71,7 @@ internal class OperatorFixture(
         protectedPackages = { ProtectedPackages(OWN, extraProtected) },
         shell = shell, termux = termux, clock = clock, ownPackage = OWN, limits = limits,
         egress = OperatorEgress { _, title, _, info -> egress += title to info.destinationHost },
+        searcher = searcher ?: WikipediaSearch(web),
     )
     val tools: Map<String, Tool> = OperatorToolset.create(dependencies).associateBy { it.spec.id.value }
     val context = ToolContext(Samples.agent(id = "agt_operator", name = "Operator"))

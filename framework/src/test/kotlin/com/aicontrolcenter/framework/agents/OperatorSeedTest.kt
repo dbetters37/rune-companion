@@ -41,7 +41,7 @@ class OperatorSeedTest {
     fun `the templates switch the operator tools on for the Operator only, and asking for a permission for everyone`() {
         val operatorTools = OperatorTools.all.map { it.id }.toSet() - PermissionRequestTool.ID
         assertEquals(operatorTools, AgentTemplates.operatorToolIds)
-        assertEquals(44, operatorTools.size)
+        assertEquals(45, operatorTools.size)
         for (template in AgentTemplates.all) {
             assertTrue(PermissionRequestTool.ID in template.draft.toolIds, template.id)
             if (template.id == AgentTemplates.OPERATOR) {

@@ -203,6 +203,12 @@ class OperatorPorts(
      * task) of the read; the graph logs each one.
      */
     val webReader: (onRequestSent: (EgressInfo, EgressOrigin?) -> Unit) -> WebReader,
+    /**
+     * Builds Brave Search's web search (5 December 2026), used only when the owner saved a key for it in Settings;
+     * [apiKey][braveSearch] reads that key when a search is made. Every request is told to [onRequestSent][braveSearch].
+     * Null: no Brave Search, the web search uses Wikipedia only.
+     */
+    val braveSearch: ((apiKey: suspend () -> String?, onRequestSent: (EgressInfo, EgressOrigin?) -> Unit) -> com.aicontrolcenter.core.operator.WebSearcher)? = null,
     /** Reads and drives authorised apps' screens. Agent-facing: it cannot stop or resume itself. */
     val screenOperator: ScreenOperator,
     /** The owner's Stop and Resume. Owner-only. */

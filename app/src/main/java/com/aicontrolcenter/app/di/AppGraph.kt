@@ -169,6 +169,9 @@ class AppGraph(
     /** The settings writer: the owner's screens only. Everything agent-facing gets [settingsView]. */
     val settings: SettingsRepository = ports.settings
     val secretVault: SecretVault = ports.secretVault
+
+    /** Settings › Web search: the owner's Brave Search key, saved or removed; never read back. Owner-only. */
+    val ownerWebSearchKey = com.aicontrolcenter.app.operator.OwnerWebSearchKey(ports.secretVault)
     val deviceInspector: DeviceInspector = ports.deviceInspector
 
     /**

@@ -105,6 +105,9 @@ class TestApp(scope: CoroutineScope, settings: FrameworkSettings = FrameworkSett
     /** Notifications allowed, never asked: a test scripts a refusal with `set(false)`. */
     val notifications = InMemoryNotificationAccess()
     val vault = InMemorySecretVault()
+
+    /** What the Brave Search port was asked, with the key it read: (words, key). It answers with one page. */
+    val braveSearches = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
     val activityLog = InMemoryActivityLog()
     val settings = InMemorySettingsRepository(settings)
     val scanner = FakeAiAppScanner()
@@ -238,6 +241,14 @@ class TestApp(scope: CoroutineScope, settings: FrameworkSettings = FrameworkSett
             media = media,
             appActions = appActions,
             webReader = { onRequestSent -> ReportingWebReader(web, onRequestSent) },
+            braveSearch = { apiKey, _ ->
+                com.aicontrolcenter.core.operator.WebSearcher { query, _ ->
+                    braveSearches += query to apiKey()
+                    com.aicontrolcenter.core.operator.WebSearchResult.Found(
+                        "Brave Search", listOf(com.aicontrolcenter.core.operator.WebSearchHit("Result", "https://result.example/", "From Brave.")),
+                    )
+                }
+            },
             screenOperator = screen,
             // A separate object, as the device's: nothing agent-facing holding the screen can stop or resume.
             screenControl = screen.asControl(),

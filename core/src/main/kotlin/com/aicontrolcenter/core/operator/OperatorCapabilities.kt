@@ -21,6 +21,7 @@ object OperatorCapabilities {
     val APPS_COMPOSE = Capability("apps.compose")
     val APPS_MANAGE = Capability("apps.manage")
     val WEB_READ = Capability("web.read")
+    val WEB_SEARCH = Capability("web.search")
     val SCREEN_READ = Capability("screen.read")
     val SCREEN_OPERATE = Capability("screen.operate")
     val SCRIPTS_JS = Capability("scripts.js")
@@ -82,6 +83,12 @@ object OperatorCapabilities {
         CapabilityInfo(
             WEB_READ, "Read web pages",
             "Download a web page and read its text. The website learns the address asked for. Blocked in local-only mode.",
+            ToolCategory.WEB, grantedByDefault = true,
+        ),
+        CapabilityInfo(
+            WEB_SEARCH, "Search the web",
+            "Look words up with a search engine: Wikipedia, or Brave Search with your own key from Settings. The search " +
+                "engine learns the search words. Blocked in local-only mode.",
             ToolCategory.WEB, grantedByDefault = true,
         ),
         CapabilityInfo(
