@@ -298,6 +298,7 @@ class CloudTokenAuditTest {
                     OrchestrationProtocol.SYNTHESIS -> "synthesis"
                     OrchestrationProtocol.CLOSE -> "close"
                     OrchestrationProtocol.LOOKUP -> "lookup"
+                    OrchestrationProtocol.FACT_CHECK -> "factcheck"
                     else -> "other"
                 }
                 return Row(

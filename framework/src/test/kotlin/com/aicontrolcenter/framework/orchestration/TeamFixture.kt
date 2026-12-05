@@ -58,6 +58,8 @@ class TeamScript {
     var close: suspend (Seen) -> ScriptStep = { s -> ScriptStep.Reply("Partial result of ${s.agent}.") }
     /** The reviewer names facts to look up before a review; by default none. */
     var lookup: suspend (Seen) -> ScriptStep = { ScriptStep.Reply("""{"checks": []}""") }
+    /** The reviewer's fact-check pass over a result that states facts; by default it finds no error. */
+    var factCheck: suspend (Seen) -> ScriptStep = { ScriptStep.Reply(verdict("approved", "No factual error found.")) }
     private var planAttempts = 0
 
     val client = ScriptedLlmClient { request, _ ->
@@ -75,6 +77,7 @@ class TeamScript {
             OrchestrationProtocol.ASK -> ask(s)
             OrchestrationProtocol.CLOSE -> close(s)
             OrchestrationProtocol.LOOKUP -> lookup(s)
+            OrchestrationProtocol.FACT_CHECK -> factCheck(s)
             else -> ScriptStep.Reply("unexpected")
         }
     }

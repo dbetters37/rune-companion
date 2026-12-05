@@ -358,6 +358,41 @@ internal class BriefWriter {
         }
     }
 
+    /**
+     * The reviewer's fact-check pass, after the criteria review, for a result that states facts ([FactCheck.statesFacts]).
+     * The same short layout as [reviewOnPhone] for every model, with the two lines measured on the build machine
+     * (2026-12-04, checker2 "fact1" run): judge only whether each factual statement is true, work every number out again,
+     * and ask for no change of wording, format or length (the criteria review judges those). Earlier reviews and the
+     * plan's other tasks are left out: they are about the assignment, not about facts.
+     */
+    fun factCheck(brief: ReviewBrief, budget: Int = UNLIMITED): String {
+        val pieces = listOf(TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
+            brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) }
+        return TextBudget.fit(budget, pieces) { texts ->
+            val next = texts.iterator()
+            buildString {
+                line(OrchestrationProtocol.FACT_CHECK)
+                line(FACT_CHECK_RULE)
+                line(DataBlock.EXPLANATION_SHORT)
+                line()
+                line(H_REVIEWED)
+                line(DataBlock.frame(next.next(), "Assignment given to ${brief.authorName}: ${brief.work.title}"))
+                line(DataBlock.frame(next.next(), "Result by ${brief.authorName}"))
+                if (brief.inputs.isNotEmpty()) {
+                    line()
+                    line(H_GIVEN)
+                    line("${brief.authorName} worked from these. Amounts and facts taken from them must match them:")
+                    for (input in brief.inputs) line(DataBlock.frame(next.next(), "$GIVEN_LABEL \"${input.task.title}\" by ${input.authorName}"))
+                }
+                line()
+                line(H_ANSWER)
+                line("Answer with ONE JSON object and nothing else:")
+                line("""{"decision": "approved" | "revise" | "rejected", "summary": "one sentence", "issues": ["what must change"]}""")
+                line(FACT_CHECK_ANSWER)
+            }
+        }
+    }
+
     /** [ArbitrationBrief.why] is the framework's own sentence; everything an agent wrote is framed. */
     fun arbitration(brief: ArbitrationBrief, budget: Int = UNLIMITED): String {
         val pieces = listOf(quoted(brief.objective), TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
@@ -598,6 +633,16 @@ internal class BriefWriter {
         /** How a teammate answers: one reply, no tools. */
         const val ASK_RULE = "Answer in this one reply, briefly, from what you know and the task above. You have no tools here. When you do not " +
             "know or are not sure, say so plainly and say what the asker should look up; never guess a fact."
+
+        /** The judging line of the fact-check pass, as measured (checker2 "fact1", 2026-12-04). */
+        const val FACT_CHECK_RULE = "Fact-check ONE task's result. Another reviewer already checks whether it follows the assignment's format, length and " +
+            "criteria: do NOT judge those. Judge only this: is every factual statement in the result true? Check dates, names, places, " +
+            "numbers, unit conversions, totals and other arithmetic (work each one out again), quotes and who said them, and amounts " +
+            "taken from material the task was given."
+
+        /** The answer line of the fact-check pass, as measured. */
+        const val FACT_CHECK_ANSWER = "\"approved\": you found no factual error. \"revise\": a statement is wrong; in \"issues\" quote it and give the correct fact. " +
+            "\"rejected\": the result is about something else. Do not ask for changes of wording, format or length."
 
         /** The planning rule on the number of tasks, for every Director. */
         const val FEW_TASKS_RULE = "Plan as FEW tasks as possible. A task is real work by one agent: it writes, looks something up or does something on the phone."

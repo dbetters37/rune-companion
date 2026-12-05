@@ -82,15 +82,15 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         val budget = ctx.steps.briefBudget(ready, tools = tools)
         val notes = work.notesFor(started, also = reviewed)
         val plan = ctx.tasks.getTree(reviewed.rootId).filter { it.kind == TaskKind.WORK && it.delegationChain.isEmpty() }.sortedBy { it.order }
+        val content = if (kind == ReviewKind.REVIEW) {
+            // What the author was given to work from, and the plan's other tasks, which are not this task's job.
+            val inputs = reviewed.dependsOn.mapNotNull { id -> plan.firstOrNull { it.id == id } }.filter { it.status == TaskStatus.COMPLETED && !it.result.isNullOrBlank() }
+                .map { SourceResult(it, authorName(it.assignee)) }
+            val others = plan.filter { it.id != reviewed.id }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
+            ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes, inputs, others)
+        } else null
         val brief = when (kind) {
-            ReviewKind.REVIEW -> {
-                // What the author was given to work from, and the plan's other tasks, which are not this task's job.
-                val inputs = reviewed.dependsOn.mapNotNull { id -> plan.firstOrNull { it.id == id } }.filter { it.status == TaskStatus.COMPLETED && !it.result.isNullOrBlank() }
-                    .map { SourceResult(it, authorName(it.assignee)) }
-                val others = plan.filter { it.id != reviewed.id }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
-                val content = ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes, inputs, others)
-                if (ready.onPhone) ctx.briefs.reviewOnPhone(content, budget) else ctx.briefs.review(content, budget)
-            }
+            ReviewKind.REVIEW -> if (ready.onPhone) ctx.briefs.reviewOnPhone(content!!, budget) else ctx.briefs.review(content!!, budget)
             // Only the framework's own reason goes into the brief's text; what agents wrote is framed there.
             ReviewKind.ARBITRATION -> {
                 val usedBy = plan.filter { reviewed.id in it.dependsOn }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
@@ -122,10 +122,48 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
             ReviewKind.REVIEW -> {
                 // Every round is slow when the reviewer or the author works on a model on this phone: the owner's on-phone number holds.
                 val phoneWork = ready.onPhone || ctx.onPhoneSide(settings).has(reviewed.assignee)
-                applyVerdict(rt, started, ready.agent, VerdictParser.review(result.text), ctx.revisionRounds(phoneWork, limits, settings), limits.maxTaskAttempts, limits.maxTasks, same)
+                val criteria = VerdictParser.review(result.text)
+                // A result that states facts gets a second pass that checks only them; both must approve (5 December 2026).
+                val reading = if (criteria is VerdictReading.Read && criteria.decision != ReviewDecision.REJECTED && FactCheck.statesFacts(reviewed.result.orEmpty())) {
+                    factChecked(rt, started, ready, conversationId, content!!, criteria, budget, timeoutMs, objective.options?.screenActionsAllowed ?: true)
+                } else criteria
+                applyVerdict(rt, started, ready.agent, reading, ctx.revisionRounds(phoneWork, limits, settings), limits.maxTaskAttempts, limits.maxTasks, same)
             }
             ReviewKind.ARBITRATION -> applyArbitration(rt, started, ready.agent, VerdictParser.arbitration(result.text), withNote = ready.onPhone)
         }
+    }
+
+    /**
+     * The fact-check pass over [content]'s result, by the same reviewer on the same model (on this phone: the checker, with
+     * the thinking budget of a JSON call without tools). A pass that cannot be done leaves [criteria] to decide alone, and
+     * says so; it is never a reason to hold the result back.
+     */
+    private suspend fun factChecked(
+        rt: ObjectiveRuntime,
+        review: TaskRecord,
+        ready: Readiness.Ready,
+        conversationId: com.aicontrolcenter.core.ConversationId,
+        content: ReviewBrief,
+        criteria: VerdictReading.Read,
+        budget: Int,
+        timeoutMs: Long,
+        screens: Boolean,
+    ): VerdictReading.Read {
+        if (ctx.tasks.get(review.id)?.status != TaskStatus.RUNNING) return criteria
+        val brief = ctx.briefs.factCheck(content, budget)
+        ctx.journal.taskChanged(review, "Fact check started")
+        ctx.runtimes.started(ready.agent.id, review.id)
+        val result = try {
+            ctx.steps.run(
+                ready, review, conversationId, brief, json = true, limits = RunLimits(timeoutMs = timeoutMs),
+                purpose = "a result of another agent for a fact check", screens = screens, tools = false,
+            )
+        } finally {
+            ctx.runtimes.ended(ready.agent.id, review.id)
+        }
+        ctx.account(rt, review.id) { it.copy(usage = it.usage + result.usage) }
+        if (!result.ok) return criteria.copy(summary = "${criteria.summary} ${FactCheck.NOT_DONE}: ${result.failure ?: "no answer"}.")
+        return FactCheck.combine(criteria, VerdictParser.review(result.text))
     }
 
     /**

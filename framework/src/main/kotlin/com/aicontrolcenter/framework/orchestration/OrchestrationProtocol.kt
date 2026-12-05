@@ -38,7 +38,13 @@ object OrchestrationProtocol {
     /** The reviewer names up to three facts of a result to look up on the web, before its review (one JSON answer, no tools). */
     const val LOOKUP = "[aicc-protocol lookup/1]"
 
-    val ALL: List<String> = listOf(PLAN, TASK, REVIEW, ARBITRATE, SYNTHESIS, ASK, CLOSE, LOOKUP)
+    /**
+     * The reviewer's second pass over a result that states facts, after the criteria review: is every factual statement
+     * true? One JSON verdict, no tools; it judges no format or length.
+     */
+    const val FACT_CHECK = "[aicc-protocol factcheck/1]"
+
+    val ALL: List<String> = listOf(PLAN, TASK, REVIEW, ARBITRATE, SYNTHESIS, ASK, CLOSE, LOOKUP, FACT_CHECK)
 
     /** The marker that stands on a line of its own in [text], or null when there is none. */
     fun markerIn(text: String): String? {
