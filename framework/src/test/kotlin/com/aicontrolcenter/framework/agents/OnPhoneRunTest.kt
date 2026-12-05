@@ -285,13 +285,30 @@ class OnPhoneRunTest {
             ScriptStep.Reply("never asked"),
         )
 
-        val result = world.runner.run(onPhone(client))
+        val result = world.runner.run(onPhone(client).copy(handInEarly = false))
 
         assertEquals(RunEnd.TRUNCATED, result.end)
         assertEquals("", result.text, "an announcement is not a result")
         assertEquals(CutOffCalls.NOTICE, result.notice)
         assertEquals(2, client.requests.size)
         assertEquals(2, result.produced.count { it.toolResult?.isError == true }, "both calls were answered, so the conversation can go on later")
+    }
+
+    @Test
+    fun `two cut calls in a row - the run hands in what it has with a closing call without tools`() = runTest {
+        val client = ScriptedLlmClient.script(
+            ScriptStep.Calls(listOf(cut("call_1")), text = "I will write the file to the workspace."),
+            ScriptStep.Calls(listOf(cut("call_2")), text = "Writing the file now."),
+            ScriptStep.Reply("The files say: hello."),
+        )
+
+        val result = world.runner.run(onPhone(client))
+
+        assertEquals(RunEnd.TRUNCATED, result.end)
+        assertTrue(result.handedIn)
+        assertEquals("The files say: hello.", result.text, "the closing answer, not the announcement")
+        assertEquals(3, client.requests.size)
+        assertEquals(emptyList(), client.requests.last().tools)
     }
 
     @Test

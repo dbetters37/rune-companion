@@ -66,8 +66,12 @@ data class OperatorLimits(
     /** Entries counted when previewing the deletion of a shared folder's subfolder. */
     val maxCountedEntries: Int = 2_000,
     val web: WebReadLimits = WebReadLimits(),
-    /** Default and largest page text returned. */
-    val pageChars: Int = 20_000,
+    /**
+     * Default and largest page text returned. The default is about 1,500 tokens (the token saver, 5 December 2026): a page
+     * stays in the conversation and is sent again on later calls, so a long default costs on every one; an agent that needs
+     * more reads on from `start_char`.
+     */
+    val pageChars: Int = 6_000,
     val maxPageChars: Int = 100_000,
     val command: CommandLimits = CommandLimits(),
     /** Largest command time limit an agent may ask for (below the executor's own per-call limit). */

@@ -270,16 +270,23 @@ object EgressTexts {
 internal fun egressWords(egress: EgressUi): String {
     val answers = egress.offPhoneAnswers
     val answerWords = "$answers model answer${if (answers == 1L) "" else "s"}"
+    // Model calls and other requests (web searches and pages) are counted apart: they are not the same thing (token audit fix 8).
+    val web = egress.webRequests
+    val webWords = "$web other transfer${if (web == 1) "" else "s"} (web searches, pages, links)"
     return when {
         egress.transfers > 0 -> buildString {
-            append("${egress.transfers} model call${if (egress.transfers == 1) "" else "s"} left this phone, to ${egress.destinations.joinToString(", ")}. See the Log.")
+            append("${egress.transfers} model call${if (egress.transfers == 1) "" else "s"} left this phone, to ${egress.destinations.joinToString(", ")}.")
+            if (web > 0) append(" $webWords went to ${egress.webDestinations.joinToString(", ")}.")
+            append(" See the Log.")
             // The counted answers are the requests that left (INT3-1); the log is said to lack some only once records were cleared.
             if (answers > egress.transfers) {
                 append(" In all, $answerWords came from models off this phone")
                 append(if (egress.recordsCleared) "; older records were cleared." else ".")
             }
         }
-        answers > 0 -> "$answerWords went to models off this phone; the details are no longer in the log."
+        answers > 0 -> "$answerWords went to models off this phone; the details are no longer in the log." +
+            if (web > 0) " $webWords went to ${egress.webDestinations.joinToString(", ")}." else ""
+        web > 0 -> "$webWords left this phone, to ${egress.webDestinations.joinToString(", ")}. No model call did. See the Log."
         egress.recordsCleared -> EgressTexts.RECORDS_CLEARED
         else -> "Nothing has left this phone for this objective."
     }

@@ -137,6 +137,12 @@ data class ChatRequest(
     val reasoningEffort: ReasoningEffort? = null,
     /** Ask for a single JSON object as the reply, where the provider can enforce it. */
     val jsonOutput: Boolean = false,
+    /**
+     * One id for all the calls of one agent run, the same on every call of it, so a provider that caches the shared start
+     * of requests can send them to the same server (xAI's `x-grok-conv-id` header). Never sent to a provider that has no
+     * use for it; it names no person, chat or task.
+     */
+    val conversationKey: String? = null,
 )
 
 @Serializable

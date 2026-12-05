@@ -64,6 +64,12 @@ data class AgentRunRequest(
     val contextWindow: Int? = null,
     /** The most tokens the model writes in one answer, as the registry states it; null when it states none. */
     val answerCap: Int? = null,
+    /**
+     * A run that ends early (the stuck-loop guard, a caller's call limit, a tool call cut off at the output limit) makes
+     * one closing model call without tools, so the model hands in what it has ([AgentRunResult.handedIn]) instead of the
+     * work being thrown away. False for a caller that wants no extra call.
+     */
+    val handInEarly: Boolean = true,
 )
 
 /**
@@ -173,6 +179,11 @@ data class AgentRunResult(
     val toolCalls: Int,
     /** The model that answered last, as the provider reported it. */
     val modelName: String?,
+    /**
+     * The run ended early ([end] says why) and the model then handed in what it had in one closing call without tools:
+     * [text] is that answer, a partial result to use (never to throw away and redo from scratch).
+     */
+    val handedIn: Boolean = false,
 )
 
 /**

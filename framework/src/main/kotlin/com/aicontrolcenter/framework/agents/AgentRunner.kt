@@ -153,7 +153,7 @@ class AgentRunner(
             // No time limit of the framework's for any model (the owner's decision of 5 December 2026): the repeat guard and the
             // owner's Stop end a run that goes nowhere. A caller's own limit (a deadline it has to keep) holds.
             val timeoutMs = request.limits.timeoutMs?.coerceAtLeast(1) ?: ObjectiveLimits.NO_TIME_LIMIT_MS
-            val ending = withPausableTimeout(timeoutMs, timeSource) { run.loop() }
+            val ending = withPausableTimeout(timeoutMs, timeSource) { run.handIn(run.loop()) }
                 ?: Ending(RunEnd.TIMED_OUT, "Stopped: the turn reached its time limit of ${describeDuration(timeoutMs)}.")
             run.closeOpenWork(ending.notice ?: "the turn ended")
             return run.result(ending)
@@ -213,7 +213,7 @@ class AgentRunner(
 
     private fun definition(spec: ToolSpec) = ToolMenu.definition(spec)
 
-    private class Ending(val end: RunEnd, val notice: String?, val error: LlmException? = null)
+    private class Ending(val end: RunEnd, val notice: String?, val error: LlmException? = null, val handedIn: Boolean = false)
 
     private sealed interface Outcome {
         class Go(val agent: AgentProfile) : Outcome
@@ -277,6 +277,35 @@ class AgentRunner(
         /** The last tool calls with their results, newest last (the stuck-loop guard, [Repeats]). */
         private val recentCalls = ArrayDeque<String>()
 
+        /** One id for every call of this run, so a provider's prompt cache can serve the shared start ([ChatRequest.conversationKey]). */
+        private val conversationKey = "run-" + java.util.UUID.randomUUID().toString()
+
+        /** The shortened copies of older tool results a model off this phone reads ([OlderResults]), made once each. */
+        private val shortCopies = IdentityHashMap<ChatMessage, ChatMessage>()
+
+        /**
+         * A run that ended early hands in what it has: after the stuck-loop guard, a caller's call limit or a tool call cut
+         * off at the output limit (with no answer written), one closing call without tools asks the model to answer now
+         * with what it has and to say what is missing. Its answer is the run's text, marked as handed in early, so the work
+         * is used and never thrown away. Nothing changes when the closing call fails or writes nothing.
+         */
+        suspend fun handIn(ending: Ending): Ending {
+            val early = ending.end in HAND_IN_ENDS || (ending.end == RunEnd.TRUNCATED && lastText.isBlank())
+            if (!early || !request.handInEarly || modelCalls == 0) return ending
+            if (current() is Outcome.Stop) return ending
+            closeOpenWork(ending.notice ?: "the turn ended early")
+            append(ChatMessage.user(closingBrief(ending.notice)), null, null)
+            val response = try {
+                callModel(offerTools = false)
+            } catch (e: LlmException) {
+                modelErrors++
+                return ending
+            }
+            // Offered no tools, a call it still made is not run: it is answered as not run, and its text is the answer.
+            if (response.message.toolCalls.isNotEmpty()) closeOpenWork("no tools are offered for the closing answer")
+            return if (lastText.isBlank()) ending else Ending(ending.end, ending.notice, ending.error, handedIn = true)
+        }
+
         suspend fun loop(): Ending {
             while (true) {
                 val chargedModelCalls = budget?.chargedModelCalls ?: 0
@@ -319,18 +348,21 @@ class AgentRunner(
             }
         }
 
-        private suspend fun callModel(): ChatResponse {
+        private suspend fun callModel(offerTools: Boolean = true): ChatResponse {
             modelCalls++
             budget?.ownModelCall()
             partial.setLength(0)
             report("Waiting for the model")
             listener.onModelCall(modelCalls)
-            val offeredNow = menu?.definitions ?: allDefinitions
-            val messages = transcript.map(::forModel).let { windowFit?.fit(it, offeredNow) ?: it }
+            val offeredNow = if (offerTools) menu?.definitions ?: allDefinitions else emptyList()
+            val messages = transcript.map(::forModel).let { copies ->
+                // On this phone what does not fit the window is cut ([WindowFit]); elsewhere older tool results are shortened.
+                windowFit?.fit(copies, offeredNow) ?: if (request.onPhone) copies else OlderResults.shorten(copies, shortCopies)
+            }
             val chatRequest = ChatRequest(
                 messages = messages, tools = offeredNow,
                 temperature = agent.generation.temperature, maxOutputTokens = agent.generation.maxOutputTokens,
-                jsonOutput = request.jsonOutput,
+                jsonOutput = request.jsonOutput, conversationKey = conversationKey,
             )
             var completed: ChatResponse? = null
             var reasoning = false
@@ -566,7 +598,7 @@ class AgentRunner(
         }
 
         fun result(ending: Ending) = AgentRunResult(
-            ending.end, lastText, ending.notice, ending.error, produced.toList(), usage, modelCalls, toolCalls, modelName,
+            ending.end, lastText, ending.notice, ending.error, produced.toList(), usage, modelCalls, toolCalls, modelName, ending.handedIn,
         )
 
         suspend fun saveStats() {
@@ -600,6 +632,48 @@ class AgentRunner(
 
         /** Room kept for the reply when neither the model nor the agent states an output limit, as the chat keeps it. */
         const val DEFAULT_REPLY_ROOM = 512
+
+        /** The endings after which a run hands in what it has ([Run.handIn]). */
+        val HAND_IN_ENDS = setOf(RunEnd.STUCK, RunEnd.MODEL_CALL_LIMIT, RunEnd.TOOL_CALL_LIMIT)
+
+        /** The closing call's message: the framework's own words, with the marker that names it. */
+        fun closingBrief(why: String?): String = buildString {
+            append(com.aicontrolcenter.framework.orchestration.OrchestrationProtocol.CLOSE).append('\n')
+            append("Your work was stopped early")
+            if (!why.isNullOrBlank()) append(": ").append(why.trim().take(300))
+            append('\n')
+            append("No tools are offered now. Answer now with the best result you can give from what you already have in this ")
+            append("conversation: the result itself, then one short line on what is missing or unchecked. Do not start over.")
+        }
+    }
+
+    /**
+     * Older tool results, shortened in what a model off this phone reads (the token saver, 5 December 2026): each page
+     * or long output is sent whole while it is among the results of the model's latest round of calls; after that, a
+     * result longer than [LONG] characters is sent as its first [KEPT] characters and a marker. The stored transcript,
+     * the task's record and what the owner sees keep every result whole. A result is shortened once and then sent the
+     * same way on every later call, so only the newest part of the request changes and a provider's cache still serves
+     * everything before it.
+     */
+    internal object OlderResults {
+        const val LONG = 1_500
+        const val KEPT = 600
+
+        fun marker(omitted: Int): String =
+            "\n[Shortened by the app to save room: $omitted more characters of this earlier result are not repeated here. " +
+                "The full text is kept in the task's record; use the tool again if you need it.]"
+
+        fun shorten(messages: List<ChatMessage>, copies: MutableMap<ChatMessage, ChatMessage>): List<ChatMessage> {
+            val lastAssistant = messages.indexOfLast { it.role == ChatRole.ASSISTANT }
+            if (lastAssistant < 0) return messages
+            return messages.mapIndexed { index, message ->
+                val result = message.toolResult
+                if (index > lastAssistant || message.role != ChatRole.TOOL || result == null || result.content.length <= LONG) message
+                else copies.getOrPut(message) {
+                    message.copy(toolResult = result.copy(content = result.content.take(KEPT) + marker(result.content.length - KEPT)))
+                }
+            }
+        }
     }
 
     /** The repeat guard of a run on a model on this phone (no time limit holds there). */

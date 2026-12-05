@@ -67,6 +67,24 @@ class OpenAiRequestTest : MockServerTest() {
     }
 
     @Test
+    fun `one run's key goes to xAI as its conversation header, so its prompt cache is hit, and to nobody else`() {
+        val keyed = simpleRequest("grok-test").copy(conversationKey = "run-3f2a")
+        assertEquals(mapOf(OpenAiChatClient.XAI_CONVERSATION_HEADER to "run-3f2a"), OpenAiChatClient.cacheHeaders(keyed, "api.x.ai"))
+        assertEquals(mapOf("x-grok-conv-id" to "run-3f2a"), OpenAiChatClient.cacheHeaders(keyed, "X.AI."))
+        assertEquals(emptyMap(), OpenAiChatClient.cacheHeaders(keyed, "api.openai.com"))
+        assertEquals(emptyMap(), OpenAiChatClient.cacheHeaders(keyed, "x.ai.example.com"), "a look-alike host gets nothing")
+        assertEquals(emptyMap(), OpenAiChatClient.cacheHeaders(keyed, "notx.ai"))
+        assertEquals(emptyMap(), OpenAiChatClient.cacheHeaders(simpleRequest("grok-test"), "api.x.ai"), "no key, no header")
+        assertEquals(emptyMap(), OpenAiChatClient.cacheHeaders(keyed.copy(conversationKey = "a b\nc"), "api.x.ai"), "never a header that is not plain")
+        assertEquals(emptyMap(), OpenAiChatClient.cacheHeaders(keyed.copy(conversationKey = "k".repeat(129)), "api.x.ai"))
+
+        // A provider elsewhere gets the call as before, without the header.
+        enqueue(reply)
+        runBlocking { client().chat(keyed) }
+        assertNull(server.takeRequest().headers[OpenAiChatClient.XAI_CONVERSATION_HEADER])
+    }
+
+    @Test
     fun `a streamed turn asks for server-sent events with usage`() {
         enqueueSse("""{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]")
         client().chatStream(fullConversation("gpt-test")).collectBlocking()

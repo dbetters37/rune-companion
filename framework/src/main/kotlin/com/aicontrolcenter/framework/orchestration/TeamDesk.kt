@@ -44,9 +44,10 @@ import kotlinx.coroutines.withContext
  * task that has not finished is ended with that reason, never left for nobody to run.
  *
  * A teammate's answer is part of the asking task's work: what it used is added to the task's
- * counts ([TaskCallBudget]). There is no limit on how many questions a task asks or how many
- * calls an answer makes; asking the same teammate the same thing again is refused
- * ([TeamGuards.repeated]), and the repeat guard of every run stops a model that goes round.
+ * counts ([TaskCallBudget]). An answer is ONE model call without tools, from what the teammate
+ * knows and the asking task's assignment (the token saver, 5 December 2026): a question is
+ * information, kept cheap rather than capped. There is no limit on how many questions a task
+ * asks; asking the same teammate the same thing again is refused ([TeamGuards.repeated]).
  *
  * What a teammate wrote comes back framed (C7): its answer, or the result of the delegated
  * task, inside a [DataBlock] with one sentence saying it is data, so a teammate's text can
@@ -95,12 +96,14 @@ internal class TeamDesk(private val ctx: OrchestrationContext, private val work:
             try {
                 ctx.steps.run(
                     ready, caller.task.copy(delegationChain = chain + caller.agent.id), conversationId = null,
-                    prompt = ctx.briefs.ask(caller.agent.name, caller.task, text, ctx.steps.briefBudget(ready)),
-                    // No count or time limit of its own: the asking task's deadline (if it has one), the repeat guard and the
-                    // owner's Stop bound it.
-                    limits = RunLimits(timeoutMs = remaining),
+                    prompt = ctx.briefs.ask(caller.agent.name, caller.task, text, ctx.steps.briefBudget(ready, tools = false)),
+                    // ONE call without tools (the token saver, 5 December 2026): the answer comes from what the teammate knows
+                    // and the asking task's assignment; looking things up is the asker's own work, where its results are
+                    // trimmed and read once. An answer never starts a run of several calls. The asking task's deadline (if it
+                    // has one) and the owner's Stop bound it.
+                    limits = RunLimits(maxModelCalls = 1, timeoutMs = remaining),
                     label = "Task: ${caller.task.title} (helping ${caller.agent.name})", purpose = "a teammate's question",
-                    screens = caller.objective.options?.screenActionsAllowed ?: true,
+                    screens = caller.objective.options?.screenActionsAllowed ?: true, tools = false, reportLimits = false, handInEarly = false,
                 )
             } finally {
                 ctx.runtimes.ended(target.id, caller.task.id)

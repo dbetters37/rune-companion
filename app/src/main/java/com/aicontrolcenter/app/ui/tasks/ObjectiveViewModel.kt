@@ -177,13 +177,17 @@ data class LimitsUi(
  */
 @Immutable
 data class EgressUi(
+    /** Model calls the log shows leaving the phone (fix 8 of the token audit: counted apart from web requests). */
     val transfers: Int = 0,
     val destinations: List<String> = emptyList(),
     val offPhoneAnswers: Long = 0,
     val recordsCleared: Boolean = false,
+    /** Other requests the log shows leaving the phone for this objective: web searches and page reads, links, commands. */
+    val webRequests: Int = 0,
+    val webDestinations: List<String> = emptyList(),
 ) {
     /** Something of this objective left the phone, by either record. */
-    val away: Boolean get() = transfers > 0 || offPhoneAnswers > 0
+    val away: Boolean get() = transfers > 0 || offPhoneAnswers > 0 || webRequests > 0
 }
 
 /** Who a note can go to: the Director (no task), or the agent working on one unfinished task. */
@@ -654,7 +658,12 @@ class ObjectiveViewModel(
         // A model no longer registered counts as off the phone: a privacy line must never say less than happened.
         // A row's calls are the requests that left the phone, counted as today's limits count them (INT3-1).
         val offPhone = usage.filter { snapshot.localityOf(it.modelId) != Locality.ON_DEVICE }
-        return EgressUi(away.size, away.map { it.destinationHost }.distinct(), offPhone.sumOf { it.calls }, recordsCleared)
+        // A model call names its provider; a web search, page read, link or command does not. Counted apart (token audit fix 8).
+        val (models, other) = away.partition { it.providerId != null }
+        return EgressUi(
+            models.size, models.map { it.destinationHost }.distinct(), offPhone.sumOf { it.calls }, recordsCleared,
+            webRequests = other.size, webDestinations = other.map { it.destinationHost }.distinct(),
+        )
     }
 
     /**
@@ -800,7 +809,10 @@ fun costLineOf(
     val counted = prices.filterValues { it.counts }
     val charged = rows.filter { it.modelId !in onPhone }
     val money = moneyOf(charged, counted)
-    val words = "%,d".format(java.util.Locale.ENGLISH, tokens) + " tokens · " + "%,d".format(java.util.Locale.ENGLISH, calls) + if (calls == 1L) " model answer" else " model answers"
+    // Tokens the provider served from its cache are part of the count, at a lower price (token audit fix 6).
+    val cached = rows.sumOf { it.cachedInputTokens }
+    val cachedWords = if (cached > 0) ", " + "%,d".format(java.util.Locale.ENGLISH, cached) + " of them cached at a lower price" else ""
+    val words = "%,d".format(java.util.Locale.ENGLISH, tokens) + " tokens" + cachedWords + " · " + "%,d".format(java.util.Locale.ENGLISH, calls) + if (calls == 1L) " model answer" else " model answers"
     return when {
         money != null -> CostLineUi(
             "So far: ${aboutMoney(money)} · $words" + if (charged.any { it.modelId !in counted }) " (some models have no price)" else "",

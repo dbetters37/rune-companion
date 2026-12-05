@@ -54,6 +54,10 @@ class TeamScript {
     var arbitrate: suspend (Seen) -> ScriptStep = { ScriptStep.Reply("""{"decision": "accept", "reason": "Good enough."}""") }
     var synthesis: suspend (Seen) -> ScriptStep = { ScriptStep.Reply("# Final\nAll done.") }
     var ask: suspend (Seen) -> ScriptStep = { s -> ScriptStep.Reply("Answer from ${s.agent}.") }
+    /** A run stopped early hands in what it has (one closing call without tools). */
+    var close: suspend (Seen) -> ScriptStep = { s -> ScriptStep.Reply("Partial result of ${s.agent}.") }
+    /** The reviewer names facts to look up before a review; by default none. */
+    var lookup: suspend (Seen) -> ScriptStep = { ScriptStep.Reply("""{"checks": []}""") }
     private var planAttempts = 0
 
     val client = ScriptedLlmClient { request, _ ->
@@ -69,6 +73,8 @@ class TeamScript {
             OrchestrationProtocol.ARBITRATE -> arbitrate(s)
             OrchestrationProtocol.SYNTHESIS -> synthesis(s)
             OrchestrationProtocol.ASK -> ask(s)
+            OrchestrationProtocol.CLOSE -> close(s)
+            OrchestrationProtocol.LOOKUP -> lookup(s)
             else -> ScriptStep.Reply("unexpected")
         }
     }

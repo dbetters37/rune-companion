@@ -33,7 +33,7 @@ internal class OpenAiChatClient(
 
     override suspend fun chat(request: ChatRequest): ChatResponse {
         val negotiation = negotiate(request, stream = false)
-        val reply = http.postJson(PATH, negotiation.body(), recovery = negotiation) as? JsonObject
+        val reply = http.postJson(PATH, negotiation.body(), recovery = negotiation, callHeaders = cacheHeaders(request, negotiation.origin)) as? JsonObject
             ?: throw http.errors.malformed("the reply was not a JSON object")
         val assembler = OpenAiReplyAssembler(http, negotiation.origin, request.model, keepCutCalls = engine(request)?.keepCutToolCalls == true)
         assembler.accept(reply)
@@ -45,7 +45,7 @@ internal class OpenAiChatClient(
         val negotiation = negotiate(request, stream = true)
         val assembler = OpenAiReplyAssembler(http, negotiation.origin, request.model, keepCutCalls = engine(request)?.keepCutToolCalls == true)
         var sawDone = false
-        http.postLines(PATH, negotiation.body(), recovery = negotiation)
+        http.postLines(PATH, negotiation.body(), recovery = negotiation, callHeaders = cacheHeaders(request, negotiation.origin))
             .sseEvents()
             // Stop reading at the terminator: a server that keeps the connection open must not stall the reply.
             .takeWhile { event -> (event.data.trim() != DONE).also { if (!it) sawDone = true } }
@@ -102,8 +102,21 @@ internal class OpenAiChatClient(
         }
     }
 
-    private companion object {
-        const val PATH = "chat/completions"
-        const val DONE = "[DONE]"
+    companion object {
+        private const val PATH = "chat/completions"
+        private const val DONE = "[DONE]"
+
+        /** xAI's header that sends the calls of one conversation to the same server, so its prompt cache is hit. */
+        const val XAI_CONVERSATION_HEADER = "x-grok-conv-id"
+
+        /**
+         * The prompt-cache routing header for a call to xAI ([host] is the provider's, as the request goes to it): the
+         * run's [ChatRequest.conversationKey], a random id that names no person, chat or task. Nothing for other providers.
+         */
+        fun cacheHeaders(request: ChatRequest, host: String): Map<String, String> {
+            val key = request.conversationKey?.takeIf { it.isNotBlank() && it.length <= 128 && it.all { c -> c in '!'..'~' } } ?: return emptyMap()
+            val name = host.lowercase().trimEnd('.')
+            return if (name == "x.ai" || name.endsWith(".x.ai")) mapOf(XAI_CONVERSATION_HEADER to key) else emptyMap()
+        }
     }
 }

@@ -163,7 +163,14 @@ class AppMediaWebToolsTest {
     fun `web pages are cut, refused addresses and error statuses are failures`() = runTest {
         f.web.page("https://example.com/long", "x".repeat(5_000), contentType = "text/plain")
         val cut = f.ok("web.read_page", "url" to "https://example.com/long", "max_chars" to 1_000)
-        assertTrue("cut at 1000 characters" in cut.content)
+        assertTrue("cut at character 1000 of 5000; read on with start_char 1000" in cut.content, cut.content.takeLast(200))
+        // The default is about 6,000 characters (the token saver), and the agent reads on where the text was cut.
+        f.web.page("https://example.com/longer", "abcdefghij".repeat(1_000), contentType = "text/plain")
+        val first = f.ok("web.read_page", "url" to "https://example.com/longer")
+        assertTrue("cut at character 6000 of 10000" in first.content, first.content.takeLast(200))
+        val rest = f.ok("web.read_page", "url" to "https://example.com/longer", "start_char" to 6_000)
+        assertTrue("from character 6000 on" in rest.content && "cut at" !in rest.content, rest.content.takeLast(200))
+        assertEquals(4_000, rest.content.substringAfter("\n\n").substringBefore("\n\n[").length)
         // Phase 6 (D8): a literal private address is refused before the call is authorised, and nothing is read.
         assertTrue("only public" in f.rejected("web.read_page", "url" to "http://127.0.0.1/admin"))
         assertFalse(f.web.requests.any { "127.0.0.1" in it.first })

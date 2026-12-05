@@ -29,7 +29,16 @@ object OrchestrationProtocol {
     /** An agent answers a teammate's question during a task. */
     const val ASK = "[aicc-protocol ask/1]"
 
-    val ALL: List<String> = listOf(PLAN, TASK, REVIEW, ARBITRATE, SYNTHESIS, ASK)
+    /**
+     * A run that was stopped early (the stuck-loop guard, a call limit, a call cut off at the output limit) hands in what
+     * it has, in one closing call without tools.
+     */
+    const val CLOSE = "[aicc-protocol close/1]"
+
+    /** The reviewer names up to three facts of a result to look up on the web, before its review (one JSON answer, no tools). */
+    const val LOOKUP = "[aicc-protocol lookup/1]"
+
+    val ALL: List<String> = listOf(PLAN, TASK, REVIEW, ARBITRATE, SYNTHESIS, ASK, CLOSE, LOOKUP)
 
     /** The marker that stands on a line of its own in [text], or null when there is none. */
     fun markerIn(text: String): String? {

@@ -21,6 +21,7 @@ import com.aicontrolcenter.core.tools.ToolSpec
 import com.aicontrolcenter.framework.LambdaTool
 import com.aicontrolcenter.framework.StreamingClient
 import com.aicontrolcenter.framework.TestWorld
+import com.aicontrolcenter.framework.orchestration.OrchestrationProtocol
 import com.aicontrolcenter.framework.tools.ClockTool
 import com.aicontrolcenter.testkit.FakeClock
 import com.aicontrolcenter.testkit.ScriptStep
@@ -37,6 +38,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -286,9 +288,10 @@ class AgentRunnerTest {
         assertEquals(41, free.modelCalls)
 
         val again = ScriptedLlmClient { _, index -> ScriptStep.Calls(listOf(call("call_$index")), text = "Once more.") }
-        val result = world.runner.run(request(again).copy(limits = RunLimits(maxModelCalls = 3)))
+        val result = world.runner.run(request(again).copy(limits = RunLimits(maxModelCalls = 3), handInEarly = false))
 
         assertEquals(RunEnd.MODEL_CALL_LIMIT, result.end)
+        assertFalse(result.handedIn)
         assertEquals("Stopped after 3 model calls, the limit set for this turn.", result.notice)
         assertEquals(3, result.modelCalls)
         assertEquals(3, again.requests.size)
@@ -297,11 +300,51 @@ class AgentRunnerTest {
     }
 
     @Test
+    fun `a run stopped early hands in what it has with one closing call without tools, and the work is not thrown away`() = runTest {
+        val client = ScriptedLlmClient { request, index ->
+            when {
+                request.tools.isEmpty() -> ScriptStep.Reply("Partial: the time is noon; the date is not checked.")
+                else -> ScriptStep.Calls(listOf(call("call_$index")), text = "Once more.")
+            }
+        }
+        val result = world.runner.run(request(client).copy(limits = RunLimits(maxModelCalls = 3)))
+
+        assertEquals(RunEnd.MODEL_CALL_LIMIT, result.end, "the ending still says why it stopped")
+        assertTrue(result.handedIn)
+        assertEquals("Partial: the time is noon; the date is not checked.", result.text)
+        assertEquals(4, client.requests.size, "three calls of work and one closing call")
+        val closing = client.requests.last()
+        assertEquals(emptyList(), closing.tools, "the closing call offers no tools")
+        val brief = closing.messages.last()
+        assertEquals(ChatRole.USER, brief.role)
+        assertTrue(brief.text.startsWith(OrchestrationProtocol.CLOSE) && "Do not start over" in brief.text, brief.text)
+        assertTrue("Stopped after 3 model calls" in brief.text, "the brief says why: ${brief.text}")
+        assertEquals(result.produced.flatMap { it.toolCalls }.map { it.id }, toolResults(result.produced).map { it.callId }, "no call is left unanswered")
+        assertTrue(closing.messages.any { it.toolResult != null }, "the work done so far is in the closing call")
+
+        // A closing reply that still asks for a tool: the call is not run, and its text is the answer.
+        val stubborn = ScriptedLlmClient { _, index -> ScriptStep.Calls(listOf(call("s_$index")), text = "What I have: noon.") }
+        val kept = world.runner.run(request(stubborn).copy(limits = RunLimits(maxModelCalls = 2)))
+        assertTrue(kept.handedIn)
+        assertEquals("What I have: noon.", kept.text)
+        assertEquals(2, world.events(ActivityType.TOOL_CALL).size - 3, "the closing call's tool call did not run")
+        assertEquals(kept.produced.flatMap { it.toolCalls }.map { it.id }, toolResults(kept.produced).map { it.callId })
+
+        // A closing call that fails gives back the run as it stood; nothing is invented.
+        val failing = ScriptedLlmClient { request, index ->
+            if (request.tools.isEmpty()) throw LlmException.MalformedResponse("garbled") else ScriptStep.Calls(listOf(call("f_$index")))
+        }
+        val failed = world.runner.run(request(failing).copy(limits = RunLimits(maxModelCalls = 1)))
+        assertEquals(RunEnd.MODEL_CALL_LIMIT, failed.end)
+        assertFalse(failed.handedIn)
+    }
+
+    @Test
     fun `a tool call limit the caller sets stops the run, and the calls that did not run are answered as such`() = runTest {
         world.settings.update { it.copy(maxToolCallsPerTask = 1) }
         val client = ScriptedLlmClient.script(ScriptStep.Calls(listOf(call("a"), call("b"), call("c"))), ScriptStep.Reply("never reached"))
 
-        val result = world.runner.run(request(client).copy(limits = RunLimits(maxToolCalls = 2)))
+        val result = world.runner.run(request(client).copy(limits = RunLimits(maxToolCalls = 2), handInEarly = false))
 
         assertEquals(RunEnd.TOOL_CALL_LIMIT, result.end)
         assertEquals("Stopped after 2 tool calls, the limit set for this turn.", result.notice)

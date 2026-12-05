@@ -44,7 +44,8 @@ internal class WebReadPage(private val d: OperatorToolDependencies) : OperatorTo
         "the address. No cookies or logins are used. Use \"include_links\" to also get the page's links.",
     objectSchema("url") {
         stringProp("url", "The page's address.")
-        intProp("max_chars", "Return at most this many characters of text. Default 20000.", 500, 100_000)
+        intProp("max_chars", "Return at most this many characters of text. Default 6000.", 500, 100_000)
+        intProp("start_char", "Start at this character of the page's text, to read on after a cut. Default 0.", 0, 10_000_000)
         boolProp("include_links", "True to list the page's links after its text. Default false.")
     },
 ) {
@@ -57,15 +58,16 @@ internal class WebReadPage(private val d: OperatorToolDependencies) : OperatorTo
         WebAddressPolicy.literalRefusal(link.host.orEmpty())?.let { throw ToolCallRejected("The page was not read: $it") }
         val max = args.int("max_chars", d.limits.pageChars, 500..d.limits.maxPageChars)
         val links = args.bool("include_links", false)
+        val start = args.int("start_char", 0, 0..10_000_000)
         return assessment(
             "Read the web page ${q(link.link)}",
-            prepared { read(link.link, max, links, context) },
+            prepared { read(link.link, max, links, context, start) },
             listOf("Address: ${q(link.link)}", "The website ${link.host} learns the address and this phone's network address."),
             dataGoesTo = link.host,
         )
     }
 
-    private suspend fun read(url: String, max: Int, withLinks: Boolean, context: ToolContext): ToolOutcome {
+    private suspend fun read(url: String, max: Int, withLinks: Boolean, context: ToolContext, start: Int = 0): ToolOutcome {
         // The reader logs each request it sends off the phone; the origin lets each entry name the agent and the task.
         val origin = EgressOrigin(context.agent.id, context.taskId, context.rootTaskId)
         val page = when (val r = withContext(origin) { d.web.read(url, d.limits.web) }) {
@@ -85,8 +87,9 @@ internal class WebReadPage(private val d: OperatorToolDependencies) : OperatorTo
         val html = WebTools.isHtml(page.contentType, page.body)
         val converted = if (html) HtmlText.convert(page.body, page.finalUrl, withLinks) else null
         val text = converted?.text ?: HtmlText.clean(page.body)
-        val shown = text.take(max)
-        val cut = shown.length < text.length || page.truncated
+        val from = start.coerceAtMost(text.length)
+        val shown = text.substring(from).take(max)
+        val more = from + shown.length < text.length
         val header = buildString {
             append("Page: ${page.finalUrl} (HTTP ${page.status}")
             page.contentType?.let { append(", $it") }
@@ -96,7 +99,11 @@ internal class WebReadPage(private val d: OperatorToolDependencies) : OperatorTo
         val linkList = converted?.links?.takeIf { it.isNotEmpty() }?.let { links ->
             "\n\nLinks:\n" + links.mapIndexed { i, (label, href) -> "${i + 1}. $label — $href" }.joinToString("\n")
         }.orEmpty()
-        val footer = if (cut) "\n\n[The page's text was cut at ${shown.length} characters.]" else ""
+        val footer = buildString {
+            if (from > 0) append("\n\n[This is the page's text from character $from on.]")
+            if (more) append("\n\n[The page's text was cut at character ${from + shown.length} of ${text.length}; read on with start_char ${from + shown.length}.]")
+            else if (page.truncated) append("\n\n[The page was larger than the app downloads; this is the end of the part that was read.]")
+        }
         val content = "$header\n\n$shown$footer$linkList"
         return if (page.status >= 400) ToolOutcome(false, "The site answered HTTP ${page.status}.\n$content", data) else ToolOutcome(true, content, data)
     }
