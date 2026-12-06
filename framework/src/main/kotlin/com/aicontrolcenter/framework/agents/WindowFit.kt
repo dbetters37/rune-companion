@@ -2,21 +2,33 @@ package com.aicontrolcenter.framework.agents
 
 import com.aicontrolcenter.core.llm.ChatMessage
 import com.aicontrolcenter.core.llm.ChatRole
+import com.aicontrolcenter.core.llm.ToolCallRequest
 import com.aicontrolcenter.core.llm.ToolDefinition
+import com.aicontrolcenter.core.operator.HeadTail
+import com.aicontrolcenter.core.registry.ProviderKind
 import com.aicontrolcenter.framework.llm.TokenEstimator
 import java.util.IdentityHashMap
+import java.util.Locale
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Keeps what one run sends inside what its model can keep in mind at once. Used for models on this
  * phone only: their window is stated and true, and it is small, so one large file or web page read
  * by a tool would otherwise make the next call fail as too long, which ends the step.
  *
+ *  0. Once the request takes more than half the room, the text of OLDER write and edit calls that a later call to the same
+ *     file replaced (and of older code and commands that a later run replaced) is put as a short stub ([OlderWrites]):
+ *     "[wrote notes.txt, 2,340 chars]". The file holds the newer text, so the older copy is out of date as well as long.
+ *     The newest call for each file, and every call of the newest turn, stay whole. Below half the room nothing is
+ *     changed, so the engine does not read the start of the request again for a few hundred tokens.
  * When a request would not fit [windowTokens] less [replyRoomTokens]:
- *  1. The OLDEST tool results are left out first, each replaced by one line saying which tool's
- *     result it was and how long ([leftOut]). Never those of the newest turn: the model has not
- *     read them yet.
+ *  1. Going from the oldest message on (never the newest turn: the model has not read its results yet), each tool result
+ *     is left out, replaced by one line saying which tool's result it was and how long ([leftOut]), and each call's long
+ *     written text is put as a stub ([OlderWrites]), until it fits.
  *  2. If that is not enough, the newest results are cut to share the room that is left, each with a
- *     note saying how much is missing ([cutNote]).
+ *     note saying how much is missing ([cutNote]). Command and console output keeps its start AND its end
+ *     ([HeadTail]): a traceback ends with the real error.
  * What the owner sees and what is stored stay whole: only the copy the model reads is shortened.
  * A decision is kept for the rest of the run, so the start of the request stays the same from call
  * to call and the engine does not read it again. When even that does not fit, the request is sent as
@@ -29,28 +41,43 @@ internal class WindowFit(private val windowTokens: Int, private val replyRoomTok
     /** The shortened copy of each message this run decided to shorten, by the message it replaces. */
     private val shortened = IdentityHashMap<ChatMessage, ChatMessage>()
 
-    /** How many results were left out, and how many were cut, so far in this run. */
+    /** How many results were left out, how many were cut, and how many calls' written text was stubbed, so far in this run. */
     var leftOutCount = 0
         private set
     var cutCount = 0
+        private set
+    var stubbedCount = 0
         private set
 
     fun fit(messages: List<ChatMessage>, tools: List<ToolDefinition>): List<ChatMessage> {
         val room = windowTokens - replyRoomTokens
         val current = messages.mapTo(ArrayList(messages.size)) { shortened[it] ?: it }
         var size = TokenEstimator.tokens(current, tools)
-        if (size <= room) return current
         val newestTurn = current.indexOfLast { it.role == ChatRole.ASSISTANT }
+        if (size > room / 2) {
+            for ((i, ids) in OlderWrites.superseded(current, newestTurn)) {
+                val replacement = OlderWrites.stub(current[i], ids) ?: continue
+                size += TokenEstimator.tokens(replacement) - TokenEstimator.tokens(current[i])
+                shortened[messages[i]] = replacement
+                current[i] = replacement
+                stubbedCount++
+            }
+        }
+        if (size <= room) return current
         for (i in 0 until newestTurn.coerceAtLeast(0)) {
             val message = current[i]
-            val result = message.toolResult?.takeIf { message.role == ChatRole.TOOL } ?: continue
-            val note = leftOut(result.toolName, result.content.length)
-            if (result.content.length <= note.length || result.content.startsWith(LEFT_OUT_OPEN)) continue
-            val replacement = message.copy(toolResult = result.copy(content = note))
+            val replacement = if (message.role == ChatRole.ASSISTANT) {
+                OlderWrites.stub(message, null)?.also { stubbedCount++ } ?: continue
+            } else {
+                val result = message.toolResult?.takeIf { message.role == ChatRole.TOOL } ?: continue
+                val note = leftOut(result.toolName, result.content.length)
+                if (result.content.length <= note.length || result.content.startsWith(LEFT_OUT_OPEN)) continue
+                leftOutCount++
+                message.copy(toolResult = result.copy(content = note))
+            }
             size += TokenEstimator.tokens(replacement) - TokenEstimator.tokens(message)
             shortened[messages[i]] = replacement
             current[i] = replacement
-            leftOutCount++
             if (size <= room) return current
         }
         // The newest results share what is left.
@@ -63,7 +90,8 @@ internal class WindowFit(private val windowTokens: Int, private val replyRoomTok
             val message = current[i]
             val result = message.toolResult!!
             if (TokenEstimator.tokens(result.content) <= share) continue
-            val replacement = message.copy(toolResult = result.copy(content = cut(result.content, share)))
+            val content = if (CommandOutput.looksLike(result.toolName, result.content)) cutHeadTail(result.content, share) else cut(result.content, share)
+            val replacement = message.copy(toolResult = result.copy(content = content))
             shortened[messages[i]] = replacement
             current[i] = replacement
             cutCount++
@@ -97,5 +125,132 @@ internal class WindowFit(private val windowTokens: Int, private val replyRoomTok
             val kept = text.substring(0, end).trimEnd()
             return if (kept.isEmpty()) cutNote(text.length) else "$kept\n${cutNote(text.length - kept.length)}"
         }
+
+        /** Command or console output in about [maxTokens] tokens: its start and its end ([HeadTail]), where the error is. */
+        fun cutHeadTail(text: String, maxTokens: Int): String {
+            var chars = (maxTokens * CHARS_PER_TOKEN).coerceIn(0, text.length)
+            var kept = HeadTail.cut(text, chars)
+            // Characters outside Latin text count as a token each: shorten until the estimate agrees.
+            while (chars > 0 && TokenEstimator.tokens(kept) > maxTokens) {
+                chars -= (chars / 8).coerceAtLeast(1)
+                kept = HeadTail.cut(text, chars)
+            }
+            return kept
+        }
     }
+}
+
+/** Whether a tool result is command or console output, whose end matters most (a traceback ends with the error). */
+internal object CommandOutput {
+    /** The tools that run code or commands and answer with their output. */
+    val TOOLS = setOf("scripts_run_js", "scripts_run_shell", "termux_run")
+
+    fun looksLike(toolName: String, content: String): Boolean =
+        toolName in TOOLS || "Traceback (most recent call last)" in content || "\n--- errors ---\n" in content
+}
+
+/**
+ * The long text a model wrote into its own tool calls (a whole file for `workspace_write`, a program for `scripts_run_js`),
+ * as a short stub in the copy the model reads: "[wrote notes.txt, 2,340 chars]". The text is in the file (or was run), and
+ * the result of the call says what happened, so the model loses nothing it cannot read again; a small model's window keeps
+ * room for the work. The stored transcript keeps every call whole.
+ *
+ * Only calls whose message the provider rebuilds from the app's own fields are changed: a message carrying the provider's
+ * own record of its calls (providers that replay their own turn, or an OpenAI-compatible turn with extra fields per call)
+ * is sent back unchanged, as those providers require ([canRewrite]).
+ */
+internal object OlderWrites {
+    /** A written text shorter than this stays: its stub would not save much. */
+    const val MIN_CHARS = 200
+
+    private enum class Kind(val noun: String) { WRITE("wrote"), APPEND("appended to"), EDIT("edit of"), CODE("code run"), COMMAND("command run") }
+
+    private val KINDS = mapOf(
+        "workspace_write" to Kind.WRITE, "folders_write" to Kind.WRITE,
+        "workspace_append" to Kind.APPEND,
+        "workspace_replace_text" to Kind.EDIT, "workspace_edit" to Kind.EDIT,
+        "scripts_run_js" to Kind.CODE,
+        "scripts_run_shell" to Kind.COMMAND, "termux_run" to Kind.COMMAND,
+    )
+
+    /** Whether [call] writes text the model sent whole: a file write or edit, code or a command run. */
+    fun isWrite(call: ToolCallRequest): Boolean = call.name in KINDS
+
+    /** What [call] writes to: a later call to the same target makes it out of date. Runs of one tool share a target. */
+    private fun target(call: ToolCallRequest): String? {
+        val kind = KINDS[call.name] ?: return null
+        return when (kind) {
+            Kind.CODE, Kind.COMMAND -> call.name
+            else -> {
+                val path = string(call.arguments, "path") ?: return null
+                val where = if (call.name.startsWith("folders_")) "folder:" + string(call.arguments, "folder").orEmpty() + ":" else "workspace:"
+                where + path.trim().trimStart('/')
+            }
+        }
+    }
+
+    /**
+     * The calls of the messages before [before] that a later call (in any message, the newest turn included) to the same
+     * target made out of date, by message index: their ids.
+     */
+    fun superseded(messages: List<ChatMessage>, before: Int): Map<Int, Set<String>> {
+        val latest = HashMap<String, Pair<Int, String>>()
+        val out = LinkedHashMap<Int, MutableSet<String>>()
+        for ((index, message) in messages.withIndex()) {
+            if (message.role != ChatRole.ASSISTANT) continue
+            for (call in message.toolCalls) {
+                val target = target(call) ?: continue
+                latest.put(target, index to call.id)?.let { (i, id) -> if (i < before) out.getOrPut(i) { LinkedHashSet() } += id }
+            }
+        }
+        return out
+    }
+
+    /**
+     * [message] with the long written text of its calls (only those in [callIds], or all when null) as stubs, or null when
+     * nothing changes: no such call, nothing long, or a message the provider must get back unchanged ([canRewrite]).
+     */
+    fun stub(message: ChatMessage, callIds: Set<String>?): ChatMessage? {
+        if (message.role != ChatRole.ASSISTANT || !canRewrite(message)) return null
+        var changed = false
+        val calls = message.toolCalls.map { call ->
+            val kind = KINDS[call.name]
+            if (kind == null || (callIds != null && call.id !in callIds)) return@map call
+            val stubbed = stubbed(call, kind) ?: return@map call
+            changed = true
+            stubbed
+        }
+        return if (changed) message.copy(toolCalls = calls) else null
+    }
+
+    private fun stubbed(call: ToolCallRequest, kind: Kind): ToolCallRequest? {
+        val path = string(call.arguments, "path")?.trim()
+        var changed = false
+        val arguments = call.arguments.mapValues { (name, value) ->
+            val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val long = if (text != null) text.length else value.toString().length.takeIf { value !is JsonPrimitive } ?: 0
+            if (name == "path" || name == "folder" || long < MIN_CHARS) return@mapValues value
+            changed = true
+            JsonPrimitive(stubText(kind, path, long))
+        }
+        return if (changed) call.copy(arguments = JsonObject(arguments)) else null
+    }
+
+    /** "[wrote notes.txt, 2,340 chars]", "[code run, 1,200 chars]": what stands for [chars] of text the model sent earlier. */
+    fun stubText(kindNoun: String, path: String?, chars: Int): String =
+        "[" + kindNoun + (if (path.isNullOrBlank()) "" else " $path") + ", " + String.format(Locale.US, "%,d", chars) + " chars]"
+
+    private fun stubText(kind: Kind, path: String?, chars: Int): String =
+        stubText(kind.noun, path.takeIf { kind != Kind.CODE && kind != Kind.COMMAND }, chars)
+
+    /**
+     * Whether the provider rebuilds [message] from the app's fields: no record of its own, or an OpenAI-compatible record
+     * without its own copy of the calls (reasoning text only), which the adapter sends next to the app's calls.
+     */
+    fun canRewrite(message: ChatMessage): Boolean {
+        val data = message.providerData ?: return true
+        return data.kind == ProviderKind.OPENAI_COMPATIBLE && (data.payload as? JsonObject)?.containsKey("tool_calls") == false
+    }
+
+    private fun string(arguments: JsonObject, name: String): String? = (arguments[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
 }

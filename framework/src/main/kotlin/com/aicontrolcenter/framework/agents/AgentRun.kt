@@ -70,6 +70,18 @@ data class AgentRunRequest(
      * work being thrown away. False for a caller that wants no extra call.
      */
     val handInEarly: Boolean = true,
+    /**
+     * Tool families to offer from the first call when the run offers a [ToolMenu] ([ToolMenu.preOpen]): those the task's
+     * own words clearly need ([ToolMenu.familiesNeededBy]), so the first call is not spent opening them. Ignored without a
+     * menu and for families the agent does not have.
+     */
+    val preOpenFamilies: List<String> = emptyList(),
+    /**
+     * An answer that only announces work ("I will now save it…") or writes a tool call as text, given while tools were
+     * offered, is not taken as the answer: the model gets ONE follow-up turn telling it to do the work with its tools
+     * ([Announcements]). For a task's work; off for chats and for steps that only answer from their brief.
+     */
+    val followUpAnnouncements: Boolean = false,
 )
 
 /**
@@ -147,7 +159,10 @@ enum class RunEnd {
     TOOL_CALL_LIMIT,
     TIMED_OUT,
 
-    /** The stuck-loop guard: the same tool call with the same arguments got the same answer 3 times in a row. */
+    /**
+     * The stuck-loop guard: the same tool call with the same arguments got the same answer 3 times in a row; or the
+     * no-progress guard ([NoProgress]): the same error again and again, or rounds of calls that bring nothing new.
+     */
     STUCK,
 
     /** A model call failed; see [AgentRunResult.error]. */
