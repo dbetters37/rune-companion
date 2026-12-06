@@ -179,7 +179,7 @@ class OnPhoneRequestShapesTest {
                 assertEquals(128, call.body.int("reasoning_budget_tokens"))
                 assertEquals(worker.settings.answerCap, call.body.int("max_tokens"))
             }
-            assertTrue("workspace_write" !in operatorCalls[0].toolNames && "workspace_write" in operatorCalls[1].toolNames, "the tool menu works as for every model")
+            assertTrue(operatorCalls.all { "workspace_write" in it.toolNames }, "the task names a file, so the workspace tools are open from the first call")
             assertTrue("The checker's note on the result of" in operatorCalls[0].userTexts.last(), "the checker's open point goes along with the result")
             assertTrue("Wrote packing.md" in operatorCalls[2].lastToolResult || "packing.md" in operatorCalls[2].lastToolResult, operatorCalls[2].lastToolResult)
 
