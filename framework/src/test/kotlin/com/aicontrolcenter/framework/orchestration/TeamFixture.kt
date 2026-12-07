@@ -156,7 +156,15 @@ class FakeRechecks : ProviderRechecks {
  * scripted model, unless a test gives an agent another one.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class TeamFixture(val test: TestScope, settings: FrameworkSettings.() -> FrameworkSettings = { this }) {
+class TeamFixture(
+    val test: TestScope,
+    /** The owner's workspace the reviewers' evidence is read from. */
+    val workspace: com.aicontrolcenter.core.operator.Workspace?,
+    settings: FrameworkSettings.() -> FrameworkSettings,
+) {
+    /** A team without a workspace. */
+    constructor(test: TestScope, settings: FrameworkSettings.() -> FrameworkSettings = { this }) : this(test, null, settings)
+
     val world = TestWorld(scope = test.backgroundScope).also { it.time.source = test.testTimeSource }
     val tasks = world.tasks
     val messages = InMemoryMessageRepository()
@@ -182,6 +190,7 @@ class TeamFixture(val test: TestScope, settings: FrameworkSettings.() -> Framewo
         tasks, messages, world.conversations, world.agents, world.directory, world.settings, world.runner, world.toolRegistry,
         world.monitor, world.activity, world.ids, world.clock, scope, world.memory, timeSource = world.time, operatorHooks = world.operatorHooks,
         rechecks = rechecks, activityLog = world.log, zone = { ZoneOffset.UTC }, restoring = restoring,
+        workspace = workspace,
     )
 
     init {

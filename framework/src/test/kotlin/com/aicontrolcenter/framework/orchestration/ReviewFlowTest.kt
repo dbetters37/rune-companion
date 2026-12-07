@@ -61,37 +61,35 @@ class ReviewFlowTest {
     }
 
     @Test
-    fun `there is no count of revision rounds - when the reviewer asks for the same changes again the Director decides, and its decision is recorded`() = runTest {
+    fun `there is no count of revision rounds - when the reviewer asks for the same changes again the result is used with its concerns`() = runTest {
         val team = reviewed(verdict("revise", "Close", "Add prices"), verdict("revise", "Still", "Cite every source"), settings = { copy(maxRevisionRounds = 1) })
         val objective = team.start()
         team.settle()
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, work.status)
-        assertEquals("Accepted by the Director: Good enough.", work.statusDetail)
-        val arbitration = team.reviews(objective.id).single { it.title.startsWith(ReviewKind.ARBITRATION.prefix) }
-        assertEquals(team.director.id, arbitration.assignee)
-        assertEquals(TaskStatus.COMPLETED, arbitration.status)
-        val brief = team.script.seenBy(OrchestrationProtocol.ARBITRATE).single().brief
-        assertTrue(brief.contains("still disagree") && brief.contains("Cite every source"), brief)
-        assertFalse(brief.contains("the limit"), "an old setting of 1 round is not read")
-        val decision = team.messagesOf(objective.id, MessageType.REVIEW_RESULT).last()
-        assertEquals(Participant.Agent(team.director.id), decision.from)
-        assertEquals(Participant.Agent(team.researcher.id), decision.to)
-        assertTrue(decision.body.startsWith("Decision: accept."))
+        assertEquals("Draft 3", work.result, "an old setting of 1 round is not read: a new request is revised")
+        assertEquals("${ReviewSteps.STILL_CONCERNS}: Cite every source", work.statusDetail)
+        assertEquals(3, work.reviews.size)
+        assertTrue(team.script.seenBy(OrchestrationProtocol.ARBITRATE).isEmpty(), "no Director call")
+        assertTrue(team.reviews(objective.id).none { it.title.startsWith(ReviewKind.ARBITRATION.prefix) })
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 
     @Test
-    fun `a reviewer repeating the same changes is a disagreement the Director settles, here by failing the task`() = runTest {
+    fun `a reviewer repeating the same changes ends the loop - the result is used, and the final document is told so`() = runTest {
         val team = reviewed(verdict("revise", "Missing", "Add the price of each app"), settings = { copy(maxRevisionRounds = 5) })
-        team.script.arbitrate = { ScriptStep.Reply("""{"decision": "fail", "reason": "Prices cannot be found."}""") }
         val objective = team.start()
         team.settle()
         val work = team.work(objective.id).single()
-        assertEquals(TaskStatus.FAILED, work.status)
-        assertEquals("The Director decided not to use it: Prices cannot be found.", work.error)
-        assertEquals(2, work.reviews.size, "arbitration came before the rounds ran out")
-        assertTrue(team.script.seenBy(OrchestrationProtocol.ARBITRATE).single().brief.contains("still disagree"))
-        assertEquals(TaskStatus.FAILED, team.objective(objective.id).status)
+        assertEquals(TaskStatus.COMPLETED, work.status)
+        assertEquals("${ReviewSteps.STILL_CONCERNS}: Add the price of each app", work.statusDetail)
+        assertEquals(2, work.reviews.size, "one revision, then the same request: no third round")
+        assertTrue(team.script.seenBy(OrchestrationProtocol.ARBITRATE).isEmpty())
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
+        val synthesis = team.script.seenBy(OrchestrationProtocol.SYNTHESIS).single().brief
+        assertTrue(synthesis.contains(BriefWriter.CHECKERS_NOTE) && synthesis.contains("Add the price of each app"), synthesis)
+        assertTrue(synthesis.contains("(its reviewer still had concerns)"), synthesis)
+        assertTrue(synthesis.contains(BriefWriter.SYNTHESIS_TRUTH_RULE), synthesis)
     }
 
     @Test

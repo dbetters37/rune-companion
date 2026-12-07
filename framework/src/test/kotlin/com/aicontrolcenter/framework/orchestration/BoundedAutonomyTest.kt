@@ -449,7 +449,7 @@ class BoundedAutonomyTest {
     }
 
     @Test
-    fun `no message limit cuts a revision short - a reviewer asking the same again goes to the Director`() = runTest {
+    fun `no message limit cuts a revision short - an unchanged result is used with the reviewer's concerns`() = runTest {
         val team = TeamFixture(this) { copy(maxMessagesPerObjective = 6) }.setUp()
         team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"), needsReview = true)))) }
         team.script.work = { ScriptStep.Reply("THE-RESULT v1") }
@@ -458,8 +458,8 @@ class BoundedAutonomyTest {
         team.settle()
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, work.status)
-        assertEquals("Accepted by the Director: Good enough.", work.statusDetail)
-        assertEquals(1, work.revisionRound, "one revision, then the same request again: a disagreement")
+        assertEquals("${ReviewSteps.STILL_CONCERNS}: Add prices", work.statusDetail)
+        assertEquals(1, work.revisionRound, "one revision; the same result again is not reviewed again")
         assertTrue(team.limitMessages(objective.id).isEmpty())
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }

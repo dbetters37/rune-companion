@@ -175,7 +175,7 @@ class FactLookupTest {
     @Test
     fun `work that read the owner's private files is not looked up, and the review says why`() = runTest {
         val team = team().setUp()
-        team.withSearch("Dr Jane Holt at Leeds Oncology confirmed stage 2.")
+        team.withSearch("Dr Jane Holt at Leeds Oncology confirmed stage 2. Leeds is about 170 miles from London.")
         // The Researcher read a file in the owner's shared folder (a tool with the folders.read capability).
         val folders = com.aicontrolcenter.framework.LambdaTool("folder", capability = com.aicontrolcenter.core.operator.OperatorCapabilities.FOLDERS_READ) {
             com.aicontrolcenter.core.tools.ToolOutcome.success("Letter from Dr Jane Holt, Leeds Oncology: stage 2.")
@@ -184,7 +184,7 @@ class FactLookupTest {
         team.world.agents.upsert(team.researcher.copy(toolIds = team.researcher.toolIds + folders.spec.id))
         team.script.work = { s ->
             if (!team.script.afterTools(s)) ScriptStep.Calls(listOf(com.aicontrolcenter.testkit.ScriptedLlmClient.call("f1", "test_folder")))
-            else ScriptStep.Reply("Dr Jane Holt at Leeds Oncology confirmed stage 2.")
+            else ScriptStep.Reply("Dr Jane Holt at Leeds Oncology confirmed stage 2. Leeds is about 170 miles from London.")
         }
         team.script.lookup = { ScriptStep.Reply("""{"checks": [{"fact": "stage 2", "search": "Jane Holt Leeds Oncology stage 2"}]}""") }
         val objective = team.start()

@@ -420,13 +420,15 @@ class OnPhoneRulesTest {
     }
 
     @Test
-    fun `rule 7 - on the phone the checker is not shown the whole objective at all, only the assignment`() = runTest {
+    fun `rule 7 - on the phone the checker is shown the owner's words in short, not the whole objective section`() = runTest {
         val team = team()
         team.twoStepPlan()
         team.start("Compare note apps and write it up for my sister")
         team.settle()
         val brief = team.calls(OrchestrationProtocol.REVIEW).single().brief
-        assertFalse("for my sister" in brief, "the objective is not in the on-phone review")
+        // Since 6 December 2026 the owner's words are there, short (bench: a checker that never saw "for my sister" could not
+        // tell a result that dropped the owner's facts).
+        assertTrue(BriefWriter.H_OWNER_WORDS in brief && "> Compare note apps and write it up for my sister" in brief, brief)
         assertFalse(BriefWriter.H_OBJECTIVE in brief)
         assertTrue("Check ONE task's result. Judge only this: does the result do what this task's assignment asks?" in brief)
         assertTrue(DataBlock.parseAll(brief).any { it.label == "Assignment given to Writer: Write the comparison" })
@@ -464,7 +466,10 @@ class OnPhoneRulesTest {
 
     // --- rule 8: the Director's decision ---
 
-    /** One reviewed task the checker never accepts, and a task that builds on it. */
+    /**
+     * One reviewed task the checker never accepts, and a task that builds on it. The checker rejects it for the same reason
+     * again: that goes to the Director (a "revise" asked again is used with its concerns instead, without the Director).
+     */
     private fun TeamFixture.disputed(decision: String) {
         script.plan = { _, _ ->
             ScriptStep.Reply(
@@ -477,7 +482,7 @@ class OnPhoneRulesTest {
             )
         }
         script.work = { s -> ScriptStep.Reply(if (s.agent == "Analyst") "Passport, charger, toothbrush." else "Saved packing.md.") }
-        script.review = { ScriptStep.Reply(verdict("revise", "Not saved as a file.", "Save the list as packing.md")) }
+        script.review = { ScriptStep.Reply(verdict("rejected", "Not saved as a file.", "Save the list as packing.md")) }
         script.arbitrate = { ScriptStep.Reply("""{"decision": "$decision", "reason": "The three items are there."}""") }
     }
 
@@ -506,7 +511,7 @@ class OnPhoneRulesTest {
         val defined = team.byTitle(objective.id, "Define three packing items")
         assertEquals(TaskStatus.COMPLETED, defined.status)
         assertEquals("Used with the checker's note: accepted by the Director. The three items are there.", defined.statusDetail)
-        assertEquals(ReviewDecision.REVISE, assertNotNull(ReviewSteps.noteOn(defined)).decision)
+        assertEquals(ReviewDecision.REJECTED, assertNotNull(ReviewSteps.noteOn(defined)).decision)
 
         val next = team.calls(OrchestrationProtocol.TASK).last { it.agent == "Writer" }.brief
         val note = DataBlock.parseAll(next).single { it.label.startsWith(BriefWriter.CHECKERS_NOTE_LABEL) }
@@ -546,9 +551,10 @@ class OnPhoneRulesTest {
     // --- rule 9: at most one revision round on the phone ---
 
     @Test
-    fun `rule 9 - there is no count of rounds - a checker going round its requests is stopped, then the Director decides`() = runTest {
+    fun `rule 9 - there is no count of rounds - a checker going round its requests is stopped, and the result is used with its concerns`() = runTest {
         val team = team()
         team.disputed("accept")
+        team.revisesEachTime()
         var issue = 0
         team.script.review = { ScriptStep.Reply(verdict("revise", "Still not right.", DIFFERENT_ISSUES[issue++ % DIFFERENT_ISSUES.size])) }
         val objective = team.start()
@@ -556,7 +562,8 @@ class OnPhoneRulesTest {
         val defined = team.byTitle(objective.id, "Define three packing items")
         assertEquals(DIFFERENT_ISSUES.size, defined.revisionRound, "a revision for each new request; the first one asked again ends it")
         assertEquals(DIFFERENT_ISSUES.size + 1, defined.reviews.size)
-        assertTrue("still disagree" in team.calls(OrchestrationProtocol.ARBITRATE).single().brief)
+        assertTrue(team.calls(OrchestrationProtocol.ARBITRATE).isEmpty(), "no Director call")
+        assertEquals("${ReviewSteps.STILL_CONCERNS}: ${DIFFERENT_ISSUES.first()}", defined.statusDetail)
     }
 
     @Test
@@ -565,6 +572,7 @@ class OnPhoneRulesTest {
             val team = TeamFixture(this, settings).setUp()
             if (onPhone) team.moveToPhone(team.director, team.researcher, team.analyst, team.writer, team.reviewer)
             team.disputed("accept")
+            team.revisesEachTime()
             var issue = 0
             team.script.review = { ScriptStep.Reply(verdict("revise", "No.", DIFFERENT_ISSUES[issue++ % DIFFERENT_ISSUES.size])) }
             val objective = team.start()
@@ -574,6 +582,12 @@ class OnPhoneRulesTest {
         assertEquals(DIFFERENT_ISSUES.size, rounds(onPhone = true) { copy(onPhoneMaxRevisionRounds = 0) })
         assertEquals(DIFFERENT_ISSUES.size, rounds(onPhone = true) { copy(onPhoneMaxRevisionRounds = 3) })
         assertEquals(DIFFERENT_ISSUES.size, rounds(onPhone = false) { copy(maxRevisionRounds = 1) })
+    }
+
+    /** The Analyst's result changes in every round (another round is progress, see [ReviewProgress]). */
+    private fun TeamFixture.revisesEachTime() {
+        var run = 0
+        script.work = { s -> ScriptStep.Reply(if (s.agent == "Analyst") "Passport, charger, toothbrush (take ${++run})." else "Saved packing.md.") }
     }
 
     // --- what the registry says ---
@@ -593,7 +607,7 @@ class OnPhoneRulesTest {
     }
 
     private companion object {
-        /** Review points with no words in common: a reviewer that repeats itself goes to the Director at once, whatever the rounds. */
+        /** Review points with no words in common: a reviewer that repeats itself is used with its concerns at once, whatever the rounds. */
         val DIFFERENT_ISSUES = listOf(
             "Save the list as packing.md", "Number every item", "Mention the weather forecast somewhere", "Use British spelling throughout", "Shorten each line considerably",
         )

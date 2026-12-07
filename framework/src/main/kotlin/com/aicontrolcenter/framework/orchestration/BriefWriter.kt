@@ -62,6 +62,11 @@ internal data class ReviewBrief(
     val inputs: List<SourceResult> = emptyList(),
     /** The plan's other tasks: what they are for is not this task's job, which the brief says. */
     val otherTasks: List<PlanMate> = emptyList(),
+    /**
+     * The workspace files the task wrote, read or names, as the app read them, and what it changed ([ReviewEvidence]):
+     * what the result is judged by, not the author's claims. Null when the task touched no file.
+     */
+    val evidence: String? = null,
 )
 
 internal data class ArbitrationBrief(
@@ -348,7 +353,8 @@ internal class BriefWriter {
      */
     fun review(brief: ReviewBrief, budget: Int = UNLIMITED): String {
         val pieces = listOf(quoted(brief.objective), TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
-            brief.earlier.map { TextBudget.Piece(reviewText(it.first)) } + brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) }
+            brief.earlier.map { TextBudget.Piece(reviewText(it.first)) } + brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) } +
+            listOfNotNull(brief.evidence?.let { TextBudget.Piece(it) })
         return TextBudget.fit(budget, pieces) { texts ->
             val next = texts.iterator()
             buildString {
@@ -370,6 +376,7 @@ internal class BriefWriter {
                     line("${brief.authorName} was given these results of earlier tasks to work from. Check the result against them where the assignment refers to them:")
                     for (input in brief.inputs) line(DataBlock.frame(next.next(), "$GIVEN_LABEL \"${input.task.title}\" by ${input.authorName}"))
                 }
+                evidenceSection(brief.evidence, next)
                 otherTasksSection(brief.otherTasks)
                 line()
                 line(H_ANSWER)
@@ -382,20 +389,23 @@ internal class BriefWriter {
 
     /**
      * The review brief for a reviewer whose model runs on this phone: the same material and the same answer, in as few
-     * and as plain words as carry it. It leaves the owner's whole objective out (the assignment is what the result is
-     * judged against, and a small model that reads the objective judges the task against all of it), keeps only the
-     * latest earlier review, and says the rule in the first line.
+     * and as plain words as carry it. It shows the owner's words only short, under a heading that says what they are for
+     * (their facts: a plan that turned "4 friends" into "4 people" was approved on the bench of 6 December 2026); the
+     * assignment stays what the result is judged against, since a small model that reads the whole objective judges the
+     * task against all of it. It keeps only the latest earlier review, and says the rule in the first line.
      */
     fun reviewOnPhone(brief: ReviewBrief, budget: Int = UNLIMITED): String {
         val earlier = brief.earlier.lastOrNull()
-        val pieces = listOf(TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
-            brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) } + listOfNotNull(earlier?.let { TextBudget.Piece(reviewText(it.first)) })
+        val pieces = listOf(shortObjective(brief.objective), TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
+            brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) } + listOfNotNull(brief.evidence?.let { TextBudget.Piece(it) }) +
+            listOfNotNull(earlier?.let { TextBudget.Piece(reviewText(it.first)) })
         return TextBudget.fit(budget, pieces) { texts ->
             val next = texts.iterator()
             buildString {
                 line(OrchestrationProtocol.REVIEW)
                 line("Check ONE task's result. Judge only this: does the result do what this task's assignment asks?")
                 line(DataBlock.EXPLANATION_SHORT)
+                ownerWordsSection(next.next())
                 notesSection(brief.notes)
                 line()
                 line(H_REVIEWED)
@@ -409,6 +419,7 @@ internal class BriefWriter {
                     line("${brief.authorName} worked from these. Check the result against them where the assignment refers to them:")
                     for (input in brief.inputs) line(DataBlock.frame(next.next(), "$GIVEN_LABEL \"${input.task.title}\" by ${input.authorName}"))
                 }
+                evidenceSection(brief.evidence, next)
                 earlier?.let { (_, reviewer) ->
                     line()
                     line("## The review before this one")
@@ -425,13 +436,6 @@ internal class BriefWriter {
         }
     }
 
-    /**
-     * The reviewer's fact-check pass, after the criteria review, for a result that states facts ([FactCheck.statesFacts]).
-     * The same short layout as [reviewOnPhone] for every model, with the two lines measured on the build machine
-     * (2026-12-04, checker2 "fact1" run): judge only whether each factual statement is true, work every number out again,
-     * and ask for no change of wording, format or length (the criteria review judges those). Earlier reviews and the
-     * plan's other tasks are left out: they are about the assignment, not about facts.
-     */
     /**
      * The look-up before a fact check ([FactLookup]): one JSON call without tools that names up to
      * [FactLookup.MAX_CHECKS] statements of the result to search for, with the search words.
@@ -456,16 +460,28 @@ internal class BriefWriter {
         }
     }
 
-    /** [lookedUp] is what a web search found for the statements the checker named ([FactLookup.text]), or null. */
+    /**
+     * The reviewer's fact-check pass, after the criteria review, for a result that states facts worth checking
+     * ([FactCheck.worthChecking]). The same short layout as [reviewOnPhone] for every model, with the two lines measured on
+     * the build machine (2026-12-04, checker2 "fact1" run): judge only whether each factual statement is true, work every
+     * number out again, and ask for no change of wording, format or length. Since 6 December 2026 it also shows the
+     * owner's words (short) and the workspace files ([ReviewBrief.evidence]), and a "revise" must quote a statement and
+     * give the right value; "cant_check" is not an error ([FactCheck.read]). Earlier reviews and the plan's other tasks
+     * are left out: they are about the assignment, not about facts.
+     *
+     * [lookedUp] is what a web search found for the statements the checker named ([FactLookup.text]), or null.
+     */
     fun factCheck(brief: ReviewBrief, budget: Int = UNLIMITED, lookedUp: String? = null): String {
-        val pieces = listOf(TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
-            brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) } + listOfNotNull(lookedUp?.let { TextBudget.Piece(it) })
+        val pieces = listOf(shortObjective(brief.objective), TextBudget.Piece(assignment(brief.work)), TextBudget.Piece(brief.work.result.orEmpty())) +
+            brief.inputs.map { TextBudget.Piece(it.task.result.orEmpty()) } + listOfNotNull(brief.evidence?.let { TextBudget.Piece(it) }) +
+            listOfNotNull(lookedUp?.let { TextBudget.Piece(it) })
         return TextBudget.fit(budget, pieces) { texts ->
             val next = texts.iterator()
             buildString {
                 line(OrchestrationProtocol.FACT_CHECK)
                 line(FACT_CHECK_RULE)
                 line(DataBlock.EXPLANATION_SHORT)
+                ownerWordsSection(next.next())
                 line()
                 line(H_REVIEWED)
                 line(DataBlock.frame(next.next(), "Assignment given to ${brief.authorName}: ${brief.work.title}"))
@@ -476,6 +492,7 @@ internal class BriefWriter {
                     line("${brief.authorName} worked from these. Amounts and facts taken from them must match them:")
                     for (input in brief.inputs) line(DataBlock.frame(next.next(), "$GIVEN_LABEL \"${input.task.title}\" by ${input.authorName}"))
                 }
+                evidenceSection(brief.evidence, next)
                 if (lookedUp != null) {
                     line()
                     line(H_LOOKED_UP)
@@ -486,10 +503,10 @@ internal class BriefWriter {
                 line(H_ANSWER)
                 line("Answer with ONE JSON object and nothing else:")
                 if (lookedUp == null) {
-                    line("""{"decision": "approved" | "revise" | "rejected", "summary": "one sentence", "issues": ["what must change"]}""")
+                    line("""{"decision": "approved" | "revise" | "cant_check", "summary": "one sentence", "issues": ["\"statement\" should be \"right value\""]}""")
                     line(FACT_CHECK_ANSWER)
                 } else {
-                    line("""{"decision": "approved" | "revise" | "rejected", "summary": "one sentence", "issues": ["what must change"], "notes": ["statements not confirmed"]}""")
+                    line("""{"decision": "approved" | "revise" | "cant_check", "summary": "one sentence", "issues": ["\"statement\" should be \"right value\""], "notes": ["statements not confirmed"]}""")
                     line(FACT_CHECK_ANSWER)
                     line(NOT_CONFIRMED_RULE)
                 }
@@ -581,7 +598,7 @@ internal class BriefWriter {
                     line("A result followed by the changes its review asked for was used without them: do not present those issues as resolved.")
                 }
                 brief.completed.forEachIndexed { index, source ->
-                    line(DataBlock.frame(next.next(), "$RESULT_LABEL ${index + 1}: ${source.task.title} (by ${source.authorName})"))
+                    line(DataBlock.frame(next.next(), "$RESULT_LABEL ${index + 1} (${checkedLabel(source)}): ${source.task.title} (by ${source.authorName})"))
                     if (source.unaddressed != null) line(DataBlock.frame(next.next(), "$UNADDRESSED_LABEL ${index + 1}"))
                 }
                 line()
@@ -591,6 +608,7 @@ internal class BriefWriter {
                 line()
                 line(H_DELIVER)
                 line("Answer with ONE Markdown document that answers the objective directly: lead with the answer, organise the results under headings, keep every claim faithful to the results, and state plainly what could not be completed and why. Do not mention this brief.")
+                line(SYNTHESIS_TRUTH_RULE)
             }
         }
     }
@@ -623,6 +641,38 @@ internal class BriefWriter {
     }
 
     private fun quoted(objective: TaskRecord) = TextBudget.Piece(objective.instructions.trim(), TextBudget.QUOTED_LINE)
+
+    /** The owner's words, at most [OBJECTIVE_SHORT] characters, for the briefs that show them only for their facts. */
+    private fun shortObjective(objective: TaskRecord): TextBudget.Piece {
+        val text = objective.instructions.trim()
+        val short = if (text.length <= OBJECTIVE_SHORT) text else text.take(OBJECTIVE_SHORT).substringBeforeLast(' ') + " …"
+        return TextBudget.Piece(short, TextBudget.QUOTED_LINE)
+    }
+
+    private fun StringBuilder.ownerWordsSection(text: String) {
+        line()
+        line(H_OWNER_WORDS)
+        text.trim().lines().forEach { line("> ${it.trimEnd()}") }
+    }
+
+    /** The workspace as the app read it ([ReviewBrief.evidence]); nothing when the task touched no file. */
+    private fun StringBuilder.evidenceSection(evidence: String?, next: Iterator<String>) {
+        if (evidence == null) return
+        line()
+        line(H_EVIDENCE)
+        line(EVIDENCE_RULE)
+        line(DataBlock.frame(next.next(), EVIDENCE_LABEL))
+    }
+
+    /** Whether a result was checked, in a few words for the synthesis: the final answer must not call unchecked work verified. */
+    private fun checkedLabel(source: SourceResult): String {
+        val last = source.task.reviews.lastOrNull()
+        return when {
+            last == null -> "not reviewed"
+            source.unaddressed != null || last.decision != ReviewDecision.APPROVED -> "its reviewer still had concerns"
+            else -> "approved by a reviewer"
+        }
+    }
 
     /** The owner's notes, after the objective they belong with; nothing when there are none. */
     private fun StringBuilder.notesSection(notes: List<BriefNote>) {
@@ -738,11 +788,31 @@ internal class BriefWriter {
         const val ASK_RULE = "Answer in this one reply, briefly, from what you know and the task above. You have no tools here. When you do not " +
             "know or are not sure, say so plainly and say what the asker should look up; never guess a fact."
 
+        /** Heads the owner's words in the briefs that show them short, for their facts. */
+        const val H_OWNER_WORDS = "## The owner's words (the result must keep their facts: names, numbers, people)"
+
+        /** How much of the owner's words those briefs show. */
+        const val OBJECTIVE_SHORT = 600
+
+        /** Heads the workspace evidence in a review or fact check. */
+        const val H_EVIDENCE = "## The workspace now (read by the app)"
+
+        /** What the evidence is and how to use it. */
+        const val EVIDENCE_RULE = "The app read these files just now; the author did not write this part. Judge the files by it. " +
+            "Do not ask for file contents or for proof."
+
+        /** Labels the evidence. */
+        const val EVIDENCE_LABEL = "Workspace files and changes, as the app read them"
+
+        /** What the final answer may claim (bench 2026-12-06: "A Python script has been generated" when none existed). */
+        const val SYNTHESIS_TRUTH_RULE = "Say only what the results show. Never write that code was run, a file was saved or anything was " +
+            "checked or verified unless a result above says so; a result marked \"not reviewed\" was not checked."
+
         /** The judging line of the fact-check pass, as measured (checker2 "fact1", 2026-12-04). */
         const val FACT_CHECK_RULE = "Fact-check ONE task's result. Another reviewer already checks whether it follows the assignment's format, length and " +
             "criteria: do NOT judge those. Judge only this: is every factual statement in the result true? Check dates, names, places, " +
             "numbers, unit conversions, totals and other arithmetic (work each one out again), quotes and who said them, and amounts " +
-            "taken from material the task was given."
+            "taken from the material and files shown."
 
         /** The look-up's task: which statements to search for. */
         const val LOOKUP_RULE = "Before a fact check of ONE task's result: name at most 3 factual statements in it that you cannot be sure of from " +
@@ -768,8 +838,9 @@ internal class BriefWriter {
             "for it; list it in \"notes\" instead."
 
         /** The answer line of the fact-check pass, as measured. */
-        const val FACT_CHECK_ANSWER = "\"approved\": you found no factual error. \"revise\": a statement is wrong; in \"issues\" quote it and give the correct fact. " +
-            "\"rejected\": the result is about something else. Do not ask for changes of wording, format or length."
+        const val FACT_CHECK_ANSWER = "\"approved\": no statement is wrong. \"revise\": only for a statement you worked out again and found " +
+            "wrong; each issue quotes it and gives the right value, e.g. \"7 × 8 = 54\" should be \"56\". \"cant_check\": you cannot check it " +
+            "from what is here; that is not an error. Never ask for other wording, format or length, or for more material."
 
         /** The planning rule on the number of tasks, for every Director. */
         const val FEW_TASKS_RULE = "Plan as FEW tasks as possible. A task is real work by one agent: it writes, looks something up or does something on the phone."

@@ -104,7 +104,7 @@ class TeamToolsTest {
         assertTrue(writerBrief.startsWith("${OrchestrationProtocol.TASK}\nResearcher delegated part of its work to you"), writerBrief)
         assertTrue(writerBrief.contains("${DataBlock.QUOTE}Summarise the apps"), "the delegator's instructions are quoted data")
         val results = DataBlock.parseAll(team.script.seenBy(OrchestrationProtocol.SYNTHESIS).single().brief).filter { it.label.startsWith(BriefWriter.RESULT_LABEL) }
-        assertEquals(listOf("Result of task 1: Find apps (by Researcher)"), results.map { it.label }, "delegated work reaches the synthesis through its delegating task")
+        assertEquals(listOf("Result of task 1 (not reviewed): Find apps (by Researcher)"), results.map { it.label }, "delegated work reaches the synthesis through its delegating task")
     }
 
     @Test
