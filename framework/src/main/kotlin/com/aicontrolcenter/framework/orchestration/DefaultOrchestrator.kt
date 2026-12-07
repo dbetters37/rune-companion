@@ -134,9 +134,12 @@ class DefaultOrchestrator(
         spaceName = { id -> memory?.observeSpaces()?.first()?.firstOrNull { it.id == id }?.name },
         log = activityLog,
     )
-    private val ctx = OrchestrationContext(
+    private val ctx: OrchestrationContext = OrchestrationContext(
         CappedTaskStore(operatorHooks?.let { TaskEndingStore(tasks, it) } ?: tasks), messages, agents, directory, settings, toolRegistry, memory,
-        monitor, journal, transcripts, StepRunner(runner, directory, transcripts, journal), ids, clock, runtimes, timeSource, rechecks, zone,
+        monitor, journal, transcripts,
+        // A cancelled run's calls count on its task, as they do in the usage records and today's limits (bench p11, P11-6).
+        StepRunner(runner, directory, transcripts, journal) { task, used -> runtimes.existing(task.rootId)?.let { rt -> ctx.account(rt, task.id) { it.copy(usage = it.usage + used) } } },
+        ids, clock, runtimes, timeSource, rechecks, zone,
         workspace,
     )
 

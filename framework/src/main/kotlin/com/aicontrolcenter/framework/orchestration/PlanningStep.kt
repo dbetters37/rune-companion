@@ -217,7 +217,7 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
                 is Selection.Chosen -> {
                     load[selection.agent.id] = (load[selection.agent.id] ?: 0) + 1
                     selection.overrode?.let { overrides += it }
-                    record.copy(assignee = selection.agent.id, statusDetail = "Assigned to ${selection.agent.name}: ${selection.why}.")
+                    folderWork(record, planned, selection.agent).copy(assignee = selection.agent.id, statusDetail = "Assigned to ${selection.agent.name}: ${selection.why}.")
                 }
                 // Local-only mode keeps the team's models off: the task waits, unassigned, and its turn pauses the objective
                 // once with what to do (WorkSteps), using no attempt; it is not failed for it.
@@ -372,6 +372,16 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         storeReplacements(rt, failed, plan, reviewOn)
     }
 
+    /**
+     * [record] of [planned], which [agent] takes: a step planned as a script that moves files into folders is told, in one
+     * line, to use the move tools instead, and loses its criteria about the script ([FolderWork]); only when [agent] has them.
+     */
+    private fun folderWork(record: TaskRecord, planned: PlannedTask, agent: com.aicontrolcenter.core.agents.AgentProfile): TaskRecord {
+        if (!AgentSelector.canMoveFiles(agent)) return record
+        val moved = FolderWork.reroute(planned)
+        return if (moved === planned) record else record.copy(instructions = moved.instructions, completionCriteria = moved.completionCriteria)
+    }
+
     /** Stores [plan]'s tasks in [failed]'s place (ids [replacementId]), re-points the tasks that waited for it, and records it. */
     private suspend fun storeReplacements(rt: ObjectiveRuntime, failed: TaskRecord, plan: ObjectivePlan, reviewOn: Boolean) {
         val snapshot = ctx.directory.snapshot()
@@ -390,7 +400,7 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
             when (val selection = ctx.selector.forWork(TaskNeeds(planned.title, planned.instructions, planned.skills, planned.assignee), snapshot.agents, load, models = snapshot.modelsById)) {
                 is Selection.Chosen -> {
                     load[selection.agent.id] = (load[selection.agent.id] ?: 0) + 1
-                    record.copy(assignee = selection.agent.id, statusDetail = "Replaces \"${failed.title}\". Assigned to ${selection.agent.name}: ${selection.why}.")
+                    folderWork(record, planned, selection.agent).copy(assignee = selection.agent.id, statusDetail = "Replaces \"${failed.title}\". Assigned to ${selection.agent.name}: ${selection.why}.")
                 }
                 is Selection.NoneSuitable -> record.copy(
                     status = TaskStatus.FAILED, error = "No suitable agent: ${selection.reason}.", statusDetail = "No suitable agent: ${selection.reason}.", finishedAt = at,

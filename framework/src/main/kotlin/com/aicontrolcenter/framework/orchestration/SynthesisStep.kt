@@ -100,8 +100,10 @@ internal class SynthesisStep(
         }
         rt.waitsSoFar.remove(started.id)
         if (!result.ok) return fail(rt, started, result.failure ?: "The final result could not be written.", limits.maxTaskAttempts, retry = true)
+        // Bench p11, run 9: "Execution Command: `scripts_run_js --file primes.js`" despite the app's record; replaced, no model call.
+        val text = if (programs != null) InventedRuns.clean(result.text) else result.text
         val done = ctx.change(rt, synthesisId, setOf(TaskStatus.RUNNING)) {
-            it.copy(status = TaskStatus.COMPLETED, result = result.text, error = null, finishedAt = ctx.clock.now(), statusDetail = "Written by ${ready.agent.name}.")
+            it.copy(status = TaskStatus.COMPLETED, result = text, error = null, finishedAt = ctx.clock.now(), statusDetail = "Written by ${ready.agent.name}.")
         } ?: return
         ctx.journal.taskChanged(done, "Synthesis completed")
     }
@@ -125,6 +127,18 @@ internal class SynthesisStep(
         fun plannedWork(tree: List<TaskRecord>): List<TaskRecord> =
             tree.filter { it.kind == TaskKind.WORK && it.delegationChain.isEmpty() }.sortedWith(compareBy({ it.order }, { it.createdAt }))
     }
+}
+
+/**
+ * The app's tools written as command lines in a final answer ("`scripts_run_js --file primes.js`", "termux_run --project
+ * primes"): no such command exists for the owner to type. When the app's record says how a saved program ran (the Done
+ * block and [WrittenFiles.programs]), each is replaced by what happened: "run in the app with scripts.run_js". No model
+ * call, no prompt text.
+ */
+internal object InventedRuns {
+    private val COMMAND = Regex("`?\\b(scripts[._]run_js|termux[._]run)\\b((?:[ \\t]+--?[\\w-]+(?:[ \\t=](?!-)[^\\s`]+)?)+)`?")
+
+    fun clean(text: String): String = COMMAND.replace(text) { m -> "run in the app with ${m.groupValues[1].replace('_', '.').replace("run.js", "run_js")}" }
 }
 
 /**

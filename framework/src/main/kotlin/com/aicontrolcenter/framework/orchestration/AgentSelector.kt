@@ -55,6 +55,9 @@ internal sealed interface Selection {
  *  - Tools first (bench runs 1, 2, 5): work with files goes only to an agent that can write files, code work only to one
  *    that can run code apart from this app's data ([WorkNeeds], [ChangeLedger.CODE_RUNNERS]), when the team has one. A
  *    named assignee without those tools is passed over, and [Selection.Chosen.overrode] says so for the log.
+ *  - Folder work (bench p11, run 7): a task that moves, sorts or organises files into folders ([WorkNeeds.moves]) goes only
+ *    to an agent with the workspace move and make-folder tools, when the team has one, even when it was planned as a
+ *    script: no script here can move a file ([WorkNeeds.codeWork]).
  */
 internal class AgentSelector {
 
@@ -104,11 +107,13 @@ internal class AgentSelector {
      * nobody on the team ([ready]) has them, every agent fits (the proof check then says what could not be done).
      */
     private fun toolFilter(text: String, ready: List<AgentEntry>): ToolFit {
-        val files = WorkNeeds.files(text)
-        val code = WorkNeeds.code(text)
-        // The strictest need someone on the team can meet: both, else code alone, else files alone, else saving files alone
-        // (an agent that cannot read cannot work from the owner's files: bench p9, run 3), else none.
-        return listOf(ToolFit(files, code), ToolFit(false, code), ToolFit(files, false), ToolFit(files, false, read = false))
+        // Folder work (bench p11, run 7): moving files and making folders, which no script here can do, needs the move tools.
+        val moves = WorkNeeds.moves(text)
+        val files = moves || WorkNeeds.files(text)
+        val code = WorkNeeds.codeWork(text)
+        // The strictest need someone on the team can meet: folder work, else both, else code alone, else files alone, else
+        // saving files alone (an agent that cannot read cannot work from the owner's files: bench p9, run 3), else none.
+        return listOfNotNull(ToolFit(true, false, move = true).takeIf { moves }, ToolFit(files, code), ToolFit(false, code), ToolFit(files, false), ToolFit(files, false, read = false))
             .firstOrNull { fit -> fit.wanted != null && ready.any { fit.fits(it) } } ?: ToolFit.ANY
     }
 
@@ -116,14 +121,16 @@ internal class AgentSelector {
      * What a task needs of its agent's tools: [files] to read and write files ([canWorkWithFiles]; only to write them when
      * not [read]), [code] to run code.
      */
-    private class ToolFit(val files: Boolean, val code: Boolean, val read: Boolean = true) {
+    private class ToolFit(val files: Boolean, val code: Boolean, val read: Boolean = true, val move: Boolean = false) {
         fun fits(entry: AgentEntry) =
-            (!files || (if (read) canWorkWithFiles(entry.profile) else canWriteFiles(entry.profile))) && (!code || canRunCode(entry.profile))
+            (!files || (if (read) canWorkWithFiles(entry.profile) else canWriteFiles(entry.profile))) && (!code || canRunCode(entry.profile)) &&
+                (!move || canMoveFiles(entry.profile))
 
         private val fileWords = if (read) "read and save files" else "save files"
 
         val lacks: String
             get() = when {
+                move -> "cannot move files and make folders"
                 files && code -> "cannot $fileWords and run code"
                 code -> "cannot run code"
                 else -> "cannot $fileWords"
@@ -132,6 +139,7 @@ internal class AgentSelector {
         /** What the chosen agent can do that the task needs; null when it needs nothing in particular. */
         val wanted: String?
             get() = when {
+                move -> "can move files and make folders"
                 files && code -> "can $fileWords and run code"
                 code -> "can run code"
                 files -> "can $fileWords"
@@ -240,6 +248,12 @@ internal class AgentSelector {
 
         /** The agent can work with files: read them and write them. */
         fun canWorkWithFiles(agent: AgentProfile): Boolean = canReadFiles(agent) && canWriteFiles(agent)
+
+        /**
+         * The agent can move files and make folders in the workspace (bench p11, run 7: folder work went to an agent without
+         * them, whose script could do neither).
+         */
+        fun canMoveFiles(agent: AgentProfile): Boolean = agent.toolIds.any { it.value == "workspace.move" } && agent.toolIds.any { it.value == "workspace.make_folder" }
 
         /** The agent can run code apart from this app's private data ([ChangeLedger.CODE_RUNNERS]); never the app's own shell. */
         fun canRunCode(agent: AgentProfile): Boolean = agent.toolIds.any { it.value in ChangeLedger.CODE_RUNNERS }

@@ -41,9 +41,12 @@ internal class ScriptsRunJs(private val d: OperatorToolDependencies, private val
         val args = Args(arguments)
         val inline = args.text("code", d.limits.js.maxCodeChars, required = false)
         val file = if (args.has("file")) args.entryPath("file") else null
-        if (inline != null && file != null) throw ToolCallRejected("Pass \"code\" or \"file\", not both.")
+        // Both (bench p11, run 7: the model re-typed a saved script as "code" next to its "file"): an existing file runs as
+        // saved, and the answer says when "code" differed; with no such file the call is refused as before.
+        val both = inline != null && file != null
+        if (both && load(file!!) !is Loaded.Code) throw ToolCallRejected("Pass \"code\" or \"file\", not both.")
         if (inline == null && file == null) throw ToolCallRejected("\"code\" is required (or \"file\", a workspace .js file).")
-        if (inline != null && inline.isBlank()) throw ToolCallRejected("\"code\" is empty.")
+        if (!both && inline != null && inline.isBlank()) throw ToolCallRejected("\"code\" is empty.")
         if (args.has("input") && args.has("args")) throw ToolCallRejected("Pass \"input\" or \"args\", not both.")
         val argsList = args.element("args")
         if (argsList != null && argsList !is JsonArray) throw ToolCallRejected("\"args\" must be an array.")
@@ -57,10 +60,11 @@ internal class ScriptsRunJs(private val d: OperatorToolDependencies, private val
             "write" -> "it may read workspace files, create up to 20 new ones, and replace files this objective wrote (kept in the trash)"
             else -> "no access to files"
         }
-        val code = inline ?: when (val loaded = load(file!!)) {
+        val code = if (file == null) inline!! else when (val loaded = load(file)) {
             is Loaded.Code -> loaded.text
             is Loaded.Problem -> return assessment("Run the JavaScript file ${q(file.value)} in the sealed sandbox", failing(loaded.message))
         }
+        val ignored = both && inline!!.trim() != code.trim()
         val lines = code.count { it == '\n' } + 1
         val scope = TaskFiles.scopeOf(context)
         return assessment(
@@ -74,7 +78,7 @@ internal class ScriptsRunJs(private val d: OperatorToolDependencies, private val
                 )
                 val tests = JsTestHelpers.wanted(code)
                 val outcome = engine.run(if (tests) JsTestHelpers.PRELUDE + code else code, input, host, timeout)
-                answer(outcome, code, tests)
+                answer(outcome, code, tests).let { if (ignored) it.copy(content = it.content + "\n" + CODE_NOT_RUN) else it }
             },
             // JSON delimits itself, so the input is shown as it is rather than in quotes.
             listOfNotNull(
@@ -107,7 +111,10 @@ internal class ScriptsRunJs(private val d: OperatorToolDependencies, private val
         return Loaded.Code(text)
     }
 
-    private companion object {
+    internal companion object {
+        /** Said after a run given both "file" and a different "code": about 25 tokens, only then. */
+        const val CODE_NOT_RUN = "(\"code\" was not run: the saved file ran. To run changed code, save it to the file first, or pass only \"code\".)"
+
         /** At most this much of the failing line is shown. */
         const val SOURCE_CHARS = 100
 
@@ -189,15 +196,27 @@ internal object JsTestHelpers {
 internal object JsHints {
     private val NODE_NAMES = Regex("""\b(require|process|module|exports|__dirname|Buffer|fs)\b""")
 
+    /** Node's own names in code: a syntax error elsewhere would hide that they fail next (bench p11, run 7). */
+    private val NODE_CODE = Regex("""(?m)\brequire\s*\(|\bprocess\.|\bfs\.|^\s*(import|export)\s""")
+
+    /** `for (const x of ...)` / `for (const k in ...)`: this engine's parser says only "syntax error" (bench p11, run 7). */
+    private val CONST_FOR_HEAD = Regex("""\bfor\s*\(\s*const\b[^;)]*?\s(of|in)\s""")
+
+    /** Said once for every `for (const ...)` head: the run-7 Coder fixed one, then hit the next. */
+    const val CONST_FOR = " This engine does not allow const in a for (... of/in ...) head: use let in every such loop."
+
+    const val NODE = " This is not Node.js: there is no require, import, fs or process. Read and write files with " +
+        "workspace.read(path) and workspace.write(path, text) (pass \"workspace\": \"write\"), and print with console.log."
+
+    /** Added to a failed run's message only: nothing on a run that worked. */
     fun forError(message: String, code: String): String {
         val notDefined = Regex("\"?(\\w+)\"? is not defined").find(message)?.groupValues?.get(1)
         // The script used the workspace without asking for it (bench p9, run 2).
         if (notDefined == "workspace") return " Pass \"workspace\": \"read\" (or \"write\" to save files) to use workspace.read and workspace.write."
-        val node = (notDefined != null && NODE_NAMES.matches(notDefined)) ||
-            (message.contains("syntax", ignoreCase = true) && Regex("""(?m)^\s*(import|export)\s""").containsMatchIn(code))
-        if (!node) return ""
-        return " This is not Node.js: there is no require, import, fs or process. Read and write files with " +
-            "workspace.read(path) and workspace.write(path, text) (pass \"workspace\": \"write\"), and print with console.log."
+        val syntax = message.contains("syntax", ignoreCase = true)
+        val loop = if (syntax && CONST_FOR_HEAD.containsMatchIn(code)) CONST_FOR else ""
+        val node = (notDefined != null && NODE_NAMES.matches(notDefined)) || (syntax && NODE_CODE.containsMatchIn(code))
+        return loop + if (node) NODE else ""
     }
 }
 

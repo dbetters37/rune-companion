@@ -109,6 +109,11 @@ internal class StepRunner(
     private val directory: RegistryDirectory,
     private val transcripts: TaskTranscripts,
     private val journal: ObjectiveJournal,
+    /**
+     * Adds what a run used before it was cancelled to its task (bench p11, P11-6: a Coder task cancelled at the cap made 8
+     * model calls and its record said 0). A run that returns is accounted by its caller from [StepResult.usage].
+     */
+    private val cancelledUsage: suspend (TaskRecord, TaskUsage) -> Unit = { _, _ -> },
 ) {
     /** The objectives whose runs were given the owner's memories by automatic recall ([PrivateWork]). */
     val recalledOwnerMemories = RecalledOwnerMemories()
@@ -202,14 +207,31 @@ internal class StepRunner(
             preOpenFamilies = if (work) neededFamilies(task) else emptyList(), followUpAnnouncements = work,
         )
         val recorder = conversationId?.let(transcripts::recorder)
+        // What the run has used so far, as the runner counts it (a call when it starts, its tokens when it answers, a tool
+        // call when it runs): what the task is charged if the run is cancelled before it returns.
+        var sofar = TaskUsage()
         val listener = object : AgentRunListener {
+            override suspend fun onModelCall(number: Int) {
+                sofar = sofar.copy(modelCalls = sofar.modelCalls + 1)
+            }
+
             override suspend fun onMessage(message: ChatMessage, modelName: String?, usage: TokenUsage?) {
+                usage?.let { sofar = sofar.copy(inputTokens = sofar.inputTokens + it.inputTokens, outputTokens = sofar.outputTokens + it.outputTokens) }
                 recorder?.onMessage(message, modelName, usage)
+            }
+
+            override suspend fun onToolStarted(call: com.aicontrolcenter.core.llm.ToolCallRequest, spec: com.aicontrolcenter.core.tools.ToolSpec?) {
+                if (spec != com.aicontrolcenter.framework.agents.ToolMenu.SPEC) sofar = sofar.copy(toolCalls = sofar.toolCalls + 1)
             }
 
             override suspend fun onToolFinished(execution: ToolExecution) = onTool(execution)
         }
-        val run = runner.run(request, listener)
+        val run = try {
+            runner.run(request, listener)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (sofar != TaskUsage()) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { runCatching { cancelledUsage(task, sofar) } }
+            throw e
+        }
         if (run.recalledOwnerMemories) recalledOwnerMemories.add(task.rootId)
         val usage = TaskUsage(run.modelCalls, run.toolCalls, run.usage.inputTokens, run.usage.outputTokens)
         val text = run.text.trim()

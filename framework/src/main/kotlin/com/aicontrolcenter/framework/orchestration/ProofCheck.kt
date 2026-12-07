@@ -108,7 +108,7 @@ internal object ProofCheck {
      */
     fun isCodeWork(task: TaskRecord, ledger: ChangeLedger? = null): Boolean {
         val text = "${task.title}\n${task.instructions}\n${task.completionCriteria.joinToString("\n")}"
-        return WorkNeeds.code(text) || ledger?.lastCodeChange() != null
+        return WorkNeeds.codeWork(text) || ledger?.lastCodeChange() != null
     }
 
     /**
@@ -218,6 +218,65 @@ internal object WorkNeeds {
     fun code(text: String): Boolean =
         CODE_WORDS.containsMatchIn(text) || (SCRIPT.containsMatchIn(text) && SCRIPT_CONTEXT.containsMatchIn(text)) ||
             ProofCheck.namedFiles(text).any { ChangeLedger.isCodeFile(it) }
+
+    /**
+     * Code work that code can do here: [code], unless the task moves, sorts or organises files into folders ([moves]). Bench
+     * p11, run 7: "Write a JavaScript script that moves files into the proposed categories" went to the Coder, whose sandbox
+     * can read and write files but not move them or make folders (Termux works on copies of the objective's own files), and
+     * the objective was stuck with nothing moved. Such a task is file work for an agent with the move tools.
+     */
+    fun codeWork(text: String): Boolean = code(text) && !moves(text)
+
+    /**
+     * The task moves, sorts or organises files into folders, or makes folders: "moves files into ...", "sort out my notes
+     * folder", "organize the files", "group them into folders", "create subfolders", "file organization". Not "sort the
+     * numbers", "read the files in the folder" or "save it in the notes folder" (a write makes its folders).
+     */
+    fun moves(text: String): Boolean = MOVES.containsMatchIn(text)
+
+    private const val FILLER = "(?:\\s+(?!(?:of|from|about|for|on|with|by|at)\\b)[\\w'()!-]+){0,3}?"
+    private val MOVES = Regex(
+        // "moves files", "move the five notes", "relocate the photos".
+        "\\b(?:move|moves|moving|relocate|relocates|relocating)$FILLER\\s+(?:files?|folders?|subfolders?|directories|directory|notes|documents|photos|pictures|images)\\b" +
+            // "sort out my notes folder", "organize the files", "tidy up the downloads folder".
+            "|\\b(?:sort|sorts|sorting|organi[sz]e|organi[sz]es|organi[sz]ing|reorgani[sz]e|reorgani[sz]es|reorgani[sz]ing|tidy|tidies|tidying|" +
+            "clean up|cleans up|cleaning up|group|groups|grouping|categori[sz]e|categori[sz]es|categori[sz]ing|arrange|arranges|arranging)" +
+            "$FILLER\\s+(?:files|folders?|subfolders?|directories|directory)\\b" +
+            // "sort the notes by topic into folders".
+            "|\\b(?:move|moves|moving|sort|sorts|sorting|organi[sz]\\w*|group\\w*|file|files|split|splits|splitting|categori[sz]\\w*)\\b[^.\\n]{0,60}?\\binto\\s+(?:\\w+\\s+){0,3}?(?:folders|subfolders|directories)\\b" +
+            // "create subfolders", "make category folders" (one folder to save in is no folder work: a write makes it).
+            "|\\b(?:make|makes|making|create|creates|creating)\\s+(?:[\\w-]+\\s+){0,3}?(?:folders|subfolders|directories)\\b" +
+            "|\\b(?:file|files|folder|notes)\\s+(?:organi[sz]ation|reorgani[sz]ation)\\b|\\bfolder structure\\b",
+        RegexOption.IGNORE_CASE,
+    )
+}
+
+/**
+ * Folder work planned as a script (bench p11, run 7): the plan's step is kept, re-routed to an agent with the workspace move
+ * tools ([AgentSelector]), with one line of the app's on why, and without the completion criteria about the script (no
+ * script is wanted). Only a step whose words ask for both code and folder work ([WorkNeeds.moves]) changes; about 28
+ * tokens (estimator) in that task's brief, nothing anywhere else.
+ */
+internal object FolderWork {
+    /** The line added to a re-routed step's instructions. */
+    const val NOTE = "(App note: scripts cannot move files or make folders. Use workspace_make_folder and workspace_move, no script.)"
+
+    private val SCRIPT_CRITERION = Regex("\\b(script|scripts|program|programs|code)\\b", RegexOption.IGNORE_CASE)
+
+    /** True for a step planned as code that is folder work. */
+    fun scripted(title: String, instructions: String): Boolean {
+        val text = "$title\n$instructions"
+        return WorkNeeds.moves(text) && WorkNeeds.code(text)
+    }
+
+    /** [task] as folder work when it was planned as a script, else as it is. */
+    fun reroute(task: PlannedTask): PlannedTask {
+        if (!scripted(task.title, task.instructions) || NOTE in task.instructions) return task
+        val criteria = task.completionCriteria.filterNot { SCRIPT_CRITERION.containsMatchIn(it) }.ifEmpty { listOf(MOVED) }
+        return task.copy(instructions = "${task.instructions.trimEnd()}\n$NOTE".take(PlanParser.MAX_INSTRUCTIONS), completionCriteria = criteria)
+    }
+
+    private const val MOVED = "The files are in their folders"
 }
 
 /**
@@ -243,8 +302,10 @@ internal object DoneBlock {
             when {
                 task.status == TaskStatus.COMPLETED -> {
                     val unverified = ProofCheck.notVerified(task)
-                    if (facts != null && facts != NOTHING_CHANGED || unverified != null) worthTelling = true
-                    done += "- $title" + (facts?.let { ": $it" } ?: "") + (unverified?.let { ". Not verified: $it" } ?: "")
+                    // Bench p11, run 3: used with the reviewer's open points, the line said only which files it wrote.
+                    val concerns = ReviewSteps.noteOn(task) != null
+                    if (facts != null && facts != NOTHING_CHANGED || unverified != null || concerns) worthTelling = true
+                    done += "- $title" + (facts?.let { ": $it" } ?: "") + (unverified?.let { ". Not verified: $it" } ?: "") + (if (concerns) OPEN_CONCERNS else "")
                 }
                 replacedBy[task.id.value].orEmpty().isNotEmpty() -> {
                     val by = replacedBy.getValue(task.id.value).joinToString(", ") { "\"${DataBlock.cleanLabel(it.title.take(PlanParser.MAX_TITLE))}\"" }
@@ -270,6 +331,9 @@ internal object DoneBlock {
 
     /** Said of a done task whose record holds no change and no code run. */
     const val NOTHING_CHANGED = "no files changed"
+
+    /** Ends the line of a done task used with its reviewer's open points ([ReviewSteps.noteOn]): for the owner only. */
+    const val OPEN_CONCERNS = "; the reviewer still had concerns"
 
     const val HEADER = "**Checked by the app** (facts from the task records, not the team's words)"
     const val SEPARATOR = "\n\n---\n\n"

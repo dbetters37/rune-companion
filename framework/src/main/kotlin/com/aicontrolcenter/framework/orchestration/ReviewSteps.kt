@@ -202,7 +202,9 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         }
         ctx.account(rt, review.id) { it.copy(usage = it.usage + result.usage) }
         if (!result.ok) return criteria.copy(summary = "${criteria.summary} ${FactCheck.NOT_DONE}: ${result.failure ?: "no answer"}.")
-        val reading = FactCheck.combine(criteria, FactCheck.read(result.text, content.work.result.orEmpty(), content.evidence.orEmpty()))
+        // The team's names are no evidence of a wrong fact (bench p11, run 3: "by Operator (Agent 2ca97aa8)").
+        val agents = ctx.directory.snapshot().agents.mapTo(HashSet()) { it.profile.name }
+        val reading = FactCheck.combine(criteria, FactCheck.read(result.text, content.work.result.orEmpty(), content.evidence.orEmpty(), agents))
         // Statements nobody could confirm are said in the summary; they are not a reason to revise (look-up rule).
         val notes = if (lookedUp != null) FactCheck.notes(result.text) else emptyList()
         return if (notes.isEmpty()) reading else reading.copy(summary = "${reading.summary} ${FactCheck.NOT_CONFIRMED} ${notes.joinToString("; ")}.")

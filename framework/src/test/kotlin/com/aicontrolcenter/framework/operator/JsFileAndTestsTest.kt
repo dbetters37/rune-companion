@@ -27,7 +27,8 @@ class JsFileAndTestsTest {
 
         val missing = f.fails("scripts.run_js", "file" to "tools/summ.js")
         assertTrue("Similar names in \"tools\": \"sum.js\"" in missing.content, "similar names are offered: ${missing.content}")
-        assertTrue("not both" in f.rejected("scripts.run_js", "code" to "1", "file" to "tools/sum.js"))
+        // Both, with a file that exists: the file runs (bench p11, BenchP11FixesTest); with none, refused as before.
+        assertTrue("not both" in f.rejected("scripts.run_js", "code" to "1", "file" to "tools/none.js"))
         assertTrue("\"code\" is required" in f.rejected("scripts.run_js"))
         assertTrue("array" in f.rejected("scripts.run_js", "file" to "tools/sum.js", "args" to "1 2"))
     }

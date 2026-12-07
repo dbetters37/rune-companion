@@ -105,7 +105,8 @@ class BenchP9bFixesTest {
         assertTrue("line 1 of the plan" in off && "line 200 of the plan" in off && "middle of file left out" in off, off)
         assertTrue("--- todo.txt (7 bytes) ---\n- a\n- b" in off && "console.log(1)" in off, off)
         val plan = off.substringAfter("--- plan.md").substringBefore("--- todo.txt")
-        assertTrue(plan.length <= WrittenFiles.FILE_CHARS + 40, "one file takes at most about ${WrittenFiles.FILE_CHARS} characters: ${plan.length}")
+        // Bench p11 (P11-5): the share the two small files do not use goes to plan.md, within the budget.
+        assertTrue(plan.length > WrittenFiles.FILE_CHARS && plan.length <= WrittenFiles.OFF_PHONE_CHARS, "plan.md takes what the small files leave: ${plan.length}")
         assertTrue(off.length <= WrittenFiles.OFF_PHONE_CHARS, "${off.length}")
 
         val on = WrittenFiles.excerpts(f.workspace, paths, WrittenFiles.ON_PHONE_CHARS)!!

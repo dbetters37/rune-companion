@@ -12,8 +12,9 @@ import com.aicontrolcenter.core.tasks.TaskRecord
  * hand-in said "Created todo.txt with 6 actionable items" without the items, and the final answer showed
  * "[Actionable item 1]" bullets). The files come from the tasks' [ChangeLedger]s (the app's record, never a model's
  * words), workspace files only, text only, as the app reads them now; each gets its head and tail ([HeadTail]) within a
- * small budget ([ON_PHONE_CHARS] on a model on this phone, else [OFF_PHONE_CHARS]; one file at most two fifths of it,
- * [FILE_CHARS] off the phone).
+ * small budget ([ON_PHONE_CHARS] on a model on this phone, else [OFF_PHONE_CHARS]). Each file's share is two fifths of
+ * it ([FILE_CHARS] off the phone); a file no longer than its share plus the cut marker goes whole, and the room a short
+ * file leaves unused goes to the files that must be cut, within the same budget ([shares]).
  * Documents come before code files. After an app restart the ledgers are empty and nothing is added.
  *
  * Privacy: these are the files the team wrote, which a reviewer of the same work also reads ([ReviewEvidence]); files the
@@ -62,10 +63,28 @@ internal object WrittenFiles {
         if (read.isEmpty()) return null
         val heads = read.map { (path, _, size) -> "--- $path ($size bytes) ---" }
         val room = (maxChars - heads.sumOf { it.length + 2 }).coerceAtLeast(MIN_FILE_CHARS * read.size)
-        val perFile = maxChars * 2 / 5
-        val shares = ReviewEvidence.share(read.map { minOf(it.second.length, perFile) }, room)
+        val shares = shares(read.map { it.second }, room, maxChars * 2 / 5)
         return read.indices.joinToString("\n") { i ->
             heads[i] + "\n" + HeadTail.cutFile(read[i].second, shares[i].coerceAtLeast(MIN_FILE_CHARS), HEAD_SHARE)
         }
+    }
+
+    /**
+     * Each of [texts]' room within [room] in all (bench p11, P11-5). A file at most its share ([perFile]) plus the marker a
+     * cut would add is passed whole: cutting it would leave out about as much as the marker takes (run 3: 114 characters of
+     * summary.txt left out to save 8). The share a file does not use goes to the files that are cut, which may then have
+     * more than [perFile]; never more than [room] in all, nor more than [perFile] per file on average (plus the markers of
+     * the files passed whole), so the brief grows only by what the small files leave.
+     */
+    fun shares(texts: List<String>, room: Int, perFile: Int): List<Int> {
+        val whole = texts.map { it.length <= perFile + HeadTail.fileMarker(it).length }
+        val pool = minOf(room, texts.indices.sumOf { if (whole[it]) maxOf(texts[it].length, perFile) else perFile })
+        val wholeChars = texts.indices.filter { whole[it] }.sumOf { texts[it].length }
+        val cutCount = whole.count { !it }
+        // Not room for every file passed whole and a minimum for each cut one: shared out as before.
+        if (wholeChars + cutCount * MIN_FILE_CHARS > pool) return ReviewEvidence.share(texts.map { minOf(it.length, perFile) }, pool)
+        val cut = texts.indices.filter { !whole[it] }
+        val cutShares = ReviewEvidence.share(cut.map { texts[it].length }, pool - wholeChars)
+        return texts.indices.map { i -> if (whole[i]) texts[i].length else cutShares[cut.indexOf(i)] }
     }
 }

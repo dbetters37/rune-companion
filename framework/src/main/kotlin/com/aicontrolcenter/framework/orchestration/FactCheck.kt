@@ -76,14 +76,14 @@ internal object FactCheck {
      * (or "can't check", "unverifiable" ...); "revise" or "rejected" with the issues that are [concrete], or, when none
      * is, a can't-check.
      */
-    fun read(answer: String, result: String, evidence: String = ""): Reading {
+    fun read(answer: String, result: String, evidence: String = "", agents: Set<String> = emptySet()): Reading {
         VerdictParser.cantCheck(answer)?.let { return Reading.CantCheck(it) }
         return when (val v = VerdictParser.review(answer)) {
             is VerdictReading.Unreadable -> Reading.Unreadable(v.why)
             is VerdictReading.Read -> when (v.decision) {
                 ReviewDecision.APPROVED -> Reading.Approved(v.summary)
                 else -> {
-                    val kept = v.issues.ifEmpty { listOf(v.summary) }.filter { concrete(it, result, evidence) }
+                    val kept = v.issues.ifEmpty { listOf(v.summary) }.filter { concrete(it, result, evidence, agents) }
                     if (kept.isEmpty()) Reading.CantCheck(v.summary) else Reading.Mismatch(v.summary, kept)
                 }
             }
@@ -95,9 +95,16 @@ internal object FactCheck {
      * number or a name it states) AND gives a value the result does not state (a number, a quoted correction, a name, or
      * a value after "should be"). "The total equals 4540, but the result claims $4540" names no other value; "the source
      * was not provided" points at nothing: neither is a mismatch.
+     *
+     * Bench p11, run 3: "summary.txt ... by Operator (Agent 2ca97aa8) omits the introductory line "..." (id="b7a0c05f")" went
+     * back as a must-fix only because the app's own block and agent ids, and an agent's name, were new to the result. Ids
+     * and hashes and the team's [agents] are no evidence of anything, and an issue that only says something is left out
+     * ("omits", "is missing", "does not include") is a can't-check, unless it names a number the result does not state or
+     * corrects a value ("should be 4540").
      */
-    fun concrete(issue: String, result: String, evidence: String = ""): Boolean {
-        val text = issue.trim().removePrefix(FACT_ISSUE).trim()
+    fun concrete(issue: String, result: String, evidence: String = "", agents: Set<String> = emptySet()): Boolean {
+        val text = withoutIds(issue.trim().removePrefix(FACT_ISSUE).trim(), agents)
+        if (OMISSION.containsMatchIn(text) && (Words.numbers(text) - Words.numbers(result)).isEmpty() && !correctsAValue(text, Words.numbers(result), Words.tokens(result))) return false
         val known = Words.normal("$result\n$evidence")
         val resultNumbers = Words.numbers(result)
         val resultWords = Words.tokens(result)
@@ -111,11 +118,31 @@ internal object FactCheck {
         if (SameConcern.asksForEvidence(text) && !newNumber) return false
         val newQuote = quotes.any { Words.normal(it) !in known }
         val newName = names(rest).any { it !in resultWords }
-        val corrected = CORRECTION.find(rest)?.let { m ->
-            val after = rest.substring(m.range.last + 1).take(60).split(Regex("[.;,\\n]")).first()
+        val corrected = correctsAValue(rest, resultNumbers, resultWords)
+        return newNumber || newQuote || newName || corrected
+    }
+
+    /** "... should be 4540" / "is actually Paris": a value after a correction word that [result] does not state. */
+    private fun correctsAValue(text: String, resultNumbers: Set<String>, resultWords: Set<String>): Boolean =
+        CORRECTION.find(text)?.let { m ->
+            val after = text.substring(m.range.last + 1).take(60).split(Regex("[.;,\\n]")).first()
             (Words.numbers(after) - resultNumbers).isNotEmpty() || names(after).any { it !in resultWords }
         } ?: false
-        return newNumber || newQuote || newName || corrected
+
+    /** An issue that says only that something is left out. */
+    private val OMISSION = Regex(
+        "(?i)\\b(omits|omitted|omitting|is missing|are missing|missing|leaves out|left out|does not include|doesn't include|did not include|" +
+            "does not contain|doesn't contain|does not mention|doesn't mention|not included|not mentioned|lacks)\\b",
+    )
+
+    /** The app's block and agent ids ("b7a0c05f", id="..."), hashes, and "Agent 2ca97aa8": never a fact of the result. */
+    private val ID = Regex("(?i)\\b(?:id|agent|block)\\s*[=:]?\\s*[\"']?(?=[0-9a-f-]*\\d)[0-9a-f-]{6,}[\"']?|[\"']?\\b(?=[0-9a-f]*\\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,}\\b[\"']?")
+
+    /** [issue] without ids and hashes ([ID]) and without the team's agent names (and the word "agent"). */
+    private fun withoutIds(issue: String, agents: Set<String>): String {
+        var t = ID.replace(issue, " ")
+        for (name in agents + "Agent") if (name.isNotBlank()) t = t.replace(Regex("(?i)\\b${Regex.escape(name.trim())}\\b"), " ")
+        return t
     }
 
     /** Capitalised words of [text] that can be names (lower-cased), without the words that open a sentence. */
