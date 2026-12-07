@@ -7,7 +7,6 @@ import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.framework.agents.AgentTemplates
 import com.aicontrolcenter.framework.agents.Announcements
 import com.aicontrolcenter.framework.agents.ToolMenu
-import com.aicontrolcenter.framework.agents.registerOperatorTools
 import com.aicontrolcenter.framework.orchestration.TeamScript.Companion.planJson
 import com.aicontrolcenter.framework.orchestration.TeamScript.Companion.task
 import com.aicontrolcenter.testkit.ScriptStep
@@ -28,13 +27,26 @@ class WorkStepRunsTest {
     @Test
     fun `the Operator's work on a file task offers the workspace tools on its first call, and an announcement gets one follow-up`() = runTest {
         val team = TeamFixture(this).setUp()
-        registerOperatorTools(team.world)
+        // Tool calls on the test's own clock: the proof check lists the workspace through the agent's own workspace_list.
+        val operatorTools = com.aicontrolcenter.framework.operator.OperatorFixture(io = kotlin.coroutines.EmptyCoroutineContext)
+        operatorTools.tools.values.forEach(team.world.toolRegistry::register)
+        team.world.grants.insert(
+            com.aicontrolcenter.core.operator.PermissionGrant(
+                com.aicontrolcenter.core.GrantId("grt_ws"), team.researcher.id,
+                com.aicontrolcenter.core.operator.OperatorCapabilities.WORKSPACE_WRITE,
+                scope = com.aicontrolcenter.core.operator.GrantScope.ALWAYS, grantedAt = 1,
+            ),
+        )
         val seen = ArrayList<com.aicontrolcenter.core.llm.ChatRequest>()
         val worker = ScriptedLlmClient { request, _ ->
             seen += request
             val last = request.messages.last()
             when {
-                last.role == ChatRole.USER && last.text == Announcements.ANNOUNCED -> ScriptStep.Reply("Saved the packing list as packing.md.")
+                // The follow-up does the work with its tools (WP-A's proof check then finds the file saved).
+                last.role == ChatRole.USER && last.text == Announcements.ANNOUNCED -> ScriptStep.Calls(
+                    listOf(com.aicontrolcenter.core.llm.ToolCallRequest("w1", "workspace_write", com.aicontrolcenter.framework.operator.OperatorFixture.json("path" to "packing.md", "content" to "Socks.\n"))),
+                )
+                last.role == ChatRole.TOOL -> ScriptStep.Reply("Saved the packing list as packing.md.")
                 else -> ScriptStep.Reply("I will now save the list to packing.md.")
             }
         }
@@ -50,7 +62,8 @@ class WorkStepRunsTest {
         val work = team.work(objective.id).single()
         assertEquals(TaskStatus.COMPLETED, work.status, work.statusDetail)
         assertEquals("Saved the packing list as packing.md.", work.result)
-        assertEquals(2, seen.size, "the announcement, then the follow-up's answer")
+        assertEquals(3, seen.size, "the announcement, then the follow-up's write and its answer")
+        assertEquals("Socks.\n", operatorTools.file("packing.md").readText())
         val first = seen.first().tools.map { it.name }
         assertTrue(ToolMenu.FUNCTION_NAME in first, "a menu, as the Operator's tools are many: $first")
         assertTrue("workspace_write" in first && "workspace_read" in first, "workspace offered from the first call: $first")
