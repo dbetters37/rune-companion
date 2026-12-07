@@ -108,6 +108,9 @@ internal class ScriptsRunJs(private val d: OperatorToolDependencies, private val
     }
 
     private companion object {
+        /** At most this much of the failing line is shown. */
+        const val SOURCE_CHARS = 100
+
         /** 100000 as "100,000". */
         fun grouped(n: Int): String = String.format(java.util.Locale.ROOT, "%,d", n)
     }
@@ -130,9 +133,14 @@ internal class ScriptsRunJs(private val d: OperatorToolDependencies, private val
                 // Failed tests are a failed run: the app's checks and the loop guard read it as one.
                 ToolOutcome(!failedTests, text, buildJsonObject { put("exitCode", if (failedTests) 1 else 0); report?.let { put("testsPassed", it.passed); put("testsFailed", it.failed) } })
             }
-            is JsOutcome.ScriptError -> ToolOutcome.failure(
-                "The script failed${outcome.line?.let { " at line $it" } ?: ""}: ${outcome.message}" + JsHints.forError(outcome.message, code) + testLine + log,
-            )
+            is JsOutcome.ScriptError -> {
+                // The failing line's own text: the model sees where, and the no-progress guard tells one assert from another.
+                val source = outcome.line?.let { code.lines().getOrNull(it - 1)?.trim()?.take(SOURCE_CHARS) }?.takeIf { it.isNotEmpty() }
+                ToolOutcome.failure(
+                    "The script failed${outcome.line?.let { " at line $it" } ?: ""}${source?.let { " (`$it`)" } ?: ""}: ${outcome.message}" +
+                        JsHints.forError(outcome.message, code) + testLine + log,
+                )
+            }
             is JsOutcome.Stopped -> ToolOutcome.failure("The script was stopped: ${outcome.reason}$testLine$log")
         }
     }

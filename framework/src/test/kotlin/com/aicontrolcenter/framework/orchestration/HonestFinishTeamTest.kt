@@ -6,6 +6,7 @@ import com.aicontrolcenter.core.agents.AgentProfile
 import com.aicontrolcenter.core.llm.ToolCallRequest
 import com.aicontrolcenter.core.operator.TermuxAvailability
 import com.aicontrolcenter.core.TaskId
+import com.aicontrolcenter.core.registry.ConnectionStatus
 import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.framework.operator.OperatorFixture
 import com.aicontrolcenter.framework.orchestration.TeamScript.Companion.planJson
@@ -193,6 +194,40 @@ class HonestFinishTeamTest {
         assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 
+    @Test
+    fun `the files list stays short however many and however long the names are`() = runTest {
+        // Review of 7 December 2026: up to 20 lines of names of any length, about 700 tokens in every later brief.
+        val team = team(this)
+        val long = "a-very-long-folder-name-that-goes-on/" + "and-on-".repeat(12)
+        (1..30).forEach { ops.put("$long/file-$it.txt".replace("//", "/"), "x") }
+        (1..30).forEach { ops.put("top-level-notes-file-number-$it-with-a-long-descriptive-name.md", "x") }
+        team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("c", "Tidy the workspace", listOf("writing"), assignee = "Filer")))) }
+        team.script.work = { ScriptStep.Reply("It is tidy.") }
+        team.start("Tidy the workspace")
+        team.settle()
+        val brief = team.script.seenBy(OrchestrationProtocol.TASK).first().brief
+        val files = brief.substringAfter(PlanTexts.H_FILES + "\n").substringBefore("\n\n")
+        assertTrue(files.lines().size <= PlanTexts.MAX_FILE_LINES + 1, files)
+        val tokens = com.aicontrolcenter.framework.llm.TokenEstimator.tokens(PlanTexts.H_FILES + "\n" + files)
+        println("Files section of a full workspace, estimated tokens: $tokens")
+        assertTrue(tokens <= 250, "the files section takes $tokens tokens")
+    }
+
+    @Test
+    fun `pausing an objective, and its end, tell the operator hooks, so its Termux jobs are stopped`() = runTest {
+        val team = TeamFixture(this).setUp()
+        team.script.work = { awaitCancellation() }
+        val objective = team.start()
+        team.settle(TeamFixture.MINUTE_MS)
+        team.orchestrator.pause(objective.id)
+        team.settle(TeamFixture.MINUTE_MS)
+        assertTrue(objective.id.value to false in team.world.stoppedObjectives, team.world.stoppedObjectives.toString())
+        team.orchestrator.cancel(objective.id)
+        team.settle()
+        assertTrue(objective.id.value to true in team.world.stoppedObjectives, team.world.stoppedObjectives.toString())
+        assertTrue(team.world.stoppedObjectives.all { it.first == objective.id.value }, "only root tasks are reported")
+    }
+
     // --- the objective's outcome ---
 
     @Test
@@ -254,8 +289,58 @@ class HonestFinishTeamTest {
         val replacement = team.byTitle(objective.id, "Find apps again")
         assertEquals(TaskStatus.FAILED, replacement.status)
         val record = team.messages(objective.id).single { it.id == PlanningStep.recoveryId(replacement.id) }
-        assertTrue(record.body.endsWith("Not tried another way: it failed the same way as the task it replaced."), record.body)
+        assertTrue(record.body.endsWith("Not tried another way: it was already the other way of doing a failed task."), record.body)
         assertEquals(TaskStatus.FAILED, team.objective(objective.id).status)
+    }
+
+    @Test
+    fun `a replacement that fails in other words is not recovered again either`() = runTest {
+        // Review of 7 December 2026: a replacement that failed differently got its own replacement, and so on.
+        val team = TeamFixture(this) { copy(maxTaskAttempts = 1) }.setUp()
+        team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"))))) }
+        team.script.recover = { ScriptStep.Reply(planJson(listOf(task("r", "Find apps from the charts", listOf("analysis"), assignee = "Analyst")))) }
+        team.script.work = { ScriptStep.Reply(" ") } // "Researcher returned ...", then "Analyst returned ..."
+        val objective = team.start()
+        team.settle()
+        assertEquals(1, team.script.recoveries().size, "only the original task was done another way")
+        val replacement = team.byTitle(objective.id, "Find apps from the charts")
+        assertEquals(TaskStatus.FAILED, replacement.status)
+        val record = team.messages(objective.id).single { it.id == PlanningStep.recoveryId(replacement.id) }
+        assertTrue(record.body.endsWith("Not tried another way: it was already the other way of doing a failed task."), record.body)
+    }
+
+    @Test
+    fun `a Director whose provider is not answering is waited for before a failed task is done another way`() = runTest {
+        val team = TeamFixture(this) { copy(maxTaskAttempts = 1) }.setUp()
+        val provider = team.model.providerId
+        // The Researcher works on a model of its own; the Director's provider stops answering just as the task fails.
+        val own = team.world.provider(
+            com.aicontrolcenter.testkit.FakeProviderAdapter(
+                client = com.aicontrolcenter.testkit.ScriptedLlmClient { _, _ ->
+                    team.world.providers.upsert(team.world.providers.get(provider)!!.copy(status = ConnectionStatus.OFFLINE, statusMessage = "Not answering"))
+                    ScriptStep.Reply(" ")
+                },
+            ),
+            baseUrl = "http://127.0.0.1:11434/v1", name = "Ollama",
+        )
+        val ownModel = team.world.model(own, capabilities = com.aicontrolcenter.core.registry.ModelCapabilities(toolCalling = true))
+        team.world.agents.upsert(team.researcher.copy(modelId = ownModel.id))
+        team.script.plan = { _, _ -> ScriptStep.Reply(planJson(listOf(task("a", "Find apps", listOf("research"), assignee = "Researcher")))) }
+        team.script.recover = { ScriptStep.Reply(planJson(listOf(task("r", "Find apps from the charts", listOf("analysis"), assignee = "Analyst")))) }
+        team.script.work = { s -> ScriptStep.Reply("Result of ${s.agent}") }
+        val objective = team.start()
+        team.settle(10_000)
+        assertTrue(team.script.recoveries().isEmpty())
+        assertEquals(TaskStatus.RUNNING, team.objective(objective.id).status, "no give-up for good over a short outage")
+        team.rechecks.answer = { id ->
+            team.world.providers.upsert(team.world.providers.get(id)!!.copy(status = ConnectionStatus.ONLINE, statusMessage = null))
+            ConnectionStatus.ONLINE
+        }
+        team.pass(30_000)
+        team.settle()
+        assertEquals(1, team.script.recoveries().size)
+        assertEquals(TaskStatus.COMPLETED, team.byTitle(objective.id, "Find apps from the charts").status)
+        assertEquals(TaskStatus.COMPLETED, team.objective(objective.id).status)
     }
 
     @Test

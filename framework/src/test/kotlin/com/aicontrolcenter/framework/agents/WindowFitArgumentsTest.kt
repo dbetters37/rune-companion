@@ -101,16 +101,24 @@ class WindowFitArgumentsTest {
     }
 
     @Test
-    fun `code and commands sent earlier are replaced by later runs, short arguments stay`() {
-        val js = ToolCallRequest("j1", "scripts_run_js", buildJsonObject { put("code", "x".repeat(1_200)); put("workspace", "write") })
-        val js2 = ToolCallRequest("j2", "scripts_run_js", buildJsonObject { put("code", "y".repeat(50)) })
-        val messages = turn(js) + turn(js2) + turn(ToolCallRequest("r", "workspace_list", JsonObject(emptyMap())))
+    fun `inline code sent earlier is replaced only by a later run of a revised version, short arguments stay`() {
+        val program = (1..60).joinToString("\n") { "const v$it = compute($it); // step $it of the program" }
+        val js = ToolCallRequest("j1", "scripts_run_js", buildJsonObject { put("code", program); put("workspace", "write") })
+        val check = ToolCallRequest("j2", "scripts_run_js", buildJsonObject { put("code", "console.log(compute(2))") })
+        val revised = ToolCallRequest("j3", "scripts_run_js", buildJsonObject { put("code", program.replace("step 7 ", "step seven ") + "\nconsole.log('done')") })
+        val list = ToolCallRequest("r", "workspace_list", JsonObject(emptyMap()))
+        // Review of 7 December 2026: a one-line check run after it does not make the program out of date; its code is the only copy.
+        val checked = turn(js) + turn(check) + turn(list)
+        assertEquals(emptyMap(), OlderWrites.superseded(checked, checked.indexOfLast { it.role == ChatRole.ASSISTANT }))
+        assertNull(OlderWrites.stub(checked[0], null), "inline code is not stubbed to make room either")
+        // A revised version run later does.
+        val messages = turn(js) + turn(check) + turn(revised) + turn(list)
         val superseded = OlderWrites.superseded(messages, messages.indexOfLast { it.role == ChatRole.ASSISTANT })
         assertEquals(mapOf(0 to setOf("j1")), superseded)
         val stubbed = OlderWrites.stub(messages[0], superseded[0])!!
-        assertEquals("[code run, 1,200 chars]", (stubbed.toolCalls[0].arguments["code"] as JsonPrimitive).content)
+        assertEquals("[code run, ${"%,d".format(program.length)} chars]", (stubbed.toolCalls[0].arguments["code"] as JsonPrimitive).content)
         assertEquals("write", (stubbed.toolCalls[0].arguments["workspace"] as JsonPrimitive).content)
-        assertNull(OlderWrites.stub(messages[2], null), "50 characters stay as they are")
+        assertNull(OlderWrites.stub(messages[2], setOf("j2")), "a short call stays as it is")
     }
 
     @Test

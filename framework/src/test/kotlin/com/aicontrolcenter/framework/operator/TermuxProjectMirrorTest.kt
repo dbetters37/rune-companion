@@ -1,7 +1,9 @@
 package com.aicontrolcenter.framework.operator
 
 import com.aicontrolcenter.core.operator.CommandOutcome
+import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.operator.TermuxAvailability
+import com.aicontrolcenter.core.tools.OwnerAsk
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -21,6 +23,14 @@ class TermuxProjectMirrorTest {
     private val home: File = Files.createTempDirectory("aicc-termux-home").toFile()
     private val outside: File = Files.createTempDirectory("aicc-outside").toFile()
     private val folder = File(home, "aicc/agent_agt_operator")
+
+    /** The objective of the fixture's calls (no task: the agent's scope). */
+    private val scope = "agent:agt_operator"
+
+    /** Marks workspace folders as made by this objective: everything in them is its own ([TaskFiles]). */
+    private fun ownFolder(vararg paths: String) = paths.forEach { f.dependencies.taskFiles.madeFolder(scope, RelativePath.of(it)) }
+
+    private fun own(vararg paths: String) = paths.forEach { f.dependencies.taskFiles.wrote(scope, RelativePath.of(it)) }
 
     init {
         assumeTrue("bash, base64 and sha256sum are needed", File("/bin/bash").exists() && File("/usr/bin/sha256sum").exists())
@@ -42,7 +52,8 @@ class TermuxProjectMirrorTest {
     }
 
     @Test
-    fun `files are copied to Termux, the command runs there, and changed text files come back`() = runBlocking {
+    fun `files are copied to Termux, the command runs there, and changed text files come back`() = runBlocking<Unit> {
+        ownFolder("proj")
         f.put("proj/run.sh", "sed -i s/old/new/ data.txt\necho made > out/made.txt\ncat data.txt\n")
         f.put("proj/data.txt", "old value\n")
         File(f.root, "proj/out").mkdirs()
@@ -65,7 +76,8 @@ class TermuxProjectMirrorTest {
     }
 
     @Test
-    fun `links in Termux never lead a copy outside the project folder`() = runBlocking {
+    fun `links in Termux never lead a copy outside the project folder`() = runBlocking<Unit> {
+        ownFolder("proj", "linked")
         val secret = File(outside, "secret.txt").apply { writeText("outside") }
         File(folder, "proj").mkdirs()
         Files.createSymbolicLink(File(folder, "proj/data.txt").toPath(), secret.toPath())
@@ -85,7 +97,8 @@ class TermuxProjectMirrorTest {
     }
 
     @Test
-    fun `size caps hold both ways and binary files stay in Termux`() = runBlocking {
+    fun `size caps hold both ways and binary files stay in Termux`() = runBlocking<Unit> {
+        ownFolder("proj")
         f.put("proj/big.txt", "x".repeat(600 * 1024))
         f.put("proj/small.txt", "s")
         val outcome = f.ok(
@@ -101,8 +114,9 @@ class TermuxProjectMirrorTest {
     }
 
     @Test
-    fun `the top level mirrors its own files only`() = runBlocking {
+    fun `the top level mirrors its own files only`() = runBlocking<Unit> {
         f.put("main.sh", "echo top\n")
+        own("main.sh")
         f.put("deep/inner.txt", "inner\n")
         val outcome = f.ok("termux.run", "command" to "bash main.sh > result.txt; mkdir -p sub; echo s > sub/x.txt", "project" to ".")
         assertTrue("Copied to Termux: main.sh." in outcome.content, outcome.content)
@@ -111,7 +125,8 @@ class TermuxProjectMirrorTest {
     }
 
     @Test
-    fun `a failed run may run again once the workspace changed`() = runBlocking {
+    fun `a failed run may run again once the workspace changed`() = runBlocking<Unit> {
+        ownFolder("proj")
         f.put("proj/run.sh", "exit 3\n")
         val failed = f.fails("termux.run", "command" to "bash run.sh", "project" to "proj")
         assertTrue("Exit code 3" in failed.content, failed.content)
@@ -122,11 +137,11 @@ class TermuxProjectMirrorTest {
     }
 
     @Test
-    fun `a background job starts, is checked, and its files come back when it ended`() = runBlocking {
+    fun `a background job starts, is checked, and its files come back when it ended`() = runBlocking<Unit> {
+        ownFolder("proj")
         f.put("proj/job.sh", "sleep 1\necho finished > done.txt\necho all done\n")
         val started = f.ok("termux.run", "command" to "bash job.sh", "project" to "proj", "background" to true)
         assertTrue("Started the background job \"j1\"" in started.content, started.content)
-        assertTrue("background job needs" in f.rejected("termux.run", "command" to "sleep 1", "background" to true))
         var answer = f.run("termux.run", "job" to "j1").second
         val until = System.currentTimeMillis() + 15_000
         while ("still running" in answer.content && System.currentTimeMillis() < until) {
@@ -137,10 +152,114 @@ class TermuxProjectMirrorTest {
         assertEquals("finished\n", f.file("proj/done.txt").readText())
         assertTrue("There is no job" in f.fails("termux.run", "job" to "j1").content, "an ended job is forgotten")
         assertTrue("There is no job" in f.fails("termux.run", "job" to "j9").content)
+        // An install needs no project (review of 7 December 2026): it runs in the objective's own folder, with no copies.
+        val install = f.ok("termux.run", "command" to "echo installed", "background" to true)
+        assertTrue("Started the background job \"j2\"" in install.content && "_jobs" in install.content, install.content)
+        assertTrue("installed" in f.ok("termux.run", "job" to "j2", "timeout_ms" to 10_000).content)
     }
 
     @Test
-    fun `without Termux the tool explains the set-up in plain words`() = runBlocking {
+    fun `a job check waits for news in Termux, and a job that runs on is not the same answer twice`() = runBlocking<Unit> {
+        ownFolder("proj")
+        f.put("proj/slow.sh", "sleep 2\necho finished\n")
+        f.ok("termux.run", "command" to "bash slow.sh", "project" to "proj", "background" to true)
+        // One check waits until the job has ended, instead of answering "still running" at once.
+        val ended = f.ok("termux.run", "job" to "j1", "timeout_ms" to 20_000)
+        assertTrue("finished" in ended.content && "still running" !in ended.content, ended.content)
+
+        f.put("proj/quiet.sh", "sleep 30\n")
+        f.ok("termux.run", "command" to "bash quiet.sh", "project" to "proj", "background" to true)
+        val started = System.currentTimeMillis()
+        val first = f.ok("termux.run", "job" to "j2", "timeout_ms" to 2_000).content
+        assertTrue(System.currentTimeMillis() - started >= 1_500, "the check waited in Termux for the job to end or write more")
+        f.clock.advance(2_000)
+        val second = f.ok("termux.run", "job" to "j2", "timeout_ms" to 2_000).content
+        assertTrue("still running (for" in first, first)
+        assertTrue(first != second, "the stuck-loop guard keys on the answer: a job that runs on answers with how long it ran")
+        f.run("termux.run", "job" to "j2", "stop" to true)
+    }
+
+    @Test
+    fun `only the objective's own files go to Termux, and the owner's files never come back replaced`() = runBlocking<Unit> {
+        f.put("notes-dump.txt", "the owner's private notes\n")
+        f.put("budget.md", "owner budget\n")
+        f.put("tool.sh", "echo ran > budget.md; echo made > out.txt; ls\n")
+        own("tool.sh")
+        val outcome = f.ok("termux.run", "command" to "bash tool.sh", "project" to ".")
+        assertFalse(File(folder, "_top/notes-dump.txt").exists(), "the owner's notes are not copied into Termux")
+        assertFalse("notes-dump.txt" in outcome.content, outcome.content)
+        assertTrue("Not copied to Termux: 2 files this objective did not write" in outcome.content, outcome.content)
+        assertEquals("owner budget\n", f.file("budget.md").readText(), "a file the objective did not write is not replaced from Termux")
+        assertTrue("budget.md (the workspace file of that name was not written by this objective" in outcome.content, outcome.content)
+        assertEquals("made\n", f.file("out.txt").readText())
+        assertTrue(f.dependencies.taskFiles.owns(scope, RelativePath.of("out.txt")))
+        assertFalse(f.dependencies.taskFiles.owns(scope, RelativePath.of("budget.md")))
+        val details = f.assess("termux.run", "command" to "bash tool.sh", "project" to ".").details.joinToString("\n")
+        assertTrue("that this objective wrote" in details && "2 other files there (yours, or another objective's) are not copied" in details, details)
+    }
+
+    @Test
+    fun `the first copy in this process starts from a clean folder, so a file deleted meanwhile does not come back`() = runBlocking<Unit> {
+        // A copy left in Termux by an earlier run of the app: old.py was trashed from the workspace since.
+        File(folder, "tool").mkdirs()
+        File(folder, "tool/old.py").writeText("print('old')\n")
+        File(folder, "tool/node_modules").mkdirs()
+        File(folder, "tool/node_modules/kept.js").writeText("cache")
+        ownFolder("tool")
+        f.put("tool/main.py", "print('new')\n")
+        val outcome = f.ok("termux.run", "command" to "ls", "project" to "tool")
+        assertFalse(f.file("tool/old.py").exists(), "a stale copy is not written back: " + outcome.content)
+        assertFalse(File(folder, "tool/old.py").exists())
+        assertTrue(File(folder, "tool/node_modules/kept.js").exists(), "tool caches stay")
+    }
+
+    @Test
+    fun `a program file that sends email asks the owner, as the same command typed directly does`() = runBlocking<Unit> {
+        ownFolder("tools")
+        f.put("tools/notify.sh", "printf 'Subject: done\\n\\nresults' | msmtp someone@example.com\n")
+        assertEquals(OwnerAsk.MESSAGE, f.assess("termux.run", "command" to "bash notify.sh", "project" to "tools").ask)
+        f.put("tools/notify.sh", "echo \"\$REPORT\" | mail -s done someone@example.com\n")
+        assertEquals(OwnerAsk.MESSAGE, f.assess("termux.run", "command" to "bash notify.sh", "project" to "tools").ask)
+        f.put("tools/notify.sh", "import smtplib\n")
+        assertEquals(OwnerAsk.MESSAGE, f.assess("termux.run", "command" to "python3 notify.sh", "project" to "tools").ask)
+        f.put("tools/notify.sh", "# check the mail settings later\necho hello\n")
+        assertEquals(null, f.assess("termux.run", "command" to "bash notify.sh", "project" to "tools").ask)
+        assertEquals(OwnerAsk.MESSAGE, f.assess("termux.run", "command" to "cat > s.sh <<'E'\nmsmtp a@b.c\nE\nbash s.sh").ask)
+    }
+
+    @Test
+    fun `stopping an objective stops its jobs in Termux, and its end removes its folder`() = runBlocking<Unit> {
+        ownFolder("proj")
+        f.put("proj/crawl.sh", "sleep 60\n")
+        f.ok("termux.run", "command" to "bash crawl.sh", "project" to "proj", "background" to true)
+        val pid = File(folder, "proj/.aicc/j1.pid").readText().trim().toLong()
+        assertTrue(ProcessHandle.of(pid).map { it.isAlive }.orElse(false))
+        val leftovers = f.dependencies.termuxLeftovers
+        assertTrue(leftovers.stopped(scope, ended = false, termux = f.termux))
+        val until = System.currentTimeMillis() + 5_000
+        while (ProcessHandle.of(pid).map { it.isAlive }.orElse(false) && System.currentTimeMillis() < until) Thread.sleep(100)
+        assertFalse(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "the job was stopped")
+        assertEquals("143", File(folder, "proj/.aicc/j1.exit").readText().trim())
+        assertTrue(folder.exists(), "a paused objective keeps its folder")
+        assertTrue(leftovers.stopped(scope, ended = true, termux = f.termux))
+        assertFalse(folder.exists(), "an ended objective's folder is removed")
+        assertFalse(leftovers.stopped("task:never-used", ended = true, termux = f.termux), "nothing is sent for an objective that did not use Termux")
+    }
+
+    @Test
+    fun `a large file goes to Termux and back in parts, each call under the runner's limit`() = runBlocking<Unit> {
+        ownFolder("data")
+        val big = (1..12_000).joinToString("\n") { "row $it,${it * 7}" } // about 140 KB
+        f.put("data/rows.csv", big)
+        val outcome = f.ok("termux.run", "command" to "sha256sum rows.csv > sum.txt; cp rows.csv copy.csv; echo x >> copy.csv", "project" to "data")
+        assertTrue(f.termux.runs.all { it.command.length < 64_000 }, "every script stays under TermuxCommandRunner.MAX_COMMAND_CHARS")
+        assertEquals(java.security.MessageDigest.getInstance("SHA-256").digest(big.toByteArray()).joinToString("") { "%02x".format(it) },
+            f.file("data/sum.txt").readText().substringBefore(' '), "the file arrived whole")
+        assertEquals(big + "x\n", f.file("data/copy.csv").readText(), "a large file came back whole: " + outcome.content)
+    }
+
+    @Test
+    fun `without Termux the tool explains the set-up in plain words`() = runBlocking<Unit> {
         f.termux.availability = TermuxAvailability.NOT_INSTALLED
         val missing = f.fails("termux.run", "command" to "python3 main.py", "project" to ".")
         assertTrue("Termux is not installed" in missing.content && "scripts_run_js" in missing.content, missing.content)
@@ -155,7 +274,7 @@ class TermuxProjectMirrorTest {
     }
 
     @Test
-    fun `a project folder that is not there is named, with similar ones`() = runBlocking {
+    fun `a project folder that is not there is named, with similar ones`() = runBlocking<Unit> {
         f.put("primes/main.sh", "echo 2\n")
         val outcome = f.fails("termux.run", "command" to "bash main.sh", "project" to "prime")
         assertTrue("There is no workspace folder \"prime\"" in outcome.content && "primes" in outcome.content, outcome.content)
@@ -170,5 +289,24 @@ class TermuxProjectMirrorTest {
         val manifest = TermuxScripts.readManifest("F ${"a".repeat(64)} 3 ${java.util.Base64.getEncoder().encodeToString("x/y.txt".toByteArray())}\nEND\n")!!
         assertEquals(listOf(TermuxScripts.Entry("x/y.txt", 3, "a".repeat(64))), manifest.entries)
         assertEquals(null, TermuxScripts.readManifest("F - 3 eA==\n"), "a cut-off listing is not trusted")
+    }
+
+    @Test
+    fun `adding to or editing the owner's file does not make it the objective's own, a file or folder it made does`() = runBlocking<Unit> {
+        // Review of 7 December 2026: an append, replace or edit of the owner's file made it count as written by the task.
+        val files = f.dependencies.taskFiles
+        f.put("journal.md", "owner text\n")
+        f.ok("workspace.append", "path" to "journal.md", "content" to "\nmore")
+        f.ok("workspace.edit", "path" to "journal.md", "edits" to listOf(mapOf("find" to "more", "replace" to "less")))
+        assertFalse(files.owns(scope, RelativePath.of("journal.md")))
+        f.ok("workspace.append", "path" to "log.md", "content" to "first line")
+        assertTrue(files.owns(scope, RelativePath.of("log.md")), "a file the append created is its own")
+        f.ok("workspace.write", "path" to "made/deep/a.txt", "content" to "x")
+        f.put("made/deep/b.txt", "written by a program the task ran")
+        assertTrue(files.owns(scope, RelativePath.of("made/deep/b.txt")), "a folder it made holds its own files")
+        f.ok("workspace.make_folder", "path" to "empty")
+        assertTrue(files.owns(scope, RelativePath.of("empty/x.txt")))
+        assertFalse(files.owns(scope, RelativePath.of("madeup.txt")))
+        assertFalse(files.owns("task:other", RelativePath.of("log.md")), "another objective does not own it")
     }
 }

@@ -134,6 +134,8 @@ class OperatorToolDependencies(
     val searcher: WebSearcher = WikipediaSearch(web),
     /** The files each objective's own work wrote: a script may replace those, and only those ([TaskFiles]). */
     val taskFiles: TaskFiles = TaskFiles(),
+    /** The Termux jobs and files of objectives, stopped and removed when an objective is stopped or ends ([TermuxLeftovers]). */
+    val termuxLeftovers: TermuxLeftovers = TermuxLeftovers(),
 )
 
 /**

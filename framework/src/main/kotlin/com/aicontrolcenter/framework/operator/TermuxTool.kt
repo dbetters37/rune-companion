@@ -20,8 +20,8 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
     "termux.run", "Run a Termux command",
     "Runs a bash command in the Termux app and returns its output: for Python, Node or shell. With \"project\" (a workspace " +
         "folder; \".\" = top-level files) the files are copied into Termux, the command runs there and changed text files are " +
-        "copied back; without it, it runs in Termux's home. \"background\": true starts a long job and returns its id; pass " +
-        "\"job\" later for its output. Needs Termux set up by the owner. Texts, calls and email (termux-sms-send, " +
+        "copied back (only files this objective wrote); without it, it runs in Termux's home. \"background\": true starts a long " +
+        "job and returns its id; pass \"job\" later: it waits up to timeout_ms for news. Needs Termux set up by the owner. Texts, calls and email (termux-sms-send, " +
         "termux-telephony-call, mail programs) wait for the owner's yes. Blocked in local-only mode (it can use the internet). " +
         "A failed command is refused if repeated while nothing changed.",
     objectSchema {
@@ -50,7 +50,6 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         val limits = ScriptTools.limits(d, args)
         val project = if (args.has("project")) args.path("project") else null
         val background = args.bool("background", false)
-        if (background && project == null) throw ToolCallRejected("A background job needs \"project\": the workspace folder it runs in (\".\" for the top level).")
         // Owner's report of 5 December 2026: the same failing command is not run again while nothing changed: no other Termux
         // command ran in the task and nothing changed the workspace (an edit to the program lifts it, WP-C).
         val task = FailedCommands.taskOf(context)
@@ -67,7 +66,7 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
                 val hint = WorkspaceHints.similarNames(d.workspace, project, DocResult.NotFound(project.value))
                 return assessment(summary, failing("There is no workspace folder ${q(project.value)}.$hint Write the files there first, or pass \".\" for the top level."), dataGoesTo = GOES_TO)
             }
-            projects.localFiles(project)
+            projects.localFiles(scope, project)
         } else {
             null
         }
@@ -76,21 +75,24 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         val ownerAsks = d.settings().askBeforeEachShellCommand
         val programs = runCatching { ShellCommands.read(command, ShellCommands.Places(emptyList(), RelativePath.ROOT), everyWord = false).programs.map { it.name } }
             .getOrDefault(emptyList())
-        val message = OwnerAskRules.forCommand(programs, command) ?: files?.let { projects.askFor(it) }
+        val message = OwnerAskRules.forCommand(programs, command)
+            ?: OwnerAskRules.forFile(command)?.let { it.copy(reason = "the command ${it.reason}") }
+            ?: files?.let { projects.askFor(it.files) }
         val ask = message?.ask ?: if (ownerAsks) OwnerAsk.OWNER_SETTING else null
         val risk = if (ask != null) RiskLevel.CONSEQUENTIAL else spec.risk
-        val fingerprint = files?.let { projects.fingerprint(it) }
+        val fingerprint = files?.let { projects.fingerprint(it.files) }
         val details = listOfNotNull(
             "Command: ${q(command)}",
             project?.let {
-                "Files: ${OperatorText.count(files!!.size, "file")} of ${OperatorText.path(it)} are copied into a folder of Termux's own home first, " +
-                    "and new or changed small text files are copied back into ${OperatorText.path(it)} after it ran."
+                "Files: ${OperatorText.count(files!!.files.size, "file")} of ${OperatorText.path(it)} that this objective wrote are copied into a folder of " +
+                    "Termux's own home first, and new or changed small text files are copied back into ${OperatorText.path(it)} after it ran" +
+                    (if (files.notOwned > 0) "; ${OperatorText.count(files.notOwned, "other file")} there (yours, or another objective's) are not copied." else ".")
             },
             if (background) "It runs in the background until it ends; this app does not wait for it."
             else "Time limit: ${limits.timeoutMs / 1000} s. This app stops waiting then" +
                 (if (project != null) ", and the command is stopped." else ", but Termux keeps running the command, and anything it started in the background, until they end."),
             "It runs with everything Termux can reach: its own files, its installed programs, and shared storage if you allowed Termux that. " +
-                "It cannot read this app's own data.",
+                "It cannot read this app's own data, only the copies named here.",
             "It can use the internet: whatever it can read, it can send anywhere.",
         ) + listOfNotNull(message?.let { "Asked because ${it.reason}." })
         return assessment(
@@ -100,7 +102,7 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
             prepared = prepared(check = {
                 when {
                     d.termux.availability() != TermuxAvailability.READY -> "Termux is no longer available"
-                    project != null && projects.fingerprint(projects.localFiles(project)) != fingerprint -> "the files of ${OperatorText.path(project)} changed"
+                    project != null && projects.fingerprint(projects.localFiles(scope, project).files) != fingerprint -> "the files of ${OperatorText.path(project)} changed"
                     else -> null
                 }
             }) { ctx ->
@@ -110,10 +112,10 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
                         (project?.let { ", with a copy of ${OperatorText.path(it)}" } ?: ""),
                     OperatorEgress.toApp(TERMUX_PACKAGE, "a command run in Termux, which can use the network"),
                 )
-                if (project == null) {
+                if (project == null && !background) {
                     val outcome = d.termux.run(command, limits)
                     d.failedCommands.ended(failedScope, key, outcome, countAndMark(failedScope), limits.timeoutMs, d.clock.now())
-                    ScriptTools.deniedFirst(outcome, withHint(ScriptTools.answer(outcome), outcome))
+                    ScriptTools.deniedFirst(outcome, withHint(ScriptTools.answer(outcome), outcome, project = false))
                 } else {
                     val report = projects.run(scope, project, command, limits, background)
                     report.outcome?.let { d.failedCommands.ended(failedScope, key, it, countAndMark(failedScope), limits.timeoutMs, d.clock.now()) }
@@ -154,15 +156,19 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         return mark(scope)
     }
 
-    private fun withHint(answer: ToolOutcome, outcome: CommandOutcome): ToolOutcome {
+    /**
+     * [answer] with the app's hint for a missing program (or, without a project, a missing file) after the program's own
+     * output, under [NOTE]: the no-progress guard reads the program's output, not the app's hint ([com.aicontrolcenter.framework.agents.NoProgress]).
+     */
+    private fun withHint(answer: ToolOutcome, outcome: CommandOutcome, project: Boolean): ToolOutcome {
         if (outcome !is CommandOutcome.Finished || outcome.exitCode == 0) return answer
         val said = outcome.stderr + "\n" + outcome.stdout
         val hint = when {
             said.contains("command not found", ignoreCase = true) -> NOT_INSTALLED_HINT
-            NO_FILE.any { said.contains(it, ignoreCase = true) } -> NO_PROJECT_HINT
+            !project && NO_FILE.any { said.contains(it, ignoreCase = true) } -> NO_PROJECT_HINT
             else -> return answer
         }
-        return answer.copy(content = answer.content + "\n" + hint)
+        return answer.copy(content = answer.content + "\n" + NOTE + "\n" + hint)
     }
 
     private fun answer(report: TermuxProjects.Report, project: RelativePath?, timeoutMs: Long): ToolOutcome {
@@ -175,7 +181,9 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
                         "Started the background job ${q(id)} in Termux (~/${report.folder}). It runs on when this app stops waiting. " +
                             "See its output with termux_run {\"job\": \"$id\"}."
                     } else {
-                        "The job ${q(id)} is still running.\n--- output so far (the end) ---\n${log.ifEmpty { "(none)" }}"
+                        // How long it has run: a job that runs on is not the same answer again (the stuck-loop guard).
+                        val ran = report.jobElapsedMs?.let { " (for ${it / 1000} s; this check waited up to ${timeoutMs.coerceAtMost(TermuxProjects.MAX_JOB_WAIT_MS) / 1000} s for news)" }.orEmpty()
+                        "The job ${q(id)} is still running$ran.\n--- output so far (the end) ---\n${log.ifEmpty { "(none)" }}"
                     }
                     return ToolOutcome.success(text + copied(report), buildJsonObject { put("job", id); put("running", true) })
                 }
@@ -184,20 +192,14 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
             }
         }
         val outcome = report.outcome ?: return ToolOutcome.failure((report.problem ?: "Nothing ran.") + copied(report))
-        val base = ScriptTools.deniedFirst(outcome, ScriptTools.answer(outcome)).let { a ->
-            if (outcome is CommandOutcome.Finished && outcome.exitCode != 0 && (outcome.stderr + outcome.stdout).contains("command not found", ignoreCase = true)) {
-                a.copy(content = a.content + "\n" + NOT_INSTALLED_HINT)
-            } else {
-                a
-            }
-        }
+        val base = ScriptTools.deniedFirst(outcome, ScriptTools.answer(outcome))
         val stopped = if (outcome is CommandOutcome.Finished && outcome.exitCode == 124 && report.jobId == null) {
             "\nExit code 124: the command was stopped at its time limit of ${timeoutMs / 1000} s. For long work start it with \"background\": true."
         } else {
             ""
         }
         val text = base.content + stopped + "\n--- files ---\n" + listOfNotNull(where, report.problem).joinToString(" ") + copied(report)
-        return base.copy(content = text.trimEnd())
+        return withHint(base.copy(content = text.trimEnd()), outcome, project = true)
     }
 
     private fun copied(report: TermuxProjects.Report): String = buildString {
@@ -205,6 +207,10 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         if (report.notPushed.isNotEmpty()) append("\nNot copied to Termux: ").append(report.notPushed.take(10).joinToString("; ")).append('.')
         if (report.pulled.isNotEmpty()) append("\nCopied back to the workspace: ").append(names(report.pulled)).append('.')
         if (report.notPulled.isNotEmpty()) append("\nNot copied back: ").append(report.notPulled.take(10).joinToString("; ")).append('.')
+        if (report.notOwned > 0) {
+            append("\nNot copied to Termux: ").append(OperatorText.count(report.notOwned, "file")).append(" this objective did not write ")
+                .append("(write a copy into the project folder if the program needs one).")
+        }
         if (report.outcome != null && report.pulled.isEmpty() && report.notPulled.isEmpty() && report.problem == null) append("\nNo file changed in Termux.")
     }
 
@@ -226,8 +232,11 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
 
         val NO_FILE = listOf("No such file", "can't open file", "cannot open file")
 
+        /** Opens the app's own hint after a command's output. */
+        const val NOTE = "--- note ---"
+
         const val NOT_INSTALLED_HINT = "A program is missing in Termux. Install it once, e.g. termux_run {\"command\": \"pkg install -y python\", " +
-            "\"project\": \".\", \"background\": true} (nodejs for Node), then check that job until it ended."
+            "\"background\": true} (nodejs for Node), then check that job until it ended."
 
         const val NO_PROJECT_HINT = "Termux does not see the workspace: pass \"project\" (the workspace folder with the files, " +
             "\".\" for the top level) to run on a copy of it."

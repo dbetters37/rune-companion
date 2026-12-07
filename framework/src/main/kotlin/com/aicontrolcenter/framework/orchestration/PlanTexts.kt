@@ -14,8 +14,8 @@ internal object PlanTexts {
     /** Opens that list. */
     const val FILES_INTRO = "Written by the app from the workspace and this objective's records:"
 
-    /** The most lines the list has. */
-    const val MAX_FILE_LINES = 20
+    /** The most lines the list has (review of 7 December 2026: 20 long lines were up to about 700 tokens on every work call). */
+    const val MAX_FILE_LINES = 8
 
     /** Opens the recovery brief. */
     const val RECOVER_INTRO = "A task of the plan failed for good. Plan at most 2 new tasks that get its work done another way, " +

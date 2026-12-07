@@ -67,7 +67,7 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
             val last = reviewed.reviews.lastOrNull()
             // Only a state seen by an earlier round counts (this round may be tried again after a wait).
             val before = reviewedStates[reviewed.id]?.takeIf { it.first < reviewed.reviews.size }?.second
-            if (last?.decision == ReviewDecision.REVISE && before != null && ReviewProgress.unchanged(before, now)) {
+            if (last?.decision == ReviewDecision.REVISE && before != null && ReviewProgress.unchanged(before, now, last.issues + last.summary)) {
                 return usedWithConcerns(rt, review, reviewed, last, "nothing changed after the last review asked for changes")
             }
             reviewedStates[reviewed.id] = reviewed.reviews.size to now
@@ -115,7 +115,11 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
                 .map { SourceResult(it, authorName(it.assignee)) }
             val others = plan.filter { it.id != reviewed.id }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
             // A small window gets a smaller excerpt of the same files.
-            val evidence = if (ready.onPhone) ReviewEvidence.gather(ctx.workspace, reviewed, messages, ReviewEvidence.ON_PHONE_CHARS, ran) else gathered
+            // Files the author only read go to a reviewer on the same model only: another provider never got them from the author.
+            val withRead = same.isNotEmpty()
+            val evidence = if (ready.onPhone || withRead) {
+                ReviewEvidence.gather(ctx.workspace, reviewed, messages, if (ready.onPhone) ReviewEvidence.ON_PHONE_CHARS else ReviewEvidence.OFF_PHONE_CHARS, ran, withRead)
+            } else gathered
             ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes, inputs, others, evidence?.text)
         } else null
         val brief = when (kind) {

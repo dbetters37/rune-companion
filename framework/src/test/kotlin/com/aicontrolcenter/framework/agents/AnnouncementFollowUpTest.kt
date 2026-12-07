@@ -12,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * A reply that only announces the work, or writes a tool call as text, is not taken as the answer (WP-B, design A10): the
@@ -37,6 +38,15 @@ class AnnouncementFollowUpTest {
         assertNull(Announcements.followUp("I will " + "explain at length. ".repeat(40), names), "a long reply is an answer")
         assertNull(Announcements.followUp("{\"name\": \"Alice\", \"arguments\": \"none\"}", names), "JSON that names no tool is data")
         assertNull(Announcements.followUp("I will now save it.", emptyList()), "nothing to do it with")
+        // Review of 7 December 2026: a full answer that shows how to run the program is not a call written as text.
+        val answer = "I wrote count.js. It reads data.csv, skips the header and empty lines, and prints the total of the second column. " +
+            "It handles a missing file with a clear message and treats commas inside quotes correctly. The total for the sample is 42.\n\n" +
+            "It also writes the per-month totals to totals.csv, one row per month, sorted by month, so they can be charted later. " +
+            "How to run it:\n```\nworkspace_write({\"path\": \"data.csv\", \"content\": \"...\"})\n```\nThen run count.js again whenever data.csv changes."
+        assertTrue(answer.length > Announcements.MAX_CHARS)
+        assertNull(Announcements.followUp(answer, names))
+        val padded = "OK. " + "workspace_write({\"path\": \"a.md\", \"content\": \"" + "x".repeat(500) + "\"})"
+        assertEquals(Announcements.TEXT_CALL, Announcements.followUp(padded, names), "a long reply that is only a call still is one")
     }
 
     private suspend fun run(follow: Boolean, script: (Int) -> ScriptStep): Pair<AgentRunResult, ScriptedLlmClient> {

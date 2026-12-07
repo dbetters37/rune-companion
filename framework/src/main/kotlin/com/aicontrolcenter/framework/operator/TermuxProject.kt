@@ -8,6 +8,7 @@ import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.operator.Workspace
 import com.aicontrolcenter.framework.operator.OperatorText.q
 import com.aicontrolcenter.framework.operator.OperatorText.size
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.util.Base64
 
@@ -17,22 +18,26 @@ import java.util.Base64
  *
  *  1. Before a run, the app copies the project's files (a workspace folder; "." is the top level, its files only) that
  *     changed since it last copied them into `~/aicc/<objective>/<project>` in Termux's own home, through Termux's
- *     official RUN_COMMAND intent, as base64 on standard input ([TermuxScripts.push]). Files it copied before and that
- *     are gone from the workspace are removed there.
+ *     official RUN_COMMAND intent, as base64 on standard input ([TermuxScripts.push]; a large file in parts, each call
+ *     well under the intent's limit). Only files this objective wrote, or that are in a folder it made ([TaskFiles.owns]),
+ *     are copied: the owner's own files and other objectives' never reach Termux, which can use the internet (review of
+ *     7 December 2026). Files it copied before and that are gone from the workspace are removed there. The first copy in
+ *     this process starts from a clean folder: what Termux holds from before is not known to be current.
  *  2. The command runs in that folder ([TermuxScripts.run]), under `timeout`, its standard input closed.
  *  3. Then the app lists the folder ([TermuxScripts.manifest]: path, size, SHA-256, never following a link) and copies
- *     the files that are new or changed, small and text, back into the same workspace folder ([TermuxScripts.fetch]),
- *     each checked against its SHA-256, through [Workspace.write] (its limits apply, and a replaced file is kept in the
- *     workspace trash). Larger or binary files are listed, not copied.
+ *     the files that are new or changed, small and text, back into the same workspace folder ([TermuxScripts.fetch],
+ *     large ones in byte ranges), each checked against its SHA-256, through [Workspace.write] (its limits apply, and a
+ *     replaced file is kept in the workspace trash). A file of the workspace this objective did not write is never
+ *     replaced. Larger or binary files are listed, not copied.
  *
  * Nothing is written outside the project folder on either side: workspace paths are [RelativePath]s inside the
  * project, and on Termux's side every path is quoted and any symbolic link on the way into the folder is removed before
- * a write and refused for a read. The boundary that protects this app's data is Android's: Termux is another app, so
- * what runs there runs as another Linux user and cannot read this app's private files, whatever it does.
+ * a write and refused for a read. Termux is another app: what runs there runs as another Linux user and cannot read this
+ * app's private files, only the copies made here.
  *
- * Long jobs ([start] with background): the command runs detached and writes a log in the folder; [check] reports
- * whether it ended, the end of its log, and copies files back once it has. Kept in memory: after the app restarts, a
- * job's id is unknown (the job itself goes on in Termux).
+ * Long jobs ([run] with background): the command runs detached and writes a log in the folder; [check] waits up to the
+ * call's time limit for the job to end or write more, then reports how it stands, and copies files back once it ended.
+ * Job ids are kept in memory; the jobs of an objective are stopped when it is stopped or ends ([TermuxLeftovers]).
  */
 internal class TermuxProjects(private val d: OperatorToolDependencies, val caps: MirrorCaps = MirrorCaps()) {
     /** Size caps of one run's copies. */
@@ -40,7 +45,10 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
         val maxPushFileBytes: Long = 512L * 1024,
         val maxPushTotalBytes: Long = 1024L * 1024,
         val maxPushFiles: Int = 300,
-        /** Base64 characters per RUN_COMMAND call (the intent's text stays well under Termux's and Android's limits). */
+        /**
+         * Base64 characters per RUN_COMMAND call, either way: the script stays well under the 64,000 characters the
+         * runner takes, and an answer under what Termux hands back. A larger file goes in parts ([pieceBytes]).
+         */
         val maxChunkChars: Int = 40_000,
         val maxPullFileBytes: Long = 256L * 1024,
         val maxPullTotalBytes: Long = 1024L * 1024,
@@ -48,10 +56,16 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
         val maxListed: Int = 500,
         /** How long one of the app's own copy calls may take. */
         val copyTimeoutMs: Long = 30_000,
-    )
+    ) {
+        /** The bytes of one part of a large file: its base64 fills [maxChunkChars]. */
+        val pieceBytes: Int get() = (maxChunkChars / 4 * 3).coerceAtLeast(3)
+    }
 
     /** A file of the project in the workspace: its path inside the project, the full workspace path and its size. */
     data class LocalFile(val rel: String, val path: RelativePath, val sizeBytes: Long, val modifiedAt: Long?)
+
+    /** The project's files this objective may copy ([files]), and how many others are there ([notOwned]: never copied). */
+    data class Listing(val files: List<LocalFile>, val notOwned: Int)
 
     /** What one run, start or check did, for the tool's answer. */
     data class Report(
@@ -65,6 +79,10 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
         val jobId: String? = null,
         val jobLog: String? = null,
         val jobRunning: Boolean? = null,
+        /** How long the job has run, when it is still running. */
+        val jobElapsedMs: Long? = null,
+        /** Files of the project this objective did not write: not copied to Termux. */
+        val notOwned: Int = 0,
     )
 
     private class Mirror {
@@ -72,7 +90,8 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
         val known = HashMap<String, String>()
     }
 
-    private class Job(val id: String, val scope: String, val project: RelativePath, val startedAt: Long)
+    /** A background job: [project] null for one started outside a project (an install), whose files are never copied back. */
+    private class Job(val id: String, val scope: String, val project: RelativePath?, val startedAt: Long)
 
     private val mirrors = object : LinkedHashMap<String, Mirror>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Mirror>?): Boolean = size > 100
@@ -83,9 +102,13 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
     private var jobCount = 0
     private val lock = kotlinx.coroutines.sync.Mutex()
 
-    /** The project folder's files in the workspace, in a stable order: recursive, or the top level's files only for the root. */
-    suspend fun localFiles(project: RelativePath): List<LocalFile> {
+    /**
+     * The project folder's files in the workspace that [scope]'s objective wrote ([TaskFiles.owns]), in a stable order:
+     * recursive, or the top level's files only for the root; and how many others are there, which are never copied.
+     */
+    suspend fun localFiles(scope: String, project: RelativePath): Listing {
         val found = ArrayList<LocalFile>()
+        var others = 0
         val queue = ArrayDeque(listOf(project))
         while (queue.isNotEmpty() && found.size < caps.maxListed) {
             val dir = queue.removeFirst()
@@ -97,12 +120,16 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
                     if (!project.isRoot) queue.addLast(e.path)
                     continue
                 }
+                if (!d.taskFiles.owns(scope, e.path)) {
+                    others++
+                    continue
+                }
                 val rel = if (project.isRoot) e.path.value else e.path.value.removePrefix(project.value + "/")
                 found += LocalFile(rel, e.path, e.sizeBytes ?: 0, e.modifiedAt)
                 if (found.size >= caps.maxListed) break
             }
         }
-        return found.sortedBy { it.rel }
+        return Listing(found.sortedBy { it.rel }, others)
     }
 
     /** A fingerprint of [files] (names, sizes, times): a run approved for one state of the project runs only on that state. */
@@ -111,74 +138,116 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
 
     /**
      * Why running code from the project asks the owner, or null: a text file it would copy names a program that sends a
-     * text, places a call or sends an email ([OwnerAskRules.forCommand]). The command is checked by the tool itself.
+     * text, places a call or sends an email ([OwnerAskRules.forFile]: Termux:API helpers and mail programs, as a command
+     * in a script or a program a script starts). The command itself is checked by the tool.
      */
     suspend fun askFor(files: List<LocalFile>): OwnerAskRules.Asked? {
         for (f in files) {
             if (f.sizeBytes > caps.maxPushFileBytes) continue
             val text = (d.workspace.read(f.path, 0, f.sizeBytes.coerceAtLeast(1)) as? DocResult.Ok)?.value?.bytes
                 ?.let { OperatorText.decodeText(it, cutAtEnd = false) } ?: continue
-            OwnerAskRules.forCommand(emptyList(), text)?.let { asked ->
-                return asked.copy(reason = "the file ${q(f.path.value)} it runs from names a program that sends a text, places a call or shares with another app")
+            OwnerAskRules.forFile(text)?.let { asked ->
+                return asked.copy(reason = "the file ${q(f.path.value)} it runs from ${asked.reason}")
             }
         }
         return null
     }
 
-    /** Runs [command] in [project]'s Termux folder (copies first, copies back after), or starts it as a background job. */
-    suspend fun run(scope: String, project: RelativePath, command: String, limits: CommandLimits, background: Boolean): Report = lock.withLock {
-        val folder = TermuxScripts.folderOf(scope, project)
-        val mirror = mirrors.getOrPut("$scope|${project.value}") { Mirror() }
-        val pushed = push(folder, project, mirror) ?: return@withLock Report(null, folder, problem = lastPushProblem)
-        if (background) {
-            val id = "j${++jobCount}"
-            jobs[id] = Job(id, scope, project, d.clock.now())
-            val outcome = d.termux.run(TermuxScripts.start(folder, id, command), CommandLimits(caps.copyTimeoutMs, 4_000))
-            val started = outcome is CommandOutcome.Finished && outcome.exitCode == 0 && "AICC_STARTED" in outcome.stdout
-            if (!started) jobs.remove(id)
-            return@withLock Report(
-                outcome.takeUnless { started }, folder, pushed.first, pushed.second,
-                problem = if (started) null else setupProblem(outcome, "start the job"), jobId = id.takeIf { started }, jobRunning = started,
-            )
+    /**
+     * Runs [command] in [project]'s Termux folder (copies first, copies back after), or starts it as a background job.
+     * A background job without a project ([project] null: an install) runs in the objective's own folder, with no copies.
+     */
+    suspend fun run(scope: String, project: RelativePath?, command: String, limits: CommandLimits, background: Boolean): Report = lock.withLock {
+        d.termuxLeftovers.used(scope)
+        if (project == null) {
+            check(background) { "A command without a project runs as a plain Termux command." }
+            return@withLock start(scope, null, TermuxScripts.jobsFolderOf(scope), command, emptyList(), emptyList(), 0)
         }
+        val folder = TermuxScripts.folderOf(scope, project)
+        val key = "$scope|${project.value}"
+        val fresh = key !in mirrors
+        val mirror = mirrors.getOrPut(key) { Mirror() }
+        val listing = localFiles(scope, project)
+        val pushed = push(folder, project, listing.files, mirror, fresh) ?: run {
+            // Nothing is known about Termux's copy after a failed copy: the next run starts clean again.
+            mirrors.remove(key)
+            return@withLock Report(null, folder, problem = lastPushProblem, notOwned = listing.notOwned)
+        }
+        if (background) return@withLock start(scope, project, folder, command, pushed.first, pushed.second, listing.notOwned)
         val wait = limits.copy(timeoutMs = limits.timeoutMs + GRACE_MS)
         val outcome = d.termux.run(TermuxScripts.run(folder, command, limits.timeoutMs), wait)
         if (outcome is CommandOutcome.Finished && outcome.exitCode == TermuxScripts.SETUP_FAILED && TermuxScripts.SETUP_MARK in outcome.stderr) {
-            return@withLock Report(null, folder, pushed.first, pushed.second, problem = "The project folder could not be set up in Termux: ${outcome.stderr.take(300).trim()}")
+            return@withLock Report(null, folder, pushed.first, pushed.second, problem = "The project folder could not be set up in Termux: ${outcome.stderr.take(300).trim()}", notOwned = listing.notOwned)
         }
         // A command still running in Termux (this app stopped waiting) may still be writing: nothing is copied back then.
-        if (outcome !is CommandOutcome.Finished) return@withLock Report(outcome, folder, pushed.first, pushed.second)
+        if (outcome !is CommandOutcome.Finished) return@withLock Report(outcome, folder, pushed.first, pushed.second, notOwned = listing.notOwned)
         val (pulled, notPulled, problem) = pull(scope, folder, project, mirror)
-        Report(outcome, folder, pushed.first, pushed.second, pulled, notPulled, problem)
+        Report(outcome, folder, pushed.first, pushed.second, pulled, notPulled, problem, notOwned = listing.notOwned)
     }
 
-    /** Where background job [id] stands: running or ended (with its exit code), the end of its log; files come back once it ended. */
-    suspend fun check(scope: String, id: String, stop: Boolean, limits: CommandLimits): Report = lock.withLock {
-        val job = jobs[id]?.takeIf { it.scope == scope }
-            ?: return@withLock Report(null, "", problem = "There is no job ${q(id)} in this objective (jobs are forgotten when the app restarts).")
-        val folder = TermuxScripts.folderOf(scope, job.project)
-        val outcome = d.termux.run(TermuxScripts.check(folder, id, stop, limits.maxOutputChars), CommandLimits(caps.copyTimeoutMs, limits.maxOutputChars * 2 + 2_000))
+    private suspend fun start(scope: String, project: RelativePath?, folder: String, command: String, pushed: List<String>, notPushed: List<String>, notOwned: Int): Report {
+        val id = "j${++jobCount}"
+        jobs[id] = Job(id, scope, project, d.clock.now())
+        val outcome = d.termux.run(TermuxScripts.start(folder, id, command), CommandLimits(caps.copyTimeoutMs, 4_000))
+        val started = outcome is CommandOutcome.Finished && outcome.exitCode == 0 && "AICC_STARTED" in outcome.stdout
+        if (!started) jobs.remove(id)
+        return Report(
+            outcome.takeUnless { started }, folder, pushed, notPushed,
+            problem = if (started) null else setupProblem(outcome, "start the job"), jobId = id.takeIf { started }, jobRunning = started, notOwned = notOwned,
+        )
+    }
+
+    /**
+     * Where background job [id] stands: running or ended (with its exit code), the end of its log; files come back once it
+     * ended. Unless it is stopped, Termux waits first, up to [limits]' time (at most [MAX_JOB_WAIT_MS]), for the job to end
+     * or write more: a check that finds nothing new has seen that long a silence, and an agent that checks again and again
+     * is not checking faster than the job moves (review of 7 December 2026).
+     */
+    suspend fun check(scope: String, id: String, stop: Boolean, limits: CommandLimits): Report {
+        val job = lock.withLock { jobs[id]?.takeIf { it.scope == scope } }
+            ?: return Report(null, "", problem = "There is no job ${q(id)} in this objective (jobs are forgotten when the app restarts).")
+        val folder = job.project?.let { TermuxScripts.folderOf(scope, it) } ?: TermuxScripts.jobsFolderOf(scope)
+        val waitMs = if (stop) 0L else limits.timeoutMs.coerceIn(0L, MAX_JOB_WAIT_MS)
+        val outcome = d.termux.run(
+            TermuxScripts.check(folder, id, stop, limits.maxOutputChars, waitMs),
+            CommandLimits(caps.copyTimeoutMs + waitMs, limits.maxOutputChars * 2 + 2_000),
+        )
         if (outcome !is CommandOutcome.Finished || outcome.exitCode != 0) {
-            return@withLock Report(outcome, folder, problem = setupProblem(outcome, "look at the job"), jobId = id)
+            return Report(outcome, folder, problem = setupProblem(outcome, "look at the job"), jobId = id)
         }
         val status = TermuxScripts.readCheck(outcome.stdout)
-            ?: return@withLock Report(null, folder, problem = "Termux's answer about the job could not be read.", jobId = id)
+            ?: return Report(null, folder, problem = "Termux's answer about the job could not be read.", jobId = id)
         val log = status.log
-        if (status.exitCode == null) return@withLock Report(null, folder, jobId = id, jobLog = log, jobRunning = true)
-        jobs.remove(id)
-        val mirror = mirrors.getOrPut("$scope|${job.project.value}") { Mirror() }
-        val (pulled, notPulled, problem) = pull(scope, folder, job.project, mirror)
-        Report(
-            CommandOutcome.Finished(status.exitCode, log, "", truncated = status.cut, durationMs = d.clock.now() - job.startedAt),
-            folder, pulled = pulled, notPulled = notPulled, problem = problem, jobId = id, jobLog = log, jobRunning = false,
-        )
+        val elapsed = d.clock.now() - job.startedAt
+        if (status.exitCode == null) return Report(null, folder, jobId = id, jobLog = log, jobRunning = true, jobElapsedMs = elapsed)
+        return lock.withLock {
+            jobs.remove(id)
+            val pulled = job.project?.let { project ->
+                val mirror = mirrors.getOrPut("$scope|${project.value}") { Mirror() }
+                pull(scope, folder, project, mirror)
+            } ?: Triple(emptyList(), emptyList(), null)
+            Report(
+                CommandOutcome.Finished(status.exitCode, log, "", truncated = status.cut, durationMs = elapsed),
+                folder, pulled = pulled.first, notPulled = pulled.second, problem = pulled.third, jobId = id, jobLog = log, jobRunning = false,
+            )
+        }
     }
 
     private var lastPushProblem: String? = null
 
-    /** Copies what changed; (copied, not copied) or null when copying failed ([lastPushProblem] says why). */
-    private suspend fun push(folder: String, project: RelativePath, mirror: Mirror): Pair<List<String>, List<String>>? {
-        val files = localFiles(project)
+    /**
+     * Copies what changed of [files]; (copied, not copied) or null when copying failed ([lastPushProblem] says why).
+     * [fresh]: the first copy of this project in this process, which empties Termux's folder first (its tool caches
+     * stay): a file left there from before is not taken for this objective's work when the folder is copied back.
+     */
+    private suspend fun push(folder: String, project: RelativePath, files: List<LocalFile>, mirror: Mirror, fresh: Boolean): Pair<List<String>, List<String>>? {
+        if (fresh) {
+            val outcome = d.termux.run(TermuxScripts.clear(folder, project.isRoot), CommandLimits(caps.copyTimeoutMs, 4_000))
+            if (outcome !is CommandOutcome.Finished || outcome.exitCode != 0) {
+                lastPushProblem = setupProblem(outcome, "prepare the project's folder in Termux")
+                return null
+            }
+        }
         val notCopied = ArrayList<String>()
         val wanted = ArrayList<Pair<LocalFile, ByteArray>>()
         var total = 0L
@@ -198,20 +267,31 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
         }
         val present = files.mapTo(HashSet()) { it.rel }
         val removed = mirror.known.keys.filter { it !in present }.sorted()
-        for (batch in TermuxScripts.batches(wanted.map { (f, b) -> f.rel to b }, caps.maxChunkChars)) {
-            val script = TermuxScripts.push(folder, batch, emptyList())
-            val outcome = d.termux.run(script, CommandLimits(caps.copyTimeoutMs, 4_000))
-            if (outcome !is CommandOutcome.Finished || outcome.exitCode != 0) {
-                lastPushProblem = setupProblem(outcome, "copy the project's files to Termux")
-                return null
-            }
+        val (small, large) = wanted.partition { it.second.size <= caps.pieceBytes }
+        for (batch in TermuxScripts.batches(small.map { (f, b) -> f.rel to b }, caps.maxChunkChars)) {
+            if (!send(TermuxScripts.push(folder, batch, emptyList()))) return null
             for ((rel, bytes) in batch) mirror.known[rel] = WorkspaceStates.sha256(bytes)
+        }
+        // A large file goes in parts, each decoded on its own and added to a temporary file, which then takes its place.
+        for ((f, bytes) in large) {
+            val pieces = (bytes.indices step caps.pieceBytes).map { bytes.copyOfRange(it, minOf(bytes.size, it + caps.pieceBytes)) }
+            for ((i, piece) in pieces.withIndex()) {
+                if (!send(TermuxScripts.pushPart(folder, f.rel, piece, first = i == 0, last = i == pieces.lastIndex))) return null
+            }
+            mirror.known[f.rel] = WorkspaceStates.sha256(bytes)
         }
         if (removed.isNotEmpty()) {
             val outcome = d.termux.run(TermuxScripts.push(folder, emptyList(), removed), CommandLimits(caps.copyTimeoutMs, 4_000))
             if (outcome is CommandOutcome.Finished && outcome.exitCode == 0) removed.forEach { mirror.known.remove(it) }
         }
         return wanted.map { it.first.path.value } to notCopied
+    }
+
+    private suspend fun send(script: String): Boolean {
+        val outcome = d.termux.run(script, CommandLimits(caps.copyTimeoutMs, 4_000))
+        if (outcome is CommandOutcome.Finished && outcome.exitCode == 0) return true
+        lastPushProblem = setupProblem(outcome, "copy the project's files to Termux")
+        return false
     }
 
     /** Lists the folder in Termux and copies new or changed small text files back: (copied, not copied, problem). */
@@ -243,9 +323,16 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
         }
         if (manifest.more) notCopied += "(more than ${caps.maxListed} files in the folder; the rest were not looked at)"
         val copied = ArrayList<String>()
-        for (batch in TermuxScripts.fetchBatches(candidates, caps.maxChunkChars)) {
-            val answer = d.termux.run(TermuxScripts.fetch(folder, batch.map { it.rel }), CommandLimits(caps.copyTimeoutMs, caps.maxChunkChars * 2 + 10_000))
-            val got = (answer as? CommandOutcome.Finished)?.takeIf { it.exitCode == 0 }?.let { TermuxScripts.readFetched(it.stdout) }.orEmpty()
+        val (small, large) = candidates.partition { it.sizeBytes <= caps.pieceBytes }
+        // Small files in batches; a large one alone, in byte ranges, so that no answer is cut.
+        val groups = TermuxScripts.fetchBatches(small, caps.maxChunkChars).map { it to false } + large.map { listOf(it) to true }
+        for ((batch, inParts) in groups) {
+            val got = if (inParts) {
+                fetchInParts(folder, batch.single())?.let { mapOf(batch.single().rel to it) }.orEmpty()
+            } else {
+                val answer = d.termux.run(TermuxScripts.fetch(folder, batch.map { it.rel }), CommandLimits(caps.copyTimeoutMs, caps.maxChunkChars * 2 + 10_000))
+                (answer as? CommandOutcome.Finished)?.takeIf { it.exitCode == 0 }?.let { TermuxScripts.readFetched(it.stdout) }.orEmpty()
+            }
             for (e in batch) {
                 val target = targetOf(project, e.rel)!!
                 val bytes = got[e.rel]
@@ -261,6 +348,11 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
                             notCopied += "${target.value} (a folder of that name is in the workspace)"
                             continue
                         }
+                        // The owner's files, and other objectives', are never replaced from Termux (review of 7 December 2026).
+                        if (exists != null && !d.taskFiles.owns(scope, target)) {
+                            notCopied += "${target.value} (the workspace file of that name was not written by this objective; it was left as it is)"
+                            continue
+                        }
                         when (val w = d.workspace.write(target, bytes, overwrite = exists != null)) {
                             is DocResult.Ok -> {
                                 copied += target.value
@@ -274,6 +366,20 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
             }
         }
         return Triple(copied, notCopied, null)
+    }
+
+    /** [e]'s bytes, fetched in parts of [MirrorCaps.pieceBytes], or null when a part could not be read. */
+    private suspend fun fetchInParts(folder: String, e: TermuxScripts.Entry): ByteArray? {
+        val out = java.io.ByteArrayOutputStream(e.sizeBytes.toInt())
+        var offset = 0L
+        while (offset < e.sizeBytes) {
+            val answer = d.termux.run(TermuxScripts.fetchPart(folder, e.rel, offset, caps.pieceBytes), CommandLimits(caps.copyTimeoutMs, caps.maxChunkChars * 2 + 10_000))
+            val part = (answer as? CommandOutcome.Finished)?.takeIf { it.exitCode == 0 }?.let { TermuxScripts.readFetched(it.stdout)[e.rel] } ?: return null
+            if (part.isEmpty()) return null
+            out.write(part)
+            offset += part.size
+        }
+        return out.toByteArray()
     }
 
     private fun targetOf(project: RelativePath, rel: String): RelativePath? {
@@ -298,6 +404,9 @@ internal class TermuxProjects(private val d: OperatorToolDependencies, val caps:
 
         /** Extra time the app waits beyond the command's own limit (Termux's start-up, the `timeout` grace). */
         const val GRACE_MS = 8_000L
+
+        /** The longest a job check waits in Termux for the job to end or write more (the tool's own longest time limit). */
+        const val MAX_JOB_WAIT_MS = 55_000L
     }
 }
 
@@ -327,10 +436,14 @@ internal object TermuxScripts {
     private fun b64Line(text: String): String = Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
 
     /** `aicc/<objective>/<project>` under Termux's home; "_top" stands for the workspace's top level. */
-    fun folderOf(scope: String, project: RelativePath): String {
-        val objective = scope.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "_" }
-        return "aicc/$objective/" + if (project.isRoot) "_top" else project.value
-    }
+    fun folderOf(scope: String, project: RelativePath): String =
+        objectiveFolderOf(scope) + "/" + if (project.isRoot) "_top" else project.value
+
+    /** `aicc/<objective>`: everything of one objective in Termux. */
+    fun objectiveFolderOf(scope: String): String = "aicc/" + scope.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "_" }
+
+    /** Where a background job started without a project runs (an install): nothing is copied there or back. */
+    fun jobsFolderOf(scope: String): String = objectiveFolderOf(scope) + "/_jobs"
 
     /**
      * Shell functions: [aicc_safe] removes any symbolic link on the way to a path (so a write lands inside the folder),
@@ -339,6 +452,7 @@ internal object TermuxScripts {
     private val FUNCTIONS = """
         aicc_safe() { local acc="" part; local IFS=/; set -f; for part in ${'$'}1; do acc="${'$'}{acc:+${'$'}acc/}${'$'}part"; if [ -L "${'$'}acc" ]; then rm -f -- "${'$'}acc"; fi; done; set +f; }
         aicc_nolink() { local acc="" part; local IFS=/; set -f; for part in ${'$'}1; do acc="${'$'}{acc:+${'$'}acc/}${'$'}part"; if [ -L "${'$'}acc" ]; then set +f; return 1; fi; done; set +f; return 0; }
+        aicc_kill() { local c; for c in ${'$'}(pgrep -P "${'$'}1" 2>/dev/null); do aicc_kill "${'$'}c"; done; kill -TERM "${'$'}1" 2>/dev/null; }
     """.trimIndent()
 
     /** Goes into the folder (made when missing, links on the way removed), or ends with [SETUP_FAILED]. */
@@ -362,6 +476,32 @@ internal object TermuxScripts {
         appendLine("echo AICC_OK")
     }
 
+    /** Removes the folder's files (and links), keeping tool caches and the app's own job records ([TermuxProjects.SKIPPED_FOLDERS]). */
+    fun clear(folder: String, topOnly: Boolean): String = buildString {
+        appendLine(FUNCTIONS)
+        appendLine(enter(folder))
+        val prune = TermuxProjects.SKIPPED_FOLDERS.joinToString(" -o ") { "-name ${sq(it)}" }
+        val depth = if (topOnly) "-maxdepth 1 " else ""
+        appendLine("find . -mindepth 1 $depth\\( $prune \\) -prune -o \\( -type f -o -type l \\) -exec rm -f -- {} + 2>/dev/null")
+        appendLine("echo AICC_OK")
+    }
+
+    /** One part of a large file [rel]: the [first] starts a temporary file, each adds to it, the [last] puts it in place. */
+    fun pushPart(folder: String, rel: String, bytes: ByteArray, first: Boolean, last: Boolean): String = buildString {
+        appendLine(FUNCTIONS)
+        appendLine(enter(folder))
+        appendLine("set -e")
+        appendLine("base64 -d ${if (first) ">" else ">>"} .aicc/part.tmp <<'$END'")
+        append(b64(bytes)).append('\n')
+        appendLine(END)
+        if (last) {
+            appendLine("aicc_safe ${sq(rel)}")
+            rel.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }?.let { appendLine("mkdir -p ${sq(it)}") }
+            appendLine("rm -f -- ${sq(rel)}; mv -f .aicc/part.tmp ${sq(rel)}")
+        }
+        appendLine("echo AICC_OK")
+    }
+
     /** Runs [command] from a file in the folder, its input closed, stopped after [timeoutMs] when `timeout` is there. */
     fun run(folder: String, command: String, timeoutMs: Long): String = buildString {
         appendLine(FUNCTIONS)
@@ -382,11 +522,19 @@ internal object TermuxScripts {
         appendLine("echo AICC_STARTED")
     }
 
-    /** Reports job [id]: "AICC_JOB running" or "AICC_JOB ended <code>", then the last [tailChars] characters of its log, base64. */
-    fun check(folder: String, id: String, stop: Boolean, tailChars: Int): String = buildString {
+    /**
+     * Reports job [id]: "AICC_JOB running" or "AICC_JOB ended <code>", then the last [tailChars] characters of its log,
+     * base64. It first waits up to [waitMs], a second at a time, while the job runs and its log does not grow.
+     */
+    fun check(folder: String, id: String, stop: Boolean, tailChars: Int, waitMs: Long = 0): String = buildString {
         appendLine(FUNCTIONS)
         appendLine("cd \"${'$'}HOME\" && aicc_nolink ${sq(folder)} && cd ${sq(folder)} || { echo $SETUP_MARK >&2; exit $SETUP_FAILED; }")
-        if (stop) appendLine("if [ ! -f .aicc/$id.exit ] && [ -f .aicc/$id.pid ]; then p=${'$'}(cat .aicc/$id.pid); pkill -TERM -P \"${'$'}p\" 2>/dev/null; kill -TERM \"${'$'}p\" 2>/dev/null; sleep 1; [ -f .aicc/$id.exit ] || echo 143 > .aicc/$id.exit; fi")
+        if (stop) appendLine("if [ ! -f .aicc/$id.exit ] && [ -f .aicc/$id.pid ]; then aicc_kill \"${'$'}(cat .aicc/$id.pid)\"; sleep 1; [ -f .aicc/$id.exit ] || echo 143 > .aicc/$id.exit; fi")
+        val seconds = waitMs / 1000
+        if (!stop && seconds > 0) {
+            appendLine("s0=${'$'}(stat -c %s .aicc/$id.log 2>/dev/null || echo 0); n=0")
+            appendLine("while [ ${'$'}n -lt $seconds ] && [ ! -f .aicc/$id.exit ] && [ -f .aicc/$id.pid ] && kill -0 \"${'$'}(cat .aicc/$id.pid)\" 2>/dev/null && [ \"${'$'}(stat -c %s .aicc/$id.log 2>/dev/null || echo 0)\" = \"${'$'}s0\" ]; do sleep 1; n=${'$'}((n+1)); done")
+        }
         appendLine("if [ -f .aicc/$id.exit ]; then echo \"AICC_JOB ended ${'$'}(cat .aicc/$id.exit)\"; elif [ -f .aicc/$id.pid ] && kill -0 \"${'$'}(cat .aicc/$id.pid)\" 2>/dev/null; then echo 'AICC_JOB running'; else echo 'AICC_JOB ended -1'; fi")
         appendLine("s=${'$'}(stat -c %s .aicc/$id.log 2>/dev/null || echo 0); echo \"AICC_LOGSIZE ${'$'}s\"")
         appendLine("tail -c $tailChars .aicc/$id.log 2>/dev/null | base64 -w0; echo")
@@ -416,6 +564,29 @@ internal object TermuxScripts {
             appendLine("if aicc_nolink ${sq(rel)} && [ -f ${sq(rel)} ]; then echo 'B $name'; base64 -w0 < ${sq(rel)}; echo; else echo 'X $name'; fi")
         }
         appendLine("echo END")
+    }
+
+    /** Prints [length] bytes of [rel] from [offset] as [fetch] prints a whole file. */
+    fun fetchPart(folder: String, rel: String, offset: Long, length: Int): String = buildString {
+        appendLine(FUNCTIONS)
+        appendLine("cd \"${'$'}HOME\" && aicc_nolink ${sq(folder)} && cd ${sq(folder)} || { echo AICC_NONE; exit 0; }")
+        val name = b64Line(rel)
+        appendLine("if aicc_nolink ${sq(rel)} && [ -f ${sq(rel)} ]; then echo 'B $name'; tail -c +${offset + 1} ${sq(rel)} | head -c $length | base64 -w0; echo; else echo 'X $name'; fi")
+        appendLine("echo END")
+    }
+
+    /**
+     * Stops every background job of the objective whose folder is [objectiveFolder] (by the pid files its jobs left, so
+     * also jobs this app no longer remembers), with what they started; with [remove], deletes the folder too.
+     */
+    fun stopAll(objectiveFolder: String, remove: Boolean): String = buildString {
+        appendLine(FUNCTIONS)
+        appendLine("cd \"${'$'}HOME\" && aicc_nolink ${sq(objectiveFolder)} && [ -d ${sq(objectiveFolder)} ] || { echo AICC_OK; exit 0; }")
+        appendLine("find ${sq(objectiveFolder)} -path '*/.aicc/*.pid' -type f 2>/dev/null | while IFS= read -r f; do")
+        appendLine("  e=\"${'$'}{f%.pid}.exit\"; if [ ! -f \"${'$'}e\" ]; then aicc_kill \"${'$'}(cat \"${'$'}f\")\"; echo 143 > \"${'$'}e\"; fi")
+        appendLine("done")
+        if (remove) appendLine("rm -rf -- ${sq(objectiveFolder)}")
+        appendLine("echo AICC_OK")
     }
 
     private fun writeCommand(out: StringBuilder, file: String, command: String) {
@@ -493,5 +664,60 @@ internal object TermuxScripts {
         val log = runCatching { String(Base64.getDecoder().decode(encoded), Charsets.UTF_8) }.getOrDefault("")
         val code = if (state == "running") null else state.removePrefix("ended").trim().toIntOrNull() ?: -1
         return JobStatus(code, log, cut = size > log.toByteArray().size)
+    }
+}
+
+/**
+ * What objectives leave in Termux (review of 7 December 2026): background jobs that would run on with the internet after
+ * the owner stopped the work, and copies of the objective's files. [stopped] stops an objective's jobs when it is stopped
+ * (paused, cancelled) and, once it has ended, removes its folder `~/aicc/<objective>` too. Jobs are found by the pid
+ * files they left in Termux, so also jobs started before the app restarted, once the objective used Termux again since.
+ * Only objectives that used Termux in this process are looked at: nothing is sent to Termux for the others.
+ */
+class TermuxLeftovers(
+    /** Where [stopLater] runs: off the caller, which may be writing a task. */
+    private val background: kotlinx.coroutines.CoroutineScope =
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+) {
+    private val used: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * What [OperatorTaskHooks] calls when an objective stops or ends: [stopLater] for its scope. It holds only this and
+     * [termux], so nothing of the owner's is reachable through the hooks.
+     */
+    fun onObjectiveStopped(termux: com.aicontrolcenter.core.operator.TermuxRunner): suspend (rootId: String, ended: Boolean) -> Unit =
+        { rootId, ended -> stopLater(TaskFiles.ofObjective(rootId), ended, termux) }
+
+    /** [stopped], in the background; nothing at all when [scope]'s objective did not use Termux in this process. */
+    fun stopLater(scope: String, ended: Boolean, termux: com.aicontrolcenter.core.operator.TermuxRunner) {
+        if (scope !in used) return
+        background.launch {
+            try {
+                stopped(scope, ended, termux)
+            } catch (e: Exception) {
+                com.aicontrolcenter.framework.llm.rethrowIfCancelled(e)
+            }
+        }
+    }
+
+    /** Notes that [scope]'s objective ran something in Termux. */
+    fun used(scope: String) {
+        used += scope
+    }
+
+    /** Whether [scope]'s objective ran something in Termux in this process (and its folder was not removed since). */
+    fun hasUsed(scope: String): Boolean = scope in used
+
+    /**
+     * Stops the background jobs of [scope]'s objective in Termux and, when it [ended], removes its folder there. Returns
+     * true when Termux did it; false when there was nothing to do or Termux could not be reached.
+     */
+    suspend fun stopped(scope: String, ended: Boolean, termux: com.aicontrolcenter.core.operator.TermuxRunner): Boolean {
+        if (scope !in used) return false
+        if (termux.availability() != com.aicontrolcenter.core.operator.TermuxAvailability.READY) return false
+        val outcome = termux.run(TermuxScripts.stopAll(TermuxScripts.objectiveFolderOf(scope), remove = ended), CommandLimits(30_000, 4_000))
+        val done = outcome is CommandOutcome.Finished && outcome.exitCode == 0
+        if (done && ended) used -= scope
+        return done
     }
 }

@@ -320,8 +320,9 @@ internal class ObjectiveDriver(
     /**
      * The failed planned tasks whose recovery is pending: started here when it is due ([PlanningStep.recover]), as a job of
      * the objective like a task's, so the scheduler waits for it. A task gets one recovery, recorded by a message
-     * ([PlanningStep.recoveryId]); a replacement that failed the same way as a task it replaces gets none (a no-progress
-     * guard, not a count), which is recorded the same way, with no model call.
+     * ([PlanningStep.recoveryId]); its replacements are that recovery, so a replacement that fails gets none of its own
+     * (review of 7 December 2026: replacements that failed in other words each got one, and the work fanned out level by
+     * level). That is recorded the same way, with no model call.
      */
     private suspend fun recoveries(rt: ObjectiveRuntime, scope: CoroutineScope, byId: Map<TaskId, TaskRecord>): Set<TaskId> {
         val failed = byId.values.filter {
@@ -334,7 +335,7 @@ internal class ObjectiveDriver(
             when {
                 PlanningStep.recoveryId(task.id) in recorded -> decided += task.id
                 task.id in recoveringNow -> pending += task.id
-                sameAsReplaced(task, byId) -> {
+                PlanningStep.replaced(task.id) != null -> {
                     decided += task.id
                     byId[rt.rootId]?.let { planning.notAgain(it, task) }
                 }
@@ -345,17 +346,6 @@ internal class ObjectiveDriver(
             }
         }
         return pending
-    }
-
-    /** [task] replaces a task (or a chain of them) and failed the same way as one of them. */
-    private fun sameAsReplaced(task: TaskRecord, byId: Map<TaskId, TaskRecord>): Boolean {
-        val reason = task.error ?: return false
-        var original = PlanningStep.replaced(task.id)?.let { byId[it] }
-        while (original != null) {
-            if (original.error?.let { TeamGuards.similar(it, reason) } == true) return true
-            original = PlanningStep.replaced(original.id)?.let { byId[it] }
-        }
-        return false
     }
 
     private fun launchRecovery(rt: ObjectiveRuntime, scope: CoroutineScope, task: TaskRecord) {

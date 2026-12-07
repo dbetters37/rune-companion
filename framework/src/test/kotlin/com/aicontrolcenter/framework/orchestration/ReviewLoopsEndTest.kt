@@ -265,6 +265,49 @@ class ReviewLoopsEndTest {
     }
 
     @Test
+    fun `issues that each say something is missing, or name the same file, are not one concern when they ask for different things`() {
+        // Review of 7 December 2026: both pairs were read as one concern, so the second, new problem was never sent back.
+        assertFalse(SameConcern.same("The usage example is missing.", "Error handling for empty input files is missing."))
+        assertFalse(SameConcern.same("count.js does not handle empty input", "count.js prints the wrong total for the sample input"))
+        assertTrue(SameConcern.same("count.js does not handle empty input", "Empty input still breaks count.js"))
+        assertFalse(SameConcern.repeats(listOf(v(ReviewDecision.REVISE, "The usage example is missing.")), v(ReviewDecision.REVISE, "Error handling for empty input files is missing."), emptyList()))
+    }
+
+    @Test
+    fun `a short addition that answers the reviewer's issue is progress`() {
+        val before = ReviewedState("The venue is in the centre and opens at 9.", "f1", false)
+        val now = before.copy(result = before.result + " Parking is available nearby.")
+        assertFalse(ReviewProgress.unchanged(before, now, listOf("Mention whether parking is available.")), "it answers the issue")
+        assertTrue(ReviewProgress.unchanged(before, before.copy(result = before.result + " As I said, it opens early."), listOf("Mention whether parking is available.")))
+    }
+
+    @Test
+    fun `the reviewer reads only files the task changed or says it saved, and a fifth changed file still counts as a change`() = kotlinx.coroutines.runBlocking {
+        val fx = OperatorFixture()
+        fx.put("diary.txt", "private diary\n")
+        fx.put("notes.txt", "notes the task read\n")
+        (1..5).forEach { fx.put("out/f$it.txt", "v1 $it\n") }
+        fun c(id: String, name: String, vararg a: Pair<String, String>) = ToolCallRequest(id, name, args(*a))
+        val messages = listOf(
+            ChatMessage.assistant("", listOf(c("1", "workspace_read", "path" to "notes.txt")) + (1..5).map { c("w$it", "workspace_write", "path" to "out/f$it.txt") }),
+            ChatMessage.toolResult("1", "workspace_read", "text"),
+        ) + (1..5).map { ChatMessage.toolResult("w$it", "workspace_write", "ok") }
+        val reviewed = com.aicontrolcenter.core.tasks.TaskRecord(
+            id = com.aicontrolcenter.core.TaskId("tsk_e"), rootId = com.aicontrolcenter.core.TaskId("obj"), parentId = null,
+            kind = com.aicontrolcenter.core.tasks.TaskKind.WORK, title = "Write", instructions = "Use notes.txt and diary.txt",
+            completionCriteria = emptyList(), requestedBy = com.aicontrolcenter.core.tasks.TaskRequester.Owner, status = TaskStatus.RUNNING,
+            result = "Wrote five files; I left diary.txt untouched.", createdAt = 1, updatedAt = 1,
+        )
+        val plain = ReviewEvidence.gather(fx.workspace, reviewed, messages, ReviewEvidence.OFF_PHONE_CHARS)
+        assertFalse("private diary" in plain.privateText || "notes the task read" in plain.privateText, plain.privateText)
+        assertTrue("v1 1" in plain.privateText, plain.privateText)
+        val sameModel = ReviewEvidence.gather(fx.workspace, reviewed, messages, ReviewEvidence.OFF_PHONE_CHARS, withRead = true)
+        assertFalse("private diary" in sameModel.privateText, "a file only named is never read")
+        fx.put("out/f5.txt", "v2 5\n")
+        assertTrue(ReviewEvidence.gather(fx.workspace, reviewed, messages, ReviewEvidence.OFF_PHONE_CHARS).fingerprint != plain.fingerprint, "the fifth file is in the fingerprint")
+    }
+
+    @Test
     fun `nothing moved means the same files and no new numbers, names or many new words`() {
         val before = ReviewedState("Notion, Obsidian and Joplin are good note apps.", "f1", false)
         assertTrue(ReviewProgress.unchanged(before, before.copy(result = "Notion, Obsidian and Joplin are good note apps.  ")))

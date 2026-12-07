@@ -58,6 +58,29 @@ class NoProgressGuardTest {
     }
 
     @Test
+    fun `a different failing assert or line of code is a different error, the same line failing again is not`() {
+        // Review of 7 December 2026: with line numbers masked, fixing one assert and failing the next looked like no progress.
+        fun py(line: Int, code: String) = "Exit code 1 after 80 ms.\n--- errors ---\nTraceback (most recent call last):\n" +
+            "  File \"/home/t/test_sum.py\", line $line, in <module>\n    $code\nAssertionError"
+        assertNotEquals(NoProgress.signature("termux_run", py(10, "assert total(1, 2) == 3")), NoProgress.signature("termux_run", py(11, "assert total(2, 2) == 4")))
+        assertEquals(NoProgress.signature("termux_run", py(10, "assert total(1, 2) == 3")), NoProgress.signature("termux_run", py(12, "assert total(1, 2) == 3")))
+        fun node(line: Int, code: String) = "Exit code 1 after 60 ms.\n--- errors ---\n/home/t/check.js:$line\n$code\n        ^\n\nAssertionError [ERR_ASSERTION]: false == true"
+        assertNotEquals(NoProgress.signature("termux_run", node(4, "assert(sum([1]) === 1)")), NoProgress.signature("termux_run", node(5, "assert(sum([]) === 0)")))
+        val js = { line: Int, code: String -> "The script failed at line $line (`$code`): Error: check failed" }
+        assertNotEquals(NoProgress.signature("scripts_run_js", js(3, "check(a)")), NoProgress.signature("scripts_run_js", js(4, "check(b)")))
+    }
+
+    @Test
+    fun `the app's own notes after an error are not part of it`() {
+        val error = "Exit code 127 after 20 ms.\n--- errors ---\nbash: line 1: python: command not found"
+        val noted = "$error\n--- note ---\nA program is missing in Termux. Install it once."
+        assertEquals(NoProgress.signature("termux_run", error), NoProgress.signature("termux_run", noted))
+        assertEquals("bash: line 1: python: command not found", NoProgress.errorLine(noted))
+        val files = "$error\n--- files ---\nCopied back: out.txt (made at 10:42)"
+        assertEquals(NoProgress.signature("termux_run", error), NoProgress.signature("termux_run", files))
+    }
+
+    @Test
     fun `fewer failing tests is a different error - counts in the text are not masked`() {
         val three = NoProgress.signature("termux_run", "Exit code 1 after 900 ms.\n--- output ---\n==== 3 failed, 2 passed in 0.31s ====")
         val two = NoProgress.signature("termux_run", "Exit code 1 after 950 ms.\n--- output ---\n==== 2 failed, 3 passed in 0.29s ====")

@@ -371,6 +371,21 @@ object OwnerAskRules {
     }
 
     /**
+     * Why running code from a file asks, or null (review of 7 December 2026): the file's [text] names a program of
+     * [MESSAGE_PROGRAMS] as a word (a command in a script, or a program a script starts: `subprocess.run(["msmtp", ...])`),
+     * or uses a mail library or an SMTP address. "mail" alone, an everyday word, counts only where a command starts (at
+     * the start of a line, after a pipe, `;`, `&&`, `$(` or a quote) and is given an address, a flag, a variable or `<`. The reason completes "the file ... it runs from ...".
+     */
+    fun forFile(text: String): Asked? {
+        COMMAND_WORD.findAll(text).map { it.value.substringAfterLast('/').lowercase(Locale.ROOT) }
+            .firstOrNull { it != "mail" && it in MESSAGE_PROGRAMS }
+            ?.let { return Asked(OwnerAsk.MESSAGE, "names \"$it\", which sends a text, places a call, sends an email or shares with another app") }
+        if (MAIL_COMMAND.containsMatchIn(text)) return Asked(OwnerAsk.MESSAGE, "runs \"mail\", which sends an email")
+        MAIL_CODE.find(text)?.let { return Asked(OwnerAsk.MESSAGE, "uses \"${it.value.lowercase(Locale.ROOT)}\", which sends email") }
+        return null
+    }
+
+    /**
      * Whether an approval an earlier version raised, for the tool [toolId] with [summary], may still be one of the
      * owner's cases (a message, a payment, a dangerous setting, or a shell command under the owner's own setting).
      * Used at start-up: one that may not be is closed as allowed, the rest are withdrawn as before. When in doubt
@@ -515,6 +530,8 @@ object OwnerAskRules {
     private val NON_LETTER_OR_AMP = Regex("[^\\p{L}\\p{N}&]+")
     private val HUMP = Regex("(?<=\\p{Ll})(?=\\p{Lu})")
     private val COMMAND_WORD = Regex("[A-Za-z0-9_./+-]+")
+    private val MAIL_COMMAND = Regex("(?m)(?:^|[|;&(`\"'\\[]|\\b(?:then|do|else|exec|sudo|xargs|env|nohup|command))\\s*(?:/[\\w/.-]*/)?mail(?=\\s+[\"']?(?:-[A-Za-z]|\\$|[^\\s\"']*@)|\\s*<)")
+    private val MAIL_CODE = Regex("\\b(?:smtplib|nodemailer|net/smtp|smtps?://)", RegexOption.IGNORE_CASE)
     private val KEYPAD_KEY = Regex("[0-9*#+]([\\s,·]+[A-Za-z+]{1,4})?")
     private val PHONE = Regex("(?<![\\p{L}\\p{N}])\\+?\\(?\\d[\\d\\s().-]{4,}\\d(?![\\p{L}\\p{N}])")
     private val DATE = Regex("\\d{1,4}[./]\\d{1,2}[./]\\d{1,4}|\\d{1,2}:\\d{2}")

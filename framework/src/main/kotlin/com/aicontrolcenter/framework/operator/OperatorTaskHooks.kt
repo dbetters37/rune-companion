@@ -38,7 +38,18 @@ class OperatorTaskHooks(
     private val waiters: RequestWaiters,
     private val activity: ActivityRecorder,
     private val clock: Clock,
+    /**
+     * What else ends with an objective's work: called when an objective (a root task) is paused or stopped
+     * ([ended] false) and when it has ended ([ended] true), e.g. its Termux jobs ([TermuxLeftovers]). Must not throw.
+     */
+    private val objectiveStopped: suspend (rootId: String, ended: Boolean) -> Unit = { _, _ -> },
 ) {
+    /** The objective [task] (a root task) was paused or stopped, or has [ended]: what it left running is stopped. */
+    suspend fun objectiveStopped(task: TaskRecord, ended: Boolean) {
+        if (task.parentId != null || task.id != task.rootId) return
+        objectiveStopped(task.id.value, ended)
+    }
+
     private val withdrawals = RequestWithdrawals(requests, activity, clock)
 
     /**

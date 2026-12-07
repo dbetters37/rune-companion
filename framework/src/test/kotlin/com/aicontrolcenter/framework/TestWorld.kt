@@ -158,7 +158,10 @@ class TestWorld(
     val answeredQuestions = AnsweredQuestions()
     val broker = PermissionBroker(facts, requests, grants, waiters, tasks, activity, ids, clock)
     val requester = DefaultCapabilityRequester(facts, requests, grants, waiters, activity, ids, clock)
-    val operatorHooks = OperatorTaskHooks(requests, grants, waiters, activity, clock)
+    /** The objectives the hooks were told stopped (paused or stopped: false) or ended (true), as the app stops their Termux jobs. */
+    val stoppedObjectives = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
+
+    val operatorHooks = OperatorTaskHooks(requests, grants, waiters, activity, clock) { rootId, ended -> stoppedObjectives += rootId to ended }
 
     /** How the owner answers requests in these tests: the owner-only port, as the approval screen uses it. */
     val ownerRequests = DefaultOwnerRequests(requests, waiters, facts, activity, ids, clock)

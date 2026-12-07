@@ -61,7 +61,8 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             "folders.delete" -> listOf(LedgerEntry(Change.TRASH, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
             // A command that ended with an exit code other than 0 did not run cleanly, whatever the call's outcome.
             // A background job that has not ended yet (started, or checked while running) has not run cleanly yet either.
-            in RUNNERS -> if (stillRunning(execution)) {
+            // Only code run apart from this app's data counts: a shell command runs as the app and proves nothing (review of 7 December 2026).
+            in CODE_RUNNERS -> if (stillRunning(execution)) {
                 listOf(LedgerEntry(Change.RUN, id, null, false, at, error = STILL_RUNNING))
             } else exitCode(execution, ok).let { code ->
                 val clean = ok && (code == null || code == 0)
@@ -108,20 +109,34 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
     /** True when this task wrote a workspace or shared-folder file at [path] and the call worked. */
     fun wrote(path: String): Boolean = entries.any { it.ok && (it.kind == Change.WRITE || it.kind == Change.EDIT) && it.path == clean(path) }
 
+    /**
+     * The path this task wrote that [name] stands for: the same path, or, for a bare name, a written file of that name in a
+     * folder ("summary.md" for "reports/summary.md"), letters compared without case. Null when it wrote none.
+     */
+    fun writtenAs(name: String): String? {
+        val wanted = clean(name)
+        val written = entries.filter { it.ok && (it.kind == Change.WRITE || it.kind == Change.EDIT || it.kind == Change.MOVE) }
+            .mapNotNull { if (it.kind == Change.MOVE) it.to?.let(::clean) else it.path }
+        return written.lastOrNull { it.equals(wanted, ignoreCase = true) }
+            ?: if ('/' in wanted) null else written.lastOrNull { it.substringAfterLast('/').equals(wanted, ignoreCase = true) }
+    }
+
     /** True when a working call wrote [path] into one of the owner's shared folders. */
     fun wroteToFolder(path: String): Boolean = entries.any { it.ok && it.folder != null && it.kind != Change.RUN && it.kind != Change.TRASH && it.path == clean(path) }
 
     val runs: List<LedgerEntry> get() = entries.filter { it.kind == Change.RUN }
 
-    /** The last change this task made to a code file ([isCodeFile]), or null. */
-    fun lastCodeChange(): LedgerEntry? = entries.lastOrNull { it.ok && it.kind != Change.RUN && it.kind != Change.TRASH && (isCodeFile(it.path) || isCodeFile(it.to)) }
+    /** The last change this task made to a code file's text ([isCodeFile]: written or edited; a move or trash is none), or null. */
+    fun lastCodeChange(): LedgerEntry? = entries.lastOrNull(::isCodeChange)
 
     /** Code ran without an error after the last change to a code file (or, with no code file, at all). */
     fun ranAfterLastChange(): Boolean {
         val all = entries
-        val change = all.indexOfLast { it.ok && it.kind != Change.RUN && it.kind != Change.TRASH && (isCodeFile(it.path) || isCodeFile(it.to)) }
+        val change = all.indexOfLast(::isCodeChange)
         return all.withIndex().any { (i, e) -> i > change && e.kind == Change.RUN && e.ok }
     }
+
+    private fun isCodeChange(e: LedgerEntry): Boolean = e.ok && (e.kind == Change.WRITE || e.kind == Change.EDIT) && isCodeFile(e.path)
 
     /** One short line of facts: "wrote a.txt, b.js; ran code 3 times (last run OK)". Empty when nothing was recorded. */
     fun summary(maxFiles: Int = 6): String {
@@ -150,7 +165,7 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             else -> "failed: ${last.error.orEmpty()}".trimEnd(' ', ':')
         }
         val all = entries
-        val change = all.indexOfLast { it.ok && it.kind != Change.RUN && it.kind != Change.TRASH && (isCodeFile(it.path) || isCodeFile(it.to)) }
+        val change = all.indexOfLast(::isCodeChange)
         val after = when {
             change < 0 -> ""
             all.lastIndexOf(last) > change -> ", after the last change to a code file"
@@ -163,10 +178,10 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         val WRITES = setOf("workspace.write", "workspace.append", "folders.write")
         val EDITS = setOf("workspace.replace_text", "workspace.edit")
 
-        /** The tools that run code. Only [CODE_RUNNERS] run it apart from this app's own data; the shell runs as the app. */
-        val RUNNERS = setOf("scripts.run_js", "termux.run", "scripts.run_shell")
-
-        /** Run code where it cannot reach this app's private data: the sealed JavaScript sandbox, and Termux (another app). */
+        /**
+         * The tools that run code where it cannot reach this app's private data: the sealed JavaScript sandbox, and Termux
+         * (another app). Only their runs are recorded: the app's own shell runs as the app, and its runs prove nothing.
+         */
         val CODE_RUNNERS = setOf("scripts.run_js", "termux.run")
 
         /** Tools that create or change files the owner can open. */

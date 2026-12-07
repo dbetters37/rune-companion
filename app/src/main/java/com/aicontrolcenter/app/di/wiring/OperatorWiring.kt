@@ -207,6 +207,9 @@ class OperatorAssembly(
         attention = attention,
     )
 
+    /** The Termux jobs and copies of objectives: stopped and removed when an objective is stopped or ends (the task hooks). */
+    private val termuxLeftovers = com.aicontrolcenter.framework.operator.TermuxLeftovers()
+
     /** Every tool agents can be given. The team tools are added once the orchestrator exists (TeamAssembly). */
     val toolRegistry: ToolRegistry = DefaultToolRegistry().also { registry ->
         BuiltInTools.registerAll(registry, ports.clock, registryDirectory)
@@ -234,6 +237,7 @@ class OperatorAssembly(
             // The bulk rule's window does not run on while an agent waits for the owner (D12).
             recentChanges = RecentFileChanges(ownerWaits = ownerWaits),
             searcher = searcher,
+            termuxLeftovers = termuxLeftovers,
         )
         // JavaScript runs in the engine the scripts package provides (WP6: its own process), else in this process.
         val js: JsEngine = ports.scripts.engine?.invoke(dependencies.limits.js) ?: JsSandbox(dependencies.limits.js)
@@ -259,7 +263,9 @@ class OperatorAssembly(
      * Start-up, task-end, expiry and Stop upkeep of the questions to the owner. It can close
      * questions, never answer one. The orchestrator gets it (TeamAssembly).
      */
-    internal val operatorHooks = OperatorTaskHooks(requestQueue, grantLookup, requestWaiters, activity, ports.clock)
+    internal val operatorHooks = OperatorTaskHooks(
+        requestQueue, grantLookup, requestWaiters, activity, ports.clock, termuxLeftovers.onObjectiveStopped(ports.operator.termux),
+    )
 
     // --- what only the owner's screens may use ---
 

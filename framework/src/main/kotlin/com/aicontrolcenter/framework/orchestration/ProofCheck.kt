@@ -9,8 +9,10 @@ internal enum class FileState { PRESENT, EMPTY, MISSING, UNKNOWN }
 /**
  * Before a task's result is accepted, the app checks what it can check itself, with no model call (bench runs 1, 2, 6:
  * final answers that claimed a script nobody saved, or work nobody ran):
- *  - every file named in the task's completion criteria, and every file the result says it saved, exists and is not
- *    empty (unless this task itself moved or trashed it);
+ *  - every file the task's completion criteria say is to be created or saved, and every file the result says it saved,
+ *    exists and is not empty (unless this task itself moved or trashed it). A bare name the task wrote in a folder
+ *    ("summary.md" for "reports/summary.md") is looked for where it wrote it; a file the criteria only name (an input,
+ *    a file in the owner's folder) is not required;
  *  - for code work, by an agent that can run code, code ran without an error after its last change.
  * On a miss the worker gets ONE follow-up in the same conversation ([followUp]); after a second miss the result is used,
  * marked [NOT_VERIFIED] with what is missing. Never more: no loop.
@@ -33,16 +35,17 @@ internal object ProofCheck {
         val removed = ledger.removed()
         val criteria = task.completionCriteria.joinToString("\n")
         val required = LinkedHashMap<String, Boolean>() // name -> claimed by the result (true) or only named in the criteria (false)
-        namedFiles(criteria).forEach { required[it] = false }
+        criteria.split(SENTENCE).filter { MUST_EXIST.containsMatchIn(it) }.forEach { c -> namedFiles(c).forEach { required[it] = false } }
         claimedFiles(result).forEach { required[it] = true }
         for ((name, claimed) in required) {
             if (name in removed || ledger.wroteToFolder(name)) continue
-            when (probe(name)) {
+            val written = ledger.writtenAs(name)
+            when (probe(written ?: name)) {
                 FileState.PRESENT -> Unit
                 FileState.EMPTY -> problems += "\"$name\" is empty."
                 FileState.MISSING -> problems += "\"$name\" does not exist."
                 // The app cannot look: a file the result claims must at least be in this task's record of what it wrote.
-                FileState.UNKNOWN -> if (claimed && !ledger.wrote(name)) problems += "\"$name\" was not saved by this task."
+                FileState.UNKNOWN -> if (claimed && written == null) problems += "\"$name\" was not saved by this task."
             }
         }
         if (canRunCode && isCodeWork(task, ledger) && !ledger.ranAfterLastChange()) {
@@ -62,13 +65,22 @@ internal object ProofCheck {
     fun unrunCode(ledger: ChangeLedger, canRunCode: Boolean): String? =
         if (!canRunCode && ledger.lastCodeChange() != null) "its code was not run: this agent cannot run code." else null
 
-    /** The one follow-up after a miss: what is not done, and to do it now. */
+    /**
+     * The one follow-up after a miss: what is not done, and to do it now. When code is to be run, it says where: only a
+     * run apart from this app's data counts ([ChangeLedger.CODE_RUNNERS]; about 12 tokens more).
+     */
     fun followUp(problems: List<String>): String = buildString {
         append(OrchestrationProtocol.TASK).append('\n')
         append("The app checked your work. Not done yet:\n")
         problems.forEach { append("- ").append(it).append('\n') }
         append("Do it now with your tools, then answer with the task's complete result.\n")
+        if (problems.any { p -> CODE_PROBLEMS.any { p.startsWith(it) } || "run it again" in p }) append(RUN_WHERE).append('\n')
     }
+
+    /** Where code is run for the check (the app's own shell does not count). */
+    const val RUN_WHERE = "Run code only with scripts_run_js or termux_run."
+
+    private val CODE_PROBLEMS = listOf("No code was run", "The last run")
 
     /** [result] with the app's note that [problems] were found after the follow-up. */
     fun marked(result: String, problems: List<String>): String = "${result.trimEnd()}\n\n[$NOT_VERIFIED ${problems.joinToString(" ")}]"
@@ -86,9 +98,26 @@ internal object ProofCheck {
         return WorkNeeds.code(text) || ledger?.lastCodeChange() != null
     }
 
-    /** File names in [text]: "name.ext" with a known extension, optionally in folders ("notes/todo.txt"). */
+    /**
+     * File names in [text]: "name.ext" with a known extension, optionally in folders ("notes/todo.txt"). Not a library's
+     * name ("Node.js", "Vue.js": [LIBRARIES]) or a numbered part ("section 2.c").
+     */
     fun namedFiles(text: String): Set<String> =
-        FILE_NAME.findAll(text).map { ChangeLedger.clean(it.groupValues[1]) }.filter { !it.startsWith("http") }.toCollection(LinkedHashSet())
+        FILE_NAME.findAll(text).map { ChangeLedger.clean(it.groupValues[1]) }.filter { !it.startsWith("http") && !notAFile(it) }.toCollection(LinkedHashSet())
+
+    /** A name that looks like a file and is not one: a library ("Node.js") or a numbered part ("2.c"). */
+    private fun notAFile(name: String): Boolean {
+        if ('/' in name) return false
+        val stem = name.substringBeforeLast('.').lowercase()
+        val ext = name.substringAfterLast('.').lowercase()
+        return (ext == "js" && stem in LIBRARIES) || stem.none { it.isLetter() }
+    }
+
+    /** Libraries and frameworks named "X.js" that are not files of a task. */
+    private val LIBRARIES = setOf(
+        "node", "vue", "react", "next", "nuxt", "express", "three", "chart", "d3", "angular", "ember", "backbone", "moment",
+        "p5", "alpine", "solid", "socket", "deno", "bun", "meteor", "knockout", "preact", "nest", "electron", "jquery",
+    )
 
     /**
      * The files a result says it saved: names in a line or sentence that says so ("saved", "wrote", "created" …) and
@@ -105,15 +134,47 @@ internal object ProofCheck {
         ).sortedByDescending { it.length }.joinToString("|")
     private val FILE_NAME = Regex("(?<![\\w/.@:-])((?:[\\w-][\\w.-]*/)*[\\w-][\\w.-]*\\.(?:$EXTENSIONS))(?![\\w/-])", RegexOption.IGNORE_CASE)
     private val SENTENCE = Regex("(?<=[.!?])\\s+|\\n+")
+
+    /** A criterion that says a file is to be there: created, saved, written, produced (not one it is only to match or read). */
+    private val MUST_EXIST = Regex(
+        "\\b(save|saves|saved|saving|write|writes|written|wrote|create|creates|created|exist|exists|produce|produces|produced|" +
+            "generate|generates|generated|output|outputs|export|exports|exported|is in the workspace|are in the workspace)\\b",
+        RegexOption.IGNORE_CASE,
+    )
     private val CLAIM = Regex("\\b(saved|wrote|written|created|stored|generated|updated|exported|put (?:it |them )?(?:in|into)|is in|are in|contains|now holds)\\b", RegexOption.IGNORE_CASE)
     private val DENIAL = Regex("\\b(not|couldn't|could not|didn't|did not|doesn't|does not|no such|missing|unable|failed|cannot|can't|instead of)\\b", RegexOption.IGNORE_CASE)
 }
 
 /** What a task's words ask for, as the selector and the proof check read them. */
 internal object WorkNeeds {
-    private val FILE_WORDS = Regex("\\b(save|saves|saved|saving|file|files|folder|folders|workspace)\\b", RegexOption.IGNORE_CASE)
+    /**
+     * Words of work with files. "Save" counts only with where it goes ("save it to", "save the report as", "saved in"):
+     * a plan that "saves the most money" is no file work (review of 7 December 2026).
+     */
+    private val FILE_WORDS = Regex(
+        "\\b(file|files|folder|folders|workspace)\\b" +
+            // "Save the list", "save it": saving a thing the work makes.
+            "|\\bsav(?:e|ed|ing)\\s+(?:it|them|(?:the|a|an|my|your|this|that|these|those|a copy of the)\\s+(?:\\w+\\s+)?" +
+            "(?:result|output|report|summary|list|answer|note|text|data|table|plan|script|code|program|copy|document|draft|page|letter|" +
+            "email|essay|story|recipe|chart|log)s?)\\b" +
+            // "saved as plan.md", "saves them to a file", "save it in the notes folder".
+            "|\\bsav(?:e|es|ed|ing)\\s+(?:\\S+\\s+){0,3}?(?:to|as|in|into)\\s+(?:a |an |the |my |your )?(?:\\w+\\s+)?(?:file|folder|workspace|document|[\\w-]+\\.\\w{1,5})\\b",
+        RegexOption.IGNORE_CASE,
+    )
     private val CODE_WORDS = Regex(
-        "\\b(script|scripts|program|programs|programming|coding|debug|debugging)\\b|\\b(write|writes|fix|fixes|run|runs|test|tests)\\b[^.\\n]{0,20}\\bcode\\b",
+        "\\b(coding|programming|debug|debugging)\\b|\\b(write|writes|fix|fixes|run|runs|test|tests)\\b[^.\\n]{0,20}\\bcode\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** "Script" and "program" have everyday senses (a video script, a training program): they count only with code around them. */
+    private val SCRIPT = Regex("\\b(script|scripts|program|programs)\\b", RegexOption.IGNORE_CASE)
+    private val SCRIPT_CONTEXT = Regex(
+        "\\b(python|javascript|typescript|node\\.?js|nodejs|bash|shell|kotlin|java|ruby|perl|php|lua|rust|golang|termux)\\b|" +
+            "\\b(run|runs|execute|executes|executing)\\b[^.\\n]{0,30}\\b(script|program)s?\\b|" +
+            // Not "program ... run": "a training program for a 10k run" is no code.
+            "\\b(script|program)s?\\b[^.\\n]{0,30}\\b(execute|executes|prints?|outputs?)\\b|" +
+            "\\b(script|program)s?\\s+(that|which|to)\\s+(reads?|computes?|calculates?|parses?|prints?|counts?|converts?|renames?|" +
+            "downloads?|generates?|processes|process|sorts?|lists?|checks?|finds?|extracts?|merges?|splits?|scrapes?|sums?|totals?|analy[sz]es?|plots?|charts?|tests?)\\b",
         RegexOption.IGNORE_CASE,
     )
 
@@ -121,7 +182,9 @@ internal object WorkNeeds {
     fun files(text: String): Boolean = FILE_WORDS.containsMatchIn(text) || ProofCheck.namedFiles(text).isNotEmpty()
 
     /** The task writes, fixes or runs code: it says so, or names a code file. */
-    fun code(text: String): Boolean = CODE_WORDS.containsMatchIn(text) || ProofCheck.namedFiles(text).any { ChangeLedger.isCodeFile(it) }
+    fun code(text: String): Boolean =
+        CODE_WORDS.containsMatchIn(text) || (SCRIPT.containsMatchIn(text) && SCRIPT_CONTEXT.containsMatchIn(text)) ||
+            ProofCheck.namedFiles(text).any { ChangeLedger.isCodeFile(it) }
 }
 
 /**

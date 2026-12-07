@@ -226,7 +226,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
             val entries = if (parent in listed) listed[parent] else listing(ready, task, parent).also { listed[parent] = it }
             when {
                 entries == null -> if (parent.isEmpty()) FileState.UNKNOWN else FileState.MISSING
-                else -> entries.firstOrNull { it.first == name }?.let { (_, size) -> if (size == 0L) FileState.EMPTY else FileState.PRESENT } ?: FileState.MISSING
+                else -> entries.firstOrNull { it.first.equals(name, ignoreCase = true) }?.let { (_, size) -> if (size == 0L) FileState.EMPTY else FileState.PRESENT } ?: FileState.MISSING
             }
         }
     }
@@ -254,8 +254,9 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
     }
 
     /**
-     * The work brief's "## Files" lines ([PlanTexts.MAX_FILE_LINES] at most): what this objective's other tasks wrote,
-     * then the workspace's top level. Only for an agent that can list files, and only where files matter: earlier tasks
+     * The work brief's "## Files" lines ([PlanTexts.MAX_FILE_LINES] at most, each path and title cut short: about 1,400
+     * characters at the very most): what this objective's other tasks wrote, then the workspace's top level (not when the
+     * task names its files). Only for an agent that can list files, and only where files matter: earlier tasks
      * wrote some, or the objective or task speaks of files. Read by the app, never by a model call.
      */
     private suspend fun filesSection(ready: Readiness.Ready, task: TaskRecord, objective: TaskRecord): List<String> {
@@ -266,17 +267,21 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         }
         val words = "${objective.instructions}\n${task.title}\n${task.instructions}\n${task.completionCriteria.joinToString("\n")}"
         if (written.isEmpty() && !WorkNeeds.files(words)) return emptyList()
-        val top = listing(ready, task, "").orEmpty()
+        // A task that names its files knows where to look: the workspace's top level is not listed for it (fewer tokens).
+        val ownWords = "${task.title}\n${task.instructions}\n${task.completionCriteria.joinToString("\n")}"
+        val top = if (ProofCheck.namedFiles(ownWords).isEmpty()) listing(ready, task, "").orEmpty() else emptyList()
         val lines = ArrayList<String>()
-        for ((path, by) in written) lines += "- \"${DataBlock.cleanLabel(path)}\": written by \"${DataBlock.cleanLabel(by.take(PlanParser.MAX_TITLE))}\""
+        for ((path, by) in written) lines += "- \"${label(path)}\": written by \"${DataBlock.cleanLabel(by.take(FILE_TITLE_CHARS))}\""
         for ((path, size) in top) {
             if (path in written) continue
-            lines += if (size == null) "- \"${DataBlock.cleanLabel(path)}/\" (folder)" else "- \"${DataBlock.cleanLabel(path)}\" (${sizeText(size)})"
+            lines += if (size == null) "- \"${label(path)}/\" (folder)" else "- \"${label(path)}\" (${sizeText(size)})"
         }
         if (lines.isEmpty()) return listOf("- The workspace is empty.")
         val max = PlanTexts.MAX_FILE_LINES
         return if (lines.size <= max) lines else lines.take(max - 1) + "- and ${lines.size - (max - 1)} more"
     }
+
+    private fun label(path: String): String = DataBlock.cleanLabel(path).let { if (it.length <= FILE_PATH_CHARS) it else "…" + it.takeLast(FILE_PATH_CHARS - 1) }
 
     private fun sizeText(bytes: Long): String = when {
         bytes < 0 -> "size unknown"
@@ -471,6 +476,10 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         task.copy(status = TaskStatus.COMPLETED, statusDetail = detail, finishedAt = ctx.clock.now())
 
     companion object {
+        /** A path in the "## Files" lines keeps at most this many characters (its end), a task title this many. */
+        const val FILE_PATH_CHARS = 80
+        const val FILE_TITLE_CHARS = 60
+
         /** A short summary of a result for a message: the first lines, cut. */
         fun summaryBody(what: String, task: TaskRecord): String {
             val result = task.result.orEmpty().trim()

@@ -96,14 +96,16 @@ internal data class ReviewedState(val result: String, val files: String, val had
  * Whether the author changed anything material since the last review asked for changes. "Material" is decided without a
  * model: the files read for the review are byte for byte the same, the result states the same numbers and names the same
  * files, takes out no content word it had, and adds at most a few ([NEW_WORDS], or [NEW_WORDS_WITH_FILES] when the work is
- * in files, whose words then matter less). A reworded "I checked again, it is right" is no progress; an added sentence or a
- * removed claim is. A rewording that is not caught here goes to the reviewer once more, where [SameConcern] ends it.
+ * in files, whose words then matter less), none of which answers the review: a word the review's [issues] used is an
+ * answer ("Mention whether parking is available." answered by "Parking is available nearby.", review of 7 December 2026).
+ * A reworded "I checked again, it is right" is no progress; an added sentence or a removed claim is. A rewording that is
+ * not caught here goes to the reviewer once more, where [SameConcern] ends it.
  */
 internal object ReviewProgress {
     const val NEW_WORDS = 3
     const val NEW_WORDS_WITH_FILES = 6
 
-    fun unchanged(before: ReviewedState, now: ReviewedState): Boolean {
+    fun unchanged(before: ReviewedState, now: ReviewedState, issues: List<String> = emptyList()): Boolean {
         if (before.files != now.files) return false
         if (Words.normal(before.result) == Words.normal(now.result)) return true
         if (Words.numbers(before.result) != Words.numbers(now.result)) return false
@@ -111,7 +113,9 @@ internal object ReviewProgress {
         val old = Words.stems(before.result)
         val new = Words.stems(now.result)
         if (!new.containsAll(old)) return false
-        return (new - old).size <= if (now.hadFiles) NEW_WORDS_WITH_FILES else NEW_WORDS
+        val added = new - old
+        if (issues.isNotEmpty() && added.any { it in Words.stems(issues.joinToString(" ")) }) return false
+        return added.size <= if (now.hadFiles) NEW_WORDS_WITH_FILES else NEW_WORDS
     }
 }
 
@@ -119,22 +123,25 @@ internal object ReviewProgress {
  * Whether a reviewer raises the same concern again in other words (bench 2026-12-06: run 3's two rounds overlapped by
  * 41 % of their words, below the 80 % that [TeamGuards.similar] needs, and never ended). Without a model call, two issues
  * are one concern when:
- *  - both ask for evidence instead of naming a fault ("not provided", "cannot verify", "provide the contents" ...), or
- *  - they point at the same things (files, numbers, quoted text, completion criteria) and share some content words, or
+ *  - both ask for material or proof instead of naming a fault ("not provided", "cannot verify", "provide the contents" ...;
+ *    not a plain "is missing", which names what is missing, review of 7 December 2026), or
+ *  - they point at the same things (files, numbers, quoted text, completion criteria) and share some content words; when
+ *    the only things both point at are files, they must share half of their words besides the files' names, or
  *  - most content words of the shorter one, stemmed, are in the other.
  * A verdict repeats an earlier one when each of its issues is a concern raised before; one new issue is progress.
  */
 internal object SameConcern {
     private const val ANCHORS = 0.5
-    private const val ANCHORED_WORDS = 0.34
+    private const val SOME_WORDS = 0.34
+    private const val ANCHORED_WORDS = 0.5
     private const val WORDS = 0.6
     private const val CRITERION = 0.5
 
     private val ASKS_FOR_EVIDENCE = Regex(
-        "(?i)(not (been )?provided|wasn'?t provided|weren'?t provided|(is|are|was|were) missing|cannot (be )?verif|can'?t (be )?verif|" +
+        "(?i)(not (been )?provided|wasn'?t provided|weren'?t provided|cannot (be )?verif|can'?t (be )?verif|" +
             "could not (be )?verif|unable to verif|impossible to verif|not possible to verif|prevent\\w* verif|no way to verif|" +
             "(provide|show|include|share) (us |me )?(the )?(actual |full |original )?(content|contents|text|file|files|data|source)|" +
-            "initial (state|contents?)|source material|not included|not available|without (access|seeing)|cannot (be )?(fact-)?checked|cannot see)",
+            "initial (state|contents?)|source material|without (access|seeing)|cannot (be )?(fact-)?checked|cannot see)",
     )
 
     fun repeats(earlier: List<ReviewVerdict>, now: ReviewVerdict, criteria: List<String>): Boolean {
@@ -150,12 +157,24 @@ internal object SameConcern {
         if (asksForEvidence(x) && asksForEvidence(y)) return true
         val sx = Words.stems(x)
         val sy = Words.stems(y)
-        val shared = if (sx.isEmpty() || sy.isEmpty()) 0.0 else sx.intersect(sy).size.toDouble() / minOf(sx.size, sy.size)
+        // A file's own name is not a shared word: every issue about count.js says "count" (review of 7 December 2026).
+        val names = Words.stems((Words.fileNames(x) + Words.fileNames(y)).joinToString(" ") { it.replace('.', ' ') })
+        val shared = overlap(sx, sy)
+        val sharedBesidesNames = overlap(sx - names, sy - names)
         val ax = anchors(x, criteria)
         val ay = anchors(y, criteria)
-        if (ax.isNotEmpty() && ay.isNotEmpty() && ax.intersect(ay).size.toDouble() / ax.union(ay).size >= ANCHORS && shared >= ANCHORED_WORDS) return true
-        return shared >= WORDS
+        val common = ax.intersect(ay)
+        if (ax.isNotEmpty() && ay.isNotEmpty() && common.size.toDouble() / ax.union(ay).size >= ANCHORS) {
+            // The same number, quote or criterion with some shared words is one concern; the same file alone is not: two
+            // faults of one program both name it, so they must share half of their other words.
+            if (common.any { !it.startsWith("file:") } && shared >= SOME_WORDS) return true
+            if (sharedBesidesNames >= ANCHORED_WORDS) return true
+        }
+        return sharedBesidesNames >= WORDS
     }
+
+    private fun overlap(a: Set<String>, b: Set<String>): Double =
+        if (a.isEmpty() || b.isEmpty()) 0.0 else a.intersect(b).size.toDouble() / minOf(a.size, b.size)
 
     fun asksForEvidence(issue: String): Boolean = ASKS_FOR_EVIDENCE.containsMatchIn(issue)
 

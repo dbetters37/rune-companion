@@ -13,9 +13,11 @@ import java.security.MessageDigest
 
 /**
  * What a reviewer and a fact check get besides the author's words (bench 2026-12-06, mechanism 1): the workspace files the
- * task wrote, changed, read or names, as the app reads them now, and a short record of what the task changed, taken from
- * its stored transcript. Without it a reviewer can only read claims, and a small one answers "the source material was not
- * provided" round after round.
+ * task wrote or changed, or that its result says it saved, as the app reads them now, and a short record of what the task
+ * changed, taken from its stored transcript. Without it a reviewer can only read claims, and a small one answers "the source
+ * material was not provided" round after round. Files the task only read go to a reviewer only when it thinks with the
+ * same model as the author ([gather]'s withRead), and files the task's texts merely name never do: the reviewer may be
+ * another provider, which the author's work never sent them to (review of 7 December 2026).
  *
  * Only the agents' workspace is read, never an owner's shared folder. Each file gets a head and a tail within [maxChars]
  * for all of them (on the phone [ON_PHONE_CHARS], about 400 tokens; else [OFF_PHONE_CHARS], about 1,000 tokens). Nothing
@@ -31,6 +33,9 @@ internal object ReviewEvidence {
     const val MAX_FILES = 4
     const val MAX_LISTED = 24
     const val MAX_ACTIONS = 10
+
+    /** Changed files beyond [MAX_FILES] are hashed for the fingerprint (not shown), up to this many. */
+    const val MAX_HASHED = 50
 
     /** How much of one file is read: enough for any excerpt and for the fingerprint of a text file. */
     private const val READ_BYTES = 64L * 1024
@@ -89,6 +94,9 @@ internal object ReviewEvidence {
         (listOf(task.instructions) + task.completionCriteria + listOfNotNull(task.result))
             .flatMap { text -> FILE_NAME.findAll(text).map { it.groupValues[1] } }.distinct()
 
+    /** The files [task]'s result says it saved ([ProofCheck.claimedFiles]): its own output, also when its code wrote them. */
+    fun claimed(task: TaskRecord): List<String> = task.result?.let { ProofCheck.claimedFiles(it).toList() }.orEmpty()
+
     /**
      * What the task changed, one short line, from [messages] (only calls that succeeded): "wrote report.txt; edited
      * sales.txt; moved a.txt to b/a.txt". Null when it changed nothing.
@@ -120,16 +128,23 @@ internal object ReviewEvidence {
      * task's code runs as the app recorded them ([ChangeLedger.runLine]; null when none, or after a restart): said on the
      * same line, and part of the fingerprint, so a run that now passes counts as a change.
      */
-    suspend fun gather(workspace: Workspace?, task: TaskRecord, messages: List<ChatMessage>, maxChars: Int, ran: String? = null): Gathered {
+    suspend fun gather(
+        workspace: Workspace?,
+        task: TaskRecord,
+        messages: List<ChatMessage>,
+        maxChars: Int,
+        ran: String? = null,
+        withRead: Boolean = false,
+    ): Gathered {
         val digest = MessageDigest.getInstance("SHA-256")
         val touched = touched(messages)
         val actions = listOfNotNull(actions(messages), ran).joinToString("; ").ifEmpty { null }
         ran?.let { digest.update(it.toByteArray()) }
         if (workspace == null) return Gathered(actions?.let { "$H_ACTIONS $it" }, hex(digest.digest()), "")
         val changedFiles = touched.filter { it.changed && !it.folder }.map { it.path }
-        val namedFiles = named(task)
-        val readFiles = touched.filter { !it.changed && !it.folder }.map { it.path }
-        val files = (changedFiles + namedFiles + readFiles).distinct()
+        val claimedFiles = claimed(task)
+        val readFiles = if (withRead) touched.filter { !it.changed && !it.folder }.map { it.path } else emptyList()
+        val files = (changedFiles + claimedFiles + readFiles).distinct()
         // Folders: only the top-most of those touched, listed two levels deep.
         val folders = touched.filter { it.folder }.map { it.path }.distinct().let { all -> all.filter { f -> all.none { other -> other != f && f.startsWith("$other/") } } }
 
@@ -159,6 +174,13 @@ internal object ReviewEvidence {
                 }
                 else -> read += Read(path, null)
             }
+        }
+        // Every changed file counts for the fingerprint, also those beyond the ones shown: a fix in a fifth file is progress.
+        for (path in changedFiles.filter { it !in ordered.take(MAX_FILES) }.take(MAX_HASHED)) {
+            val rel = (RelativePath.parse(path) as? RelativePath.Check.Valid)?.path ?: continue
+            val bytes = (workspace.read(rel, 0, READ_BYTES) as? DocResult.Ok)?.value?.bytes
+            digest.update(path.toByteArray())
+            digest.update(bytes ?: "missing".toByteArray())
         }
         listings.forEach { digest.update(it.toByteArray()) }
         if (read.isEmpty() && listings.isEmpty()) return Gathered(actions?.let { "$H_ACTIONS $it" }, hex(digest.digest()), "")

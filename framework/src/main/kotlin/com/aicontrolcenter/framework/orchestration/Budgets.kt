@@ -217,6 +217,14 @@ internal class TaskEndingStore(private val inner: TaskRepository, private val ho
 
     private suspend fun ended(tasks: List<TaskRecord>) {
         for (task in tasks) {
+            // An objective paused by the owner, or ended: what its work left running stops with it (its Termux jobs).
+            if (task.parentId == null && (task.status.isFinished || task.status == com.aicontrolcenter.core.tasks.TaskStatus.PAUSED)) {
+                try {
+                    hooks.objectiveStopped(task, ended = task.status.isFinished)
+                } catch (e: Exception) {
+                    rethrowIfCancelled(e)
+                }
+            }
             if (!task.status.isFinished) continue
             try {
                 hooks.taskEnded(task)

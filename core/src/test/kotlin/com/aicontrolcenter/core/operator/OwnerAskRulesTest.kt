@@ -157,6 +157,18 @@ class OwnerAskRulesTest {
     }
 
     @Test
+    fun `a program file that mails, texts or calls asks, a file that only mentions mail does not`() {
+        // Review of 7 December 2026: the files a Termux command runs were not read for mail programs.
+        assertEquals(OwnerAsk.MESSAGE, OwnerAskRules.forFile("#!/bin/sh\nprintf 'hi' | msmtp bob@example.com\n")?.ask)
+        assertEquals(OwnerAsk.MESSAGE, OwnerAskRules.forFile("echo body | sendmail bob@example.com")?.ask)
+        assertEquals(OwnerAsk.MESSAGE, OwnerAskRules.forFile("cat report.txt | mail -s done bob@example.com")?.ask)
+        assertEquals(OwnerAsk.MESSAGE, OwnerAskRules.forFile("import smtplib\nsmtplib.SMTP('smtp.example.com')")?.ask)
+        assertEquals(OwnerAsk.MESSAGE, OwnerAskRules.forFile("const n = require('nodemailer')")?.ask)
+        assertNull(OwnerAskRules.forFile("# read the mail settings\nprint('mail count:', 3)\n"))
+        assertNull(OwnerAskRules.forFile("python3 count.py data.csv"))
+    }
+
+    @Test
     fun `an old approval is judged by whether it may still be one of the owner's cases`() {
         assertFalse(OwnerAskRules.mayStillAsk("scripts.run_js", "Run JavaScript (12 lines)", null))
         assertFalse(OwnerAskRules.mayStillAsk("workspace.empty_trash", "Empty the trash (3 items)", null))

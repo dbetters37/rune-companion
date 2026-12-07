@@ -6,7 +6,9 @@ package com.aicontrolcenter.framework.agents
  *
  *  - The same error again and again: each failed tool call's result is reduced to an error signature (the tool, the result's
  *    first line and its last line that names an error, with line numbers, positions, durations, addresses and absolute paths
- *    masked, so "line 12" and "line 13" of the same mistake match). The same signature [SAME_ERROR] times within the run's
+ *    masked, so "line 12" and "line 13" of the same mistake match; and the program's own line that failed, as a traceback
+ *    shows it, so a failure at another assert is another error). Only what the tool or program said counts: the app's notes
+ *    after it ("--- files ---", "--- note ---") do not. The same signature [SAME_ERROR] times within the run's
  *    last [FAILURE_WINDOW] failed calls ends the run: write, run, same error, edit, run, same error ... is no progress,
  *    whatever was edited in between.
  *  - Rounds that bring nothing new: a round of calls is stale when the model wrote the same text and made the same calls as
@@ -96,17 +98,50 @@ internal class NoProgress {
 
         /** The line of [content] that says what went wrong: its last line that names an error, else its last line. */
         fun errorLine(content: String): String {
-            val lines = content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("---") }.toList()
+            val lines = said(content).lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("---") }.toList()
             return (lines.lastOrNull { ERROR_WORDS.containsMatchIn(it) } ?: lines.lastOrNull()).orEmpty()
         }
 
-        /** The error signature of a failed call: the tool, the result's first line and its [errorLine], masked ([mask]). */
+        /**
+         * The error signature of a failed call: the tool, the result's first line and its [errorLine], masked ([mask]), and
+         * the program's line that failed ([failedCode]) when the output shows one.
+         */
         fun signature(toolName: String, content: String): String {
-            val first = content.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-            val line = errorLine(content)
+            val output = said(content)
+            val first = output.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            val line = errorLine(output)
             val masked = if (line == first) mask(line) else mask(first) + " / " + mask(line)
-            return toolName + '\u0000' + masked
+            val code = failedCode(output)?.let { " @ " + it.replace(SPACE, " ").take(MAX_KEY) }.orEmpty()
+            return toolName + '\u0000' + masked + code
         }
+
+        /** [content] without the app's own notes after a command's output ([APP_NOTES]): only what the tool or program said. */
+        fun said(content: String): String {
+            val lines = content.lines()
+            val end = lines.indexOfFirst { it.trim() in APP_NOTES }
+            return if (end < 0) content else lines.subList(0, end).joinToString("\n")
+        }
+
+        /**
+         * The program's own line where it failed, as its output shows it: the source line Python prints under its last
+         * `File "...", line N`, or the one Node prints under `file.js:N`; null when there is none.
+         */
+        fun failedCode(content: String): String? {
+            val lines = content.lines()
+            var found: String? = null
+            for (i in 0 until lines.size - 1) {
+                if (!TRACE_PLACE.containsMatchIn(lines[i])) continue
+                val next = lines[i + 1].trim()
+                if (next.isNotEmpty() && !TRACE_PLACE.containsMatchIn(next) && !next.startsWith("^") && !next.startsWith("Traceback")) found = next
+            }
+            return found
+        }
+
+        /** The app's own notes after a command's output (termux_run's files section and hints). */
+        private val APP_NOTES = setOf("--- files ---", "--- note ---")
+
+        /** Where a traceback names a place in a program: Python's `File "x.py", line 10`, Node's `/path/x.js:10`. */
+        private val TRACE_PLACE = Regex("^\\s*File \"[^\"]+\", line \\d+|^\\S+\\.(?:js|mjs|cjs|ts):\\d+\\s*$")
 
         /** [line] without what changes from run to run of the same mistake: line numbers, positions, durations, addresses, absolute paths. */
         fun mask(line: String): String = line

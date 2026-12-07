@@ -18,7 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * by a tool would otherwise make the next call fail as too long, which ends the step.
  *
  *  0. Once the request takes more than half the room, the text of OLDER write and edit calls that a later call to the same
- *     file replaced (and of older code and commands that a later run replaced) is put as a short stub ([OlderWrites]):
+ *     file replaced (and of older inline code that a later run of a revised version replaced) is put as a short stub ([OlderWrites]):
  *     "[wrote notes.txt, 2,340 chars]". The file holds the newer text, so the older copy is out of date as well as long.
  *     The newest call for each file, and every call of the newest turn, stay whole. Below half the room nothing is
  *     changed, so the engine does not read the start of the request again for a few hundred tokens.
@@ -176,11 +176,15 @@ internal object OlderWrites {
     /** Whether [call] writes text the model sent whole: a file write or edit, code or a command run. */
     fun isWrite(call: ToolCallRequest): Boolean = call.name in KINDS
 
-    /** What [call] writes to: a later call to the same target makes it out of date. Runs of one tool share a target. */
+    /**
+     * What [call] writes to: a later call to the same target makes it out of date. A code or command run has none: its
+     * code may be the only copy of a program (review of 7 December 2026), so only a later run of a revised version of it
+     * makes it out of date ([revises]).
+     */
     private fun target(call: ToolCallRequest): String? {
         val kind = KINDS[call.name] ?: return null
         return when (kind) {
-            Kind.CODE, Kind.COMMAND -> call.name
+            Kind.CODE, Kind.COMMAND -> null
             else -> {
                 val path = string(call.arguments, "path") ?: return null
                 val where = if (call.name.startsWith("folders_")) "folder:" + string(call.arguments, "folder").orEmpty() + ":" else "workspace:"
@@ -189,16 +193,39 @@ internal object OlderWrites {
         }
     }
 
+    /** The code or command [call] sent inline (not a file it ran), or null. */
+    private fun inlineCode(call: ToolCallRequest): String? {
+        val kind = KINDS[call.name] ?: return null
+        if (kind != Kind.CODE && kind != Kind.COMMAND) return null
+        return string(call.arguments, "code") ?: string(call.arguments, "command")
+    }
+
+    private fun codeLines(code: String): Set<String> = code.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    /** A run of [newer] is a revised version of [older]: it keeps at least half of [older]'s lines. */
+    private fun revises(older: Set<String>, newer: Set<String>): Boolean =
+        older.isNotEmpty() && older.count { it in newer } * 2 >= older.size
+
     /**
-     * The calls of the messages before [before] that a later call (in any message, the newest turn included) to the same
-     * target made out of date, by message index: their ids.
+     * The calls of the messages before [before] that a later call (in any message, the newest turn included) made out of
+     * date, by message index: their ids. A write is out of date after a later write to the same file; inline code after a
+     * later run of the same tool with a revised version of it.
      */
     fun superseded(messages: List<ChatMessage>, before: Int): Map<Int, Set<String>> {
         val latest = HashMap<String, Pair<Int, String>>()
+        val runs = HashMap<String, MutableList<Triple<Int, String, Set<String>>>>()
         val out = LinkedHashMap<Int, MutableSet<String>>()
         for ((index, message) in messages.withIndex()) {
             if (message.role != ChatRole.ASSISTANT) continue
             for (call in message.toolCalls) {
+                inlineCode(call)?.let { code ->
+                    val lines = codeLines(code)
+                    val earlier = runs.getOrPut(call.name) { ArrayList() }
+                    earlier.removeAll { (i, id, old) ->
+                        revises(old, lines).also { if (it && i < before) out.getOrPut(i) { LinkedHashSet() } += id }
+                    }
+                    earlier += Triple(index, call.id, lines)
+                }
                 val target = target(call) ?: continue
                 latest.put(target, index to call.id)?.let { (i, id) -> if (i < before) out.getOrPut(i) { LinkedHashSet() } += id }
             }
@@ -209,6 +236,7 @@ internal object OlderWrites {
     /**
      * [message] with the long written text of its calls (only those in [callIds], or all when null) as stubs, or null when
      * nothing changes: no such call, nothing long, or a message the provider must get back unchanged ([canRewrite]).
+     * Inline code is stubbed only when named in [callIds] (a revised version ran later): it may be the program's only copy.
      */
     fun stub(message: ChatMessage, callIds: Set<String>?): ChatMessage? {
         if (message.role != ChatRole.ASSISTANT || !canRewrite(message)) return null
@@ -216,6 +244,7 @@ internal object OlderWrites {
         val calls = message.toolCalls.map { call ->
             val kind = KINDS[call.name]
             if (kind == null || (callIds != null && call.id !in callIds)) return@map call
+            if (callIds == null && inlineCode(call) != null) return@map call
             val stubbed = stubbed(call, kind) ?: return@map call
             changed = true
             stubbed

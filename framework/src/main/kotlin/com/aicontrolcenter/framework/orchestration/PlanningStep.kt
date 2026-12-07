@@ -316,8 +316,26 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         val objective = ctx.tasks.get(rt.rootId)?.takeIf { it.status == TaskStatus.RUNNING } ?: return
         val directorId = objective.assignee
         val why = FinalDocument.whyNot(failed)
-        val ready = directorId?.let { ctx.prepareChecked(it) } as? Readiness.Ready
-        if (ready == null) return gaveUp(objective, failed, "the Director cannot plan now")
+        // A Director whose provider is not answering just now is waited for, as a task waits for its own (review of
+        // 7 December 2026): giving up for good over a short outage would cancel the tasks that wait for this one.
+        var waits = 0
+        var found: Readiness.Ready? = null
+        while (found == null) {
+            when (val readiness = directorId?.let { ctx.prepareChecked(it) }) {
+                is Readiness.Ready -> found = readiness
+                is Readiness.NotReady -> {
+                    if (readiness.localOnly) {
+                        ctx.pauseForLocalOnly(rt, "The Director cannot plan another way for \"${failed.title}\": ${readiness.reason}.")
+                        return
+                    }
+                    if (!readiness.transient) return gaveUp(objective, failed, "the Director cannot plan now")
+                    ctx.waits.until(rt, failed.id, ctx.clock.now() + ProviderWaits.waitMs(waits++, null))
+                    if (ctx.tasks.get(rt.rootId)?.status != TaskStatus.RUNNING) return
+                }
+                null -> return gaveUp(objective, failed, "the Director cannot plan now")
+            }
+        }
+        val ready: Readiness.Ready = found
         val settings = ctx.settings.get()
         val limits = ctx.limits(objective, settings)
         val reviewOn = objective.options?.reviewResults ?: true
@@ -397,8 +415,8 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         record(stored, failed, body)
     }
 
-    /** Records, with no model call, that [failed] (a replacement) is not tried another way: it failed the same way as the task it replaced. */
-    suspend fun notAgain(objective: TaskRecord, failed: TaskRecord) = gaveUp(objective, failed, "it failed the same way as the task it replaced")
+    /** Records, with no model call, that [failed] (a replacement) is not tried another way: it was itself the other way. */
+    suspend fun notAgain(objective: TaskRecord, failed: TaskRecord) = gaveUp(objective, failed, "it was already the other way of doing a failed task")
 
     /** Records that [failed] is not done another way, and [why]. */
     private suspend fun gaveUp(objective: TaskRecord, failed: TaskRecord, why: String) =

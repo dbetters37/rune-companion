@@ -119,6 +119,46 @@ class HonestFinishUnitTest {
     }
 
     @Test
+    fun `file and code work are read from what the task asks, not from a word used in another sense`() {
+        // Review of 7 December 2026: each of these named no file or code work, yet the selection kept only file or code agents.
+        assertFalse(WorkNeeds.code("Write a video script about our product launch"))
+        assertFalse(WorkNeeds.code("Plan a 4-week training program for a 10k run"))
+        assertFalse(WorkNeeds.files("Find which plan saves the most money"))
+        assertFalse(WorkNeeds.files("Explain the changes in Node.js 22"))
+        assertFalse(WorkNeeds.files("Summarise section 2.c of the contract"))
+        assertTrue(WorkNeeds.files("Save the report as summary.md") && WorkNeeds.files("Save it to my notes") && WorkNeeds.files("Tidy the workspace"))
+        assertTrue(WorkNeeds.code("Write a Python script that counts words") && WorkNeeds.code("Run a script to resize the photos"))
+        assertTrue(WorkNeeds.code("Debug the scraper") && WorkNeeds.code("Write a program that computes prime numbers"))
+        assertEquals(emptySet(), ProofCheck.namedFiles("Explain what Node.js and Vue.js add over section 2.c"))
+    }
+
+    @Test
+    fun `only files the criteria ask to exist are required, a bare name is found where it was written, and a move is no code change`() = runBlocking {
+        val ledger = ChangeLedger("t")
+        ledger.record(exec("workspace.write", "path" to "reports/Summary.md", "content" to "x"), 1)
+        ledger.record(exec("workspace.move", "from" to "scratch.py", "to" to "old/scratch.py"), 2)
+        val looked = mutableListOf<String>()
+        val t = task("Summarise", criteria = listOf("Uses the numbers from input.csv. summary.md is saved"))
+        val problems = ProofCheck.missing(t, "Done.", ledger, canRunCode = false) { looked += it; FileState.PRESENT }
+        assertEquals(emptyList(), problems)
+        assertEquals(listOf("reports/Summary.md"), looked, "the input file is not required; the bare name is looked up where it was written")
+        assertEquals("old/scratch.py", ledger.writtenAs("scratch.py"))
+        assertNull(ledger.lastCodeChange(), "moving a code file is not code work")
+        val tidy = task("Tidy the folders", instructions = "Move old files into old/.")
+        assertEquals(emptyList(), ProofCheck.missing(tidy, "Done.", ledger, canRunCode = true) { FileState.PRESENT }, "moving scratch.py asks for no run")
+    }
+
+    @Test
+    fun `a shell run is no proof that code ran, and the follow-up says where code runs`() {
+        val ledger = ChangeLedger("t")
+        ledger.record(exec("workspace.write", "path" to "count.py", "content" to "1"), 1)
+        ledger.record(exec("scripts.run_shell", "command" to "python3 count.py"), 2)
+        assertFalse(ledger.ranAfterLastChange(), "scripts.run_shell runs with the app's own access; it is not a code run")
+        assertTrue(ProofCheck.RUN_WHERE in ProofCheck.followUp(listOf("No code was run.")))
+        assertFalse(ProofCheck.RUN_WHERE in ProofCheck.followUp(listOf("\"a.md\" does not exist.")))
+    }
+
+    @Test
     fun `the follow-up says what is missing once, and a result used unverified says so where the app can read it back`() {
         val brief = ProofCheck.followUp(listOf("\"a.md\" does not exist."))
         assertEquals(OrchestrationProtocol.TASK, OrchestrationProtocol.markerIn(brief))

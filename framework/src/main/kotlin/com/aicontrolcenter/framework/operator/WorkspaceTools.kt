@@ -70,6 +70,16 @@ internal data class TreeState(val files: Int, val folders: Int, val bytes: Long,
 
 /** Workspace helpers shared by the tools. */
 internal object WorkspaceStates {
+    /** The top-most folder on the way to [path] that is not there yet (a write would make it), or null. */
+    suspend fun firstMissingFolder(workspace: Workspace, path: RelativePath): RelativePath? {
+        var at = RelativePath.ROOT
+        for (name in path.segments.dropLast(1)) {
+            at = at.child(name)
+            if (workspace.stat(at) is DocResult.NotFound) return at
+        }
+        return null
+    }
+
     suspend fun of(workspace: Workspace, path: RelativePath, tree: Boolean = false, hashUpTo: Long? = null): EntryState =
         when (val stat = workspace.stat(path)) {
             is DocResult.Ok -> {
@@ -424,6 +434,7 @@ internal class WorkspaceWrite(private val d: OperatorToolDependencies) : Operato
             else -> {
                 val replaced = if (before.exists) 1 else 0
                 val risk = BulkRule.risk(d, context, replaced)
+                val newFolder = if (before.exists) null else WorkspaceStates.firstMissingFolder(d.workspace, path)
                 assessment(
                     if (before.exists) "Replace the workspace file ${q(path.value)} (${size(before.sizeBytes)}) with new text (${size(bytes.size.toLong())}); " +
                         "the current file goes to the workspace trash"
@@ -435,6 +446,7 @@ internal class WorkspaceWrite(private val d: OperatorToolDependencies) : Operato
                                 // What the task wrote itself: a later edit of exactly this version does not keep it again.
                                 d.ownVersions.wrote(OwnVersions.author(ctx), path, WorkspaceStates.sha256(bytes), r.value.sizeBytes, r.value.modifiedAt, d.clock.now())
                                 d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
+                                newFolder?.let { d.taskFiles.madeFolder(TaskFiles.scopeOf(ctx), it) }
                                 ToolOutcome.success(
                                     if (before.exists) "Replaced ${q(path.value)} (${size(r.value.sizeBytes)}); the previous version is in the workspace trash (workspace_restore lists it)."
                                     else "Created ${q(path.value)} (${size(r.value.sizeBytes)}).",
@@ -481,13 +493,18 @@ internal class WorkspaceAppend(private val d: OperatorToolDependencies) : Operat
         val before = WorkspaceStates.of(d.workspace, path)
         val details = listOf("File: ${q(path.value)} in the workspace", "Added: ${size(bytes.size.toLong())}, ${WorkspaceWrite.preview(content)}")
         if (before.isFolder) return assessment("Add text to ${q(path.value)}", failing("${q(path.value)} is a folder."), details)
+        val newFolder = if (before.exists) null else WorkspaceStates.firstMissingFolder(d.workspace, path)
         return assessment(
             if (before.exists) "Add ${size(bytes.size.toLong())} of text to the end of the workspace file ${q(path.value)}"
             else "Create the workspace file ${q(path.value)} with ${size(bytes.size.toLong())} of text",
             prepared(check = { before.changeTo(WorkspaceStates.of(d.workspace, path), q(path.value)) }) { ctx ->
                 when (val r = d.workspace.append(path, bytes)) {
                     is DocResult.Ok -> {
-                        d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
+                        // Only a file this call created becomes the objective's: adding to the owner's file leaves it the owner's.
+                        if (!before.exists) {
+                            d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
+                            newFolder?.let { d.taskFiles.madeFolder(TaskFiles.scopeOf(ctx), it) }
+                        }
                         ToolOutcome.success("Added ${size(bytes.size.toLong())} to ${q(path.value)}; it now has ${size(r.value.sizeBytes)}.")
                     }
                     else -> ToolOutcome.failure(OperatorText.problem(r, "Adding to ${q(path.value)}"))
@@ -554,7 +571,6 @@ internal class WorkspaceReplaceText(private val d: OperatorToolDependencies) : O
                         when (val r = d.workspace.replaceText(path, find, replacement, expectedCount = count, ownVersionSha256 = own, stillOwn = stillOwn)) {
                             is DocResult.Ok -> {
                                 remember(author, path, text.replace(find, replacement))
-                                d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
                                 ToolOutcome.success(
                                     "Replaced ${OperatorText.count(r.value, "occurrence")} in ${q(path.value)}. " +
                                         if (own == null || keptAfterAll) "The version from before this edit is in the workspace trash (workspace_restore lists it)."
@@ -678,7 +694,6 @@ internal class WorkspaceEdit(private val d: OperatorToolDependencies) : Operator
                 when (val r = d.workspace.replaceText(path, text, applied.text, expectedCount = 1, ownVersionSha256 = own, stillOwn = stillOwn)) {
                     is DocResult.Ok -> {
                         rememberVersion(author, path, applied.text)
-                        d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
                         val at = applied.lines.distinct()
                         ToolOutcome.success(
                             "Edited ${q(path.value)}: ${OperatorText.count(edits.size, "change")} (at line${if (at.size == 1) "" else "s"} " +
@@ -816,9 +831,13 @@ internal class WorkspaceMakeFolder(private val d: OperatorToolDependencies) : Op
             before.exists -> assessment(summary, prepared { ToolOutcome.success("The folder ${q(path.value)} already exists.") })
             else -> assessment(
                 summary,
-                prepared(check = { before.changeTo(WorkspaceStates.of(d.workspace, path), q(path.value)) }) {
+                prepared(check = { before.changeTo(WorkspaceStates.of(d.workspace, path), q(path.value)) }) { ctx ->
+                    val made = WorkspaceStates.firstMissingFolder(d.workspace, path.child("x")) ?: path
                     when (val r = d.workspace.makeFolder(path)) {
-                        is DocResult.Ok -> ToolOutcome.success("Created the folder ${q(path.value)}.")
+                        is DocResult.Ok -> {
+                            d.taskFiles.madeFolder(TaskFiles.scopeOf(ctx), made)
+                            ToolOutcome.success("Created the folder ${q(path.value)}.")
+                        }
                         else -> ToolOutcome.failure(OperatorText.problem(r, "Creating ${q(path.value)}"))
                     }
                 },
