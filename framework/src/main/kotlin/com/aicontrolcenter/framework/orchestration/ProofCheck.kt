@@ -51,6 +51,7 @@ internal object ProofCheck {
             problems += when {
                 ledger.runs.isEmpty() -> "No code was run."
                 change != null && lastRun != null && lastRun.ok -> "\"${change.to ?: change.path}\" changed after the code last ran; run it again."
+                lastRun?.error == ChangeLedger.STILL_RUNNING -> "The last run had not ended: check the job until it has ended."
                 else -> "The last run failed${lastRun?.error?.let { ": $it" } ?: "."}".trimEnd('.') + "."
             }
         }

@@ -60,7 +60,10 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
                 .map { LedgerEntry(Change.TRASH, id, it, ok, at, error = error) }
             "folders.delete" -> listOf(LedgerEntry(Change.TRASH, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
             // A command that ended with an exit code other than 0 did not run cleanly, whatever the call's outcome.
-            in RUNNERS -> exitCode(execution, ok).let { code ->
+            // A background job that has not ended yet (started, or checked while running) has not run cleanly yet either.
+            in RUNNERS -> if (stillRunning(execution)) {
+                listOf(LedgerEntry(Change.RUN, id, null, false, at, error = STILL_RUNNING))
+            } else exitCode(execution, ok).let { code ->
                 val clean = ok && (code == null || code == 0)
                 listOf(LedgerEntry(Change.RUN, id, null, clean, at, exitCode = code, error = error ?: if (clean) null else "exit code $code"))
             }
@@ -128,9 +131,32 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         if (files.isNotEmpty()) parts += "files: " + files.take(maxFiles).joinToString(", ") + if (files.size > maxFiles) " and ${files.size - maxFiles} more" else ""
         if (runs.isNotEmpty()) {
             val last = runs.last()
-            parts += "ran code ${runs.size} time${if (runs.size == 1) "" else "s"} (last run ${if (last.ok) "OK" else "failed"})"
+            parts += "ran code ${runs.size} time${if (runs.size == 1) "" else "s"} (last run ${if (last.ok) "OK" else if (last.error == STILL_RUNNING) "not ended" else "failed"})"
         }
         return parts.joinToString("; ")
+    }
+
+    /**
+     * For a reviewer ([ReviewEvidence]): the code runs in one line of facts, e.g. "ran code 3 times; the last run
+     * (scripts.run_js) ended with exit code 0, after the last change to a code file". Null when no code ran.
+     */
+    fun runLine(): String? {
+        val runs = runs
+        val last = runs.lastOrNull() ?: return null
+        val how = when {
+            last.error == STILL_RUNNING -> "had not ended"
+            last.exitCode != null -> "ended with exit code ${last.exitCode}"
+            last.ok -> "worked"
+            else -> "failed: ${last.error.orEmpty()}".trimEnd(' ', ':')
+        }
+        val all = entries
+        val change = all.indexOfLast { it.ok && it.kind != Change.RUN && it.kind != Change.TRASH && (isCodeFile(it.path) || isCodeFile(it.to)) }
+        val after = when {
+            change < 0 -> ""
+            all.lastIndexOf(last) > change -> ", after the last change to a code file"
+            else -> "; a code file changed after it"
+        }
+        return "ran code ${runs.size} time${if (runs.size == 1) "" else "s"}; the last run (${last.tool}) $how$after"
     }
 
     companion object {
@@ -156,6 +182,12 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         private fun named(folder: String?, path: String) = if (folder == null) clean(path) else "$folder: ${clean(path)}"
 
         private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::clean)?.takeIf { it.isNotEmpty() }
+
+        /** Said of a run whose background job had not ended when the app last looked. */
+        const val STILL_RUNNING = "it was still running in the background; check the job until it has ended"
+
+        private fun stillRunning(execution: ToolExecution): Boolean =
+            ((execution.outcome.data as? JsonObject)?.get("running") as? JsonPrimitive)?.content == "true"
 
         private fun exitCode(execution: ToolExecution, ok: Boolean): Int? =
             ((execution.outcome.data as? JsonObject)?.get("exitCode") as? JsonPrimitive)?.intOrNull ?: if (ok) 0 else null

@@ -227,6 +227,14 @@ class AgentRunner(
             (referenced + LATIN_CHARS_PER_TOKEN - 1) / LATIN_CHARS_PER_TOKEN
     }
 
+    /**
+     * Of [ids], the tools that work only once something outside this app is set up and are not set up now
+     * ([com.aicontrolcenter.framework.tools.ToolReadiness]: Termux not installed or not allowed). A task's run leaves them
+     * out, as the planning brief does: the definitions cost tokens on every call and a model would only learn by calling.
+     */
+    suspend fun notReady(ids: Collection<ToolId>): Set<ToolId> =
+        ids.filterTo(LinkedHashSet()) { id -> (tools.byId(id) as? com.aicontrolcenter.framework.tools.ToolReadiness)?.readyHere() == false }
+
     /** As [estimatePromptTokens], with memory search results written out as [AgentRunRequest.agent] reads them now. */
     internal suspend fun estimateRenderedPromptTokens(request: AgentRunRequest): Int =
         estimatePromptTokens(request.copy(messages = references.forAgent(request.messages, request.agent)))

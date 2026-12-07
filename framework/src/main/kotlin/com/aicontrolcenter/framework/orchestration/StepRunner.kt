@@ -184,7 +184,11 @@ internal class StepRunner(
         handInEarly: Boolean = true,
     ): StepResult {
         conversationId?.let { transcripts.user(it, prompt) }
-        val agent = offered(ready.agent, screens, tools, memorySave)
+        val agent = offered(ready.agent, screens, tools, memorySave).let { offered ->
+            // Termux that is not set up is not offered (package C's hook; the planning brief says the same).
+            val unready = runner.notReady(offered.toolIds)
+            if (unready.isEmpty()) offered else offered.copy(toolIds = offered.toolIds - unready)
+        }
         // A task's work: the tool families its own words clearly need are offered from the first call, and a reply that
         // only announces the work gets one turn to do it (WP-B). Steps that only answer from their brief offer no tools.
         val work = tools && task.kind == TaskKind.WORK

@@ -237,7 +237,7 @@ class ReviewLoopsEndTest {
         val review = team.script.seenBy(OrchestrationProtocol.REVIEW).single().brief
         assertTrue(BriefWriter.H_OWNER_WORDS in review && "costs on average" in review, review)
         assertTrue(BriefWriter.H_EVIDENCE in review && "Line 1: Ring" in review && "Line 200: Ring" in review, "head and tail: $review")
-        assertTrue("characters not shown" in review, review)
+        assertTrue("characters cut from the middle" in review, review)
         val evidence = review.substringAfter(BriefWriter.H_EVIDENCE)
         assertTrue(evidence.length < ReviewEvidence.ON_PHONE_CHARS + 800, "about 400 tokens: ${evidence.length}")
         val check = team.script.seenBy(OrchestrationProtocol.FACT_CHECK).single().brief
@@ -304,7 +304,7 @@ class ReviewLoopsEndTest {
         val shown = ReviewEvidence.excerpt(text, 600)
         assertTrue(shown.length <= 700, "${shown.length}")
         assertTrue(shown.startsWith("Row 1 of") && shown.endsWith("Row 300 of the sales sheet"), shown)
-        assertTrue("characters not shown" in shown)
+        assertTrue("characters cut from the middle" in shown, shown)
         assertEquals("short", ReviewEvidence.excerpt("short\n", 600))
         assertEquals(listOf(10, 245, 245), ReviewEvidence.share(listOf(10, 1000, 1000), 500))
     }

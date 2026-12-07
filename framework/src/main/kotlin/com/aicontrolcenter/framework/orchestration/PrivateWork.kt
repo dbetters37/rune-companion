@@ -41,10 +41,16 @@ object PrivateWork {
     /** The question to the owner: the owner's answer is the owner's own words, never search words. */
     const val ASK_OWNER_FUNCTION: String = "team_ask_owner"
 
+    /**
+     * Tools that change files but whose answers quote the file's lines (a find that did not match is answered with the
+     * closest line): what they return is the file's text, as a read's is.
+     */
+    val QUOTING_FUNCTIONS: Set<String> = setOf("workspace_edit")
+
     /** True when [call] reads the owner's material ([CAPABILITIES], [SHARED_IN_FOLDER], an answer of the owner). */
     fun reads(call: ToolCallRequest, tools: ToolRegistry): Boolean {
         val capability = tools.byFunctionName(call.name)?.spec?.capability?.id
-        return capability in CAPABILITIES || call.name == ASK_OWNER_FUNCTION || SHARED_IN_FOLDER in call.arguments.toString()
+        return capability in CAPABILITIES || call.name == ASK_OWNER_FUNCTION || call.name in QUOTING_FUNCTIONS || SHARED_IN_FOLDER in call.arguments.toString()
     }
 
     /** True when [memories] hold one the owner wrote or brought in (a share, a folder pick-up, an import). */

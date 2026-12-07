@@ -3,6 +3,7 @@ package com.aicontrolcenter.framework.orchestration
 import com.aicontrolcenter.core.llm.ChatMessage
 import com.aicontrolcenter.core.llm.ChatRole
 import com.aicontrolcenter.core.operator.DocResult
+import com.aicontrolcenter.core.operator.HeadTail
 import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.operator.Workspace
 import com.aicontrolcenter.core.tasks.TaskRecord
@@ -47,7 +48,7 @@ internal object ReviewEvidence {
     data class Touched(val path: String, val changed: Boolean, val folder: Boolean)
 
     private val WORKSPACE_PREFIX = "workspace_"
-    private val CHANGING = setOf("workspace_write", "workspace_append", "workspace_replace_text", "workspace_move", "workspace_make_folder", "workspace_trash", "workspace_restore")
+    private val CHANGING = setOf("workspace_write", "workspace_append", "workspace_replace_text", "workspace_edit", "workspace_move", "workspace_make_folder", "workspace_trash", "workspace_restore")
     private val FILE_NAME = Regex(
         "(?<![\\w/.-])((?:[\\w-]+/)*[\\w][\\w-]*\\.(?:txt|md|markdown|csv|tsv|json|js|mjs|py|html?|xml|ya?ml|kt|java|sh|log|css|ts|ini|toml))\\b",
         RegexOption.IGNORE_CASE,
@@ -99,7 +100,7 @@ internal object ReviewEvidence {
             when (call.name) {
                 "workspace_write" -> arg("path")?.let { "wrote $it" }
                 "workspace_append" -> arg("path")?.let { "added to $it" }
-                "workspace_replace_text" -> arg("path")?.let { "edited $it" }
+                "workspace_replace_text", "workspace_edit" -> arg("path")?.let { "edited $it" }
                 "workspace_move" -> if (arg("from") != null && arg("to") != null) "moved ${arg("from")} to ${arg("to")}" else null
                 "workspace_make_folder" -> arg("path")?.let { "made the folder $it" }
                 "workspace_trash" -> arg("path")?.let { "moved $it to the trash" }
@@ -115,12 +116,15 @@ internal object ReviewEvidence {
 
     /**
      * Reads what [task] touched ([touched], from its transcript [messages]) and names ([named]) from [workspace], within
-     * [maxChars]. With no workspace, or nothing touched or named, only the fingerprint of the result is given.
+     * [maxChars]. With no workspace, or nothing touched or named, only the fingerprint of the result is given. [ran]: the
+     * task's code runs as the app recorded them ([ChangeLedger.runLine]; null when none, or after a restart): said on the
+     * same line, and part of the fingerprint, so a run that now passes counts as a change.
      */
-    suspend fun gather(workspace: Workspace?, task: TaskRecord, messages: List<ChatMessage>, maxChars: Int): Gathered {
+    suspend fun gather(workspace: Workspace?, task: TaskRecord, messages: List<ChatMessage>, maxChars: Int, ran: String? = null): Gathered {
         val digest = MessageDigest.getInstance("SHA-256")
         val touched = touched(messages)
-        val actions = actions(messages)
+        val actions = listOfNotNull(actions(messages), ran).joinToString("; ").ifEmpty { null }
+        ran?.let { digest.update(it.toByteArray()) }
         if (workspace == null) return Gathered(actions?.let { "$H_ACTIONS $it" }, hex(digest.digest()), "")
         val changedFiles = touched.filter { it.changed && !it.folder }.map { it.path }
         val namedFiles = named(task)
@@ -180,15 +184,14 @@ internal object ReviewEvidence {
         return Gathered(text.take(maxChars + 200), hex(digest.digest()), privateText)
     }
 
-    /** [text] whole when it fits [max]; else its head and its tail, with a note on what was left out between them. */
-    fun excerpt(text: String, max: Int): String {
-        val clean = text.trimEnd()
-        if (clean.length <= max) return clean
-        val room = (max - 40).coerceAtLeast(20)
-        val head = clean.take(room * 3 / 5).substringBeforeLast('\n', clean.take(room * 3 / 5))
-        val tail = clean.takeLast(room - head.length).let { t -> t.substringAfter('\n', t) }
-        return "$head\n[… ${clean.length - head.length - tail.length} characters not shown …]\n$tail"
-    }
+    /**
+     * [text] whole when it fits [max]; else its head and its tail, with a note on what was left out between them: the one
+     * shared cut ([HeadTail]), keeping more of a file's start ([HEAD_SHARE]) than of command output's.
+     */
+    fun excerpt(text: String, max: Int): String = HeadTail.cut(text.trimEnd(), max, HEAD_SHARE)
+
+    /** A file's start says what it is: three fifths of an excerpt come from it. */
+    private const val HEAD_SHARE = 0.6
 
     /** Shares of [total] for texts of [lengths]: a short text keeps all it needs, the rest is split among the others. */
     fun share(lengths: List<Int>, total: Int): List<Int> {

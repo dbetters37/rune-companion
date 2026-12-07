@@ -59,7 +59,9 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         val kind = ReviewKind.of(review)
         // What the task wrote, read and names, as the app reads it now; and whether anything moved since the last "revise".
         val messages = if (kind == ReviewKind.REVIEW) reviewed.conversationId?.let { ctx.transcripts.messages(it) }.orEmpty() else emptyList()
-        val gathered = if (kind == ReviewKind.REVIEW) ReviewEvidence.gather(ctx.workspace, reviewed, messages, ReviewEvidence.OFF_PHONE_CHARS) else null
+        // The app's own record of the task's code runs (package A's ledger): the reviewer sees whether the code ran and how it ended.
+        val ran = if (kind == ReviewKind.REVIEW) work.ledger(reviewed.id)?.runLine() else null
+        val gathered = if (kind == ReviewKind.REVIEW) ReviewEvidence.gather(ctx.workspace, reviewed, messages, ReviewEvidence.OFF_PHONE_CHARS, ran) else null
         if (gathered != null) {
             val now = ReviewedState(reviewed.result.orEmpty(), gathered.fingerprint, gathered.text != null)
             val last = reviewed.reviews.lastOrNull()
@@ -113,7 +115,7 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
                 .map { SourceResult(it, authorName(it.assignee)) }
             val others = plan.filter { it.id != reviewed.id }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
             // A small window gets a smaller excerpt of the same files.
-            val evidence = if (ready.onPhone) ReviewEvidence.gather(ctx.workspace, reviewed, messages, ReviewEvidence.ON_PHONE_CHARS) else gathered
+            val evidence = if (ready.onPhone) ReviewEvidence.gather(ctx.workspace, reviewed, messages, ReviewEvidence.ON_PHONE_CHARS, ran) else gathered
             ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes, inputs, others, evidence?.text)
         } else null
         val brief = when (kind) {
