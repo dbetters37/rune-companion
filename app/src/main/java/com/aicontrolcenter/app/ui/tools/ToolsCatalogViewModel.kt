@@ -9,7 +9,11 @@ import com.aicontrolcenter.app.ui.components.UserMessage
 import com.aicontrolcenter.app.ui.tasks.AgentFaceUi
 import com.aicontrolcenter.core.ToolId
 import com.aicontrolcenter.core.operator.DeviceAccess
+import com.aicontrolcenter.core.operator.CommandLimits
+import com.aicontrolcenter.core.operator.CommandOutcome
 import com.aicontrolcenter.core.operator.DeviceAccessState
+import com.aicontrolcenter.core.operator.TermuxAvailability
+import com.aicontrolcenter.core.operator.TermuxRunner
 import com.aicontrolcenter.core.registry.RegistryDirectory
 import com.aicontrolcenter.core.registry.RegistrySnapshot
 import com.aicontrolcenter.core.tools.Capability
@@ -17,11 +21,13 @@ import com.aicontrolcenter.core.tools.CapabilityInfo
 import com.aicontrolcenter.core.tools.RiskLevel
 import com.aicontrolcenter.core.tools.ConstraintKind
 import com.aicontrolcenter.core.tools.ToolSpec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /** One tool in the catalogue: what it does, how risky it is, what it needs and who has it. */
 @Immutable
@@ -59,6 +65,8 @@ data class DeviceAccessUi(
     val requestLabel: String?,
     /** The button that opens Android's settings page for it, or null when there is none (or it is not installed). */
     val settingsLabel: String?,
+    /** A button that tries it for real and says what it found, or null. */
+    val checkLabel: String? = null,
 )
 
 /** One family of tools, in catalogue order. */
@@ -99,16 +107,29 @@ class ToolsCatalogViewModel(
     private val tools: List<ToolSpec>,
     private val capabilityInfo: (Capability) -> CapabilityInfo?,
     private val accessState: (DeviceAccess) -> DeviceAccessState = { DeviceAccessState.NOT_ALLOWED },
+    /** Runs a harmless command in Termux and says, in plain words, what works ([termuxCheck]). */
+    private val checkTermux: (suspend () -> String)? = null,
 ) : ViewModel() {
     private val access = MutableStateFlow(readAccess())
     private val message = MutableStateFlow<UserMessage?>(null)
     private var messageCounter = 0L
+    private val checking = MutableStateFlow(false)
 
-    val uiState: StateFlow<ToolsCatalogUiState> = combine(directory.observe(), access, message) { snapshot, states, note ->
+    val uiState: StateFlow<ToolsCatalogUiState> = combine(directory.observe(), access, message, checking) { snapshot, states, note, busy ->
         ToolsCatalogUiState(
             isLoading = false,
             families = catalogOf(tools, snapshot, capabilityInfo).map { family ->
-                family.copy(access = ACCESS_OF[family.family].orEmpty().map { accessUi(it, states.getValue(it)) })
+                family.copy(
+                    access = ACCESS_OF[family.family].orEmpty().map { access ->
+                        accessUi(access, states.getValue(access)).let { ui ->
+                            if (access == DeviceAccess.TERMUX_RUN_COMMAND && checkTermux != null && ui.state == DeviceAccessState.ALLOWED) {
+                                ui.copy(checkLabel = if (busy) "Checking Termux…" else "Check Termux")
+                            } else {
+                                ui
+                            }
+                        }
+                    },
+                )
             },
             message = note,
         )
@@ -130,6 +151,25 @@ class ToolsCatalogViewModel(
         }
     }
 
+    /** "Check Termux": runs a harmless command there and shows what it found. One check at a time. */
+    fun checkTermux() {
+        val check = checkTermux ?: return
+        if (checking.value) return
+        checking.value = true
+        viewModelScope.launch {
+            val found = try {
+                check()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "The check could not run. Try again in a moment."
+            }
+            checking.value = false
+            refreshAccess()
+            message.value = UserMessage(found, ++messageCounter)
+        }
+    }
+
     /** Android has no screen for it here. */
     fun couldNotOpen(what: String) {
         message.value = UserMessage("Android could not open $what on this phone.", ++messageCounter)
@@ -148,6 +188,36 @@ class ToolsCatalogViewModel(
             ToolFamily.APPS to listOf(DeviceAccess.INSTALL_UNKNOWN_APPS),
             ToolFamily.SCRIPTS to listOf(DeviceAccess.TERMUX_RUN_COMMAND),
         )
+
+        /** The programs "Check Termux" looks for. */
+        private val TERMUX_PROGRAMS = listOf("python3", "node", "git")
+
+        /**
+         * Runs a harmless command in Termux through [runner] and says what works, in plain words:
+         * whether Termux answers, and which of Python, Node and git are installed there.
+         */
+        suspend fun termuxCheck(runner: TermuxRunner): String {
+            when (runner.availability()) {
+                TermuxAvailability.NOT_INSTALLED -> return "Termux is not installed. Install it from F-Droid to let agents run Python, Node or shell."
+                TermuxAvailability.PERMISSION_MISSING -> return "Termux is installed, but this app may not run commands there yet: tap \"Allow Termux commands\"."
+                TermuxAvailability.READY -> Unit
+            }
+            val command = "echo aicc-ok; for p in ${TERMUX_PROGRAMS.joinToString(" ")}; do command -v \"\$p\" >/dev/null 2>&1 && echo \"have \$p\"; done"
+            return when (val outcome = runner.run(command, CommandLimits(timeoutMs = 20_000, maxOutputChars = 2_000))) {
+                is CommandOutcome.Finished -> if (outcome.stdout.contains("aicc-ok")) {
+                    val have = TERMUX_PROGRAMS.filter { outcome.stdout.contains("have $it") }
+                    val missing = TERMUX_PROGRAMS - have.toSet()
+                    "Termux works." +
+                        (if (have.isEmpty()) "" else " Installed there: ${have.joinToString(", ")}.") +
+                        (if (missing.isEmpty()) "" else " Not installed: ${missing.joinToString(", ")}; in Termux, run: pkg install ${missing.joinToString(" ") { if (it == "python3") "python" else if (it == "node") "nodejs" else it }}")
+                } else {
+                    "Termux answered, but not as expected (exit code ${outcome.exitCode}). Open Termux once and try again."
+                }
+                is CommandOutcome.TimedOut, is CommandOutcome.Failed -> "Termux did not answer. In Termux, set allow-external-apps=true in " +
+                    "~/.termux/termux.properties, then open Termux once and try again."
+                is CommandOutcome.Unavailable -> "Termux cannot run commands now: ${outcome.reason}"
+            }
+        }
 
         /** [access] in [state], in the owner's words, with the buttons that change it. */
         fun accessUi(access: DeviceAccess, state: DeviceAccessState): DeviceAccessUi = when (access) {

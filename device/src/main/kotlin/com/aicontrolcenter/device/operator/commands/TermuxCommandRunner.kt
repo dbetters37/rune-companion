@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import com.aicontrolcenter.core.operator.CommandLimits
 import com.aicontrolcenter.core.operator.CommandOutcome
 import com.aicontrolcenter.core.operator.DeviceAccess
+import com.aicontrolcenter.core.operator.HeadTail
 import com.aicontrolcenter.core.operator.TermuxAvailability
 import com.aicontrolcenter.core.operator.TermuxRunner
 import com.aicontrolcenter.device.operator.ResultMailbox
@@ -121,7 +122,10 @@ internal class TermuxCommandRunner(context: Context) : TermuxRunner {
             .putExtra(EXTRA_LABEL, "AI Control Center")
             .putExtra(EXTRA_PENDING_INTENT, result)
 
-        /** Reads Termux's result bundle; output is cut to [CommandLimits.maxOutputChars]. */
+        /**
+         * Reads Termux's result bundle; output longer than [CommandLimits.maxOutputChars] keeps its start and its end
+         * ([HeadTail]), since a traceback's last line names the error.
+         */
         internal fun outcomeOf(answer: Intent, limits: CommandLimits, elapsedMs: Long): CommandOutcome {
             val result: Bundle = answer.getBundleExtra(RESULT_BUNDLE) ?: return CommandOutcome.Failed("Termux answered without a result.")
             val error = result.getInt("err", Activity.RESULT_OK)
@@ -138,8 +142,8 @@ internal class TermuxCommandRunner(context: Context) : TermuxRunner {
             val max = limits.maxOutputChars
             return CommandOutcome.Finished(
                 exitCode = result.getInt("exitCode", -1),
-                stdout = stdout.take(max),
-                stderr = stderr.take(max),
+                stdout = HeadTail.cut(stdout, max),
+                stderr = HeadTail.cut(stderr, max),
                 truncated = cutByTermux || stdout.length > max || stderr.length > max,
                 durationMs = elapsedMs,
             )

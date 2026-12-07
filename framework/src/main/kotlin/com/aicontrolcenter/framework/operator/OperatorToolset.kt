@@ -132,6 +132,8 @@ class OperatorToolDependencies(
     val failedCommands: FailedCommands = FailedCommands(),
     /** `web.search`'s search engine: Wikipedia through [web] unless the app gives another (Brave Search with the owner's key). */
     val searcher: WebSearcher = WikipediaSearch(web),
+    /** The files each objective's own work wrote: a script may replace those, and only those ([TaskFiles]). */
+    val taskFiles: TaskFiles = TaskFiles(),
 )
 
 /**

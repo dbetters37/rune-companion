@@ -54,8 +54,8 @@ class MainActivityTest {
         compose.waitForIdle()
         assertSame(testApp.graph, (compose.activity.application as AiControlCenterApp).graph)
 
-        compose.onNodeWithText("0 of 6 agents ready to run").assertExists()
-        assertEquals(6, runBlocking { testApp.agents.getAll() }.size)
+        compose.onNodeWithText("0 of 7 agents ready to run").assertExists()
+        assertEquals(7, runBlocking { testApp.agents.getAll() }.size)
         assertEquals(AiAppStatus.NOT_INSTALLED, runBlocking { testApp.appNamed("Sample Assistant") }.status)
     }
 

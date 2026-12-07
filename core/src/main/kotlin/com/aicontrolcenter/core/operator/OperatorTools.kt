@@ -41,6 +41,10 @@ object OperatorTools {
         info("workspace.write", C.WORKSPACE_WRITE, RiskLevel.MODIFYING, ToolCategory.WORKSPACE, rule = KEEP_REPLACED),
         info("workspace.append", C.WORKSPACE_WRITE, RiskLevel.MODIFYING, ToolCategory.WORKSPACE),
         info("workspace.replace_text", C.WORKSPACE_WRITE, RiskLevel.MODIFYING, ToolCategory.WORKSPACE, rule = KEEP_EDITED),
+        info(
+            "workspace.edit", C.WORKSPACE_WRITE, RiskLevel.MODIFYING, ToolCategory.WORKSPACE,
+            rule = "Every find must occur exactly once at its turn; all edits apply together or none does. $KEEP_EDITED",
+        ),
         info("workspace.make_folder", C.WORKSPACE_WRITE, RiskLevel.MODIFYING, ToolCategory.WORKSPACE),
         info("workspace.move", C.WORKSPACE_WRITE, RiskLevel.MODIFYING, ToolCategory.WORKSPACE, rule = KEEP_REPLACED),
         info("workspace.trash", C.WORKSPACE_WRITE, RiskLevel.MODIFYING, ToolCategory.WORKSPACE, rule = BULK),
@@ -110,7 +114,11 @@ object OperatorTools {
             "screen.home", C.SCREEN_OPERATE, RiskLevel.MODIFYING, ToolCategory.ACCESSIBILITY, sendsDataOffDevice = true,
             rule = "Sets ActionAssessment.leadsTo to the launcher. Never asks.",
         ),
-        info("scripts.run_js", C.SCRIPTS_JS, RiskLevel.MODIFYING, ToolCategory.SCRIPTS, rule = "Host functions reach the workspace only, through Workspace."),
+        info(
+            "scripts.run_js", C.SCRIPTS_JS, RiskLevel.MODIFYING, ToolCategory.SCRIPTS,
+            rule = "Host functions reach the workspace only, through Workspace. A script creates new files, and replaces only files " +
+                "its own objective created or wrote (TaskFiles); a replaced file is kept in the workspace trash.",
+        ),
         info(
             "scripts.run_shell", C.SCRIPTS_SHELL, RiskLevel.MODIFYING, ToolCategory.SCRIPTS, sendsDataOffDevice = true,
             rule = "$NO_ASKING Android's system commands (ShellSystemCommands) are refused before anything runs, and so is a command " +
@@ -124,7 +132,11 @@ object OperatorTools {
         info(
             "termux.run", C.SCRIPTS_TERMUX, RiskLevel.MODIFYING, ToolCategory.SCRIPTS, sendsDataOffDevice = true,
             rule = "$NO_ASKING A command text that already failed in the same task is refused while no other Termux command ran " +
-                "since (FailedCommands). Termux can use the network, so it is blocked in local-only mode.",
+                "and nothing changed the workspace since (FailedCommands). Termux can use the network, so it is blocked in local-only mode. " +
+                "With a project, the app copies that workspace folder's files into a folder of Termux's own home and copies small " +
+                "changed text files back into the same workspace folder through Workspace (its limits and trash apply); nothing is " +
+                "written outside that folder on either side. Termux is another app (another Linux user), so what runs there cannot " +
+                "read this app's private data.",
         ),
         info(
             "permissions.request", Capabilities.BASIC_INFO, RiskLevel.SAFE, ToolCategory.SYSTEM,

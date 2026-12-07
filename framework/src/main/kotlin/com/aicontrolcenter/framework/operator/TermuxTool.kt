@@ -1,5 +1,7 @@
 package com.aicontrolcenter.framework.operator
 
+import com.aicontrolcenter.core.operator.CommandOutcome
+import com.aicontrolcenter.core.operator.DocResult
 import com.aicontrolcenter.core.operator.OwnerAskRules
 import com.aicontrolcenter.core.operator.RelativePath
 import com.aicontrolcenter.core.operator.TermuxAvailability
@@ -10,78 +12,224 @@ import com.aicontrolcenter.core.tools.ToolContext
 import com.aicontrolcenter.core.tools.ToolOutcome
 import com.aicontrolcenter.framework.operator.OperatorText.q
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** termux.run */
 internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool(
     "termux.run", "Run a Termux command",
-    "Runs one command in the Termux app (bash, in Termux's home folder) and returns its output. Needs Termux installed and set up " +
-        "by the owner. It runs without asking the owner, unless the owner turned asking on or it sends a text, calls or emails " +
-        "(termux-sms-send, termux-telephony-call, mail programs): that waits for the owner's yes. The command can use the internet, so it " +
-        "is blocked in local-only mode. A command that failed is refused if repeated unchanged in the same task.",
-    objectSchema("command") {
-        stringProp("command", "The command, e.g. \"python3 --version\".")
+    "Runs a bash command in the Termux app and returns its output: for Python, Node or shell. With \"project\" (a workspace " +
+        "folder; \".\" = top-level files) the files are copied into Termux, the command runs there and changed text files are " +
+        "copied back; without it, it runs in Termux's home. \"background\": true starts a long job and returns its id; pass " +
+        "\"job\" later for its output. Needs Termux set up by the owner. Texts, calls and email (termux-sms-send, " +
+        "termux-telephony-call, mail programs) wait for the owner's yes. Blocked in local-only mode (it can use the internet). " +
+        "A failed command is refused if repeated while nothing changed.",
+    objectSchema {
+        stringProp("command", "The command, e.g. \"python3 main.py\".")
+        stringProp("project", "Workspace folder to run in, e.g. \"primes\".")
+        boolProp("background", "True to start a long job and get its id. Default false.")
+        stringProp("job", "A background job's id, to see its output.")
+        boolProp("stop", "With \"job\": stop that job.")
         intProp("timeout_ms", "How long to wait for the result. Default 30000.", 1_000, 55_000)
     },
 ), com.aicontrolcenter.framework.tools.ToolReadiness {
+    private val projects = TermuxProjects(d)
+
     /** Termux is installed and this app may run commands in it (read by the planning brief). */
     override suspend fun readyHere(): Boolean = d.termux.availability() == TermuxAvailability.READY
 
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
         val args = Args(arguments)
-        val command = args.text("command", 8_000)!!
+        val scope = TaskFiles.scopeOf(context)
+        args.string("job")?.trim()?.takeIf { it.isNotEmpty() }?.let { job ->
+            if (args.has("command")) throw ToolCallRejected("Pass \"job\" alone to look at a job, or \"command\" to run one; not both.")
+            return assessJob(job, args.bool("stop", false), scope, args)
+        }
+        val command = args.text("command", 8_000) ?: throw ToolCallRejected("\"command\" is required.")
         ScriptTools.requireExact("command", command)
         val limits = ScriptTools.limits(d, args)
-        // Owner's report of 5 December 2026: the same failing command is not run again while no other Termux command ran in the task.
+        val project = if (args.has("project")) args.path("project") else null
+        val background = args.bool("background", false)
+        if (background && project == null) throw ToolCallRejected("A background job needs \"project\": the workspace folder it runs in (\".\" for the top level).")
+        // Owner's report of 5 December 2026: the same failing command is not run again while nothing changed: no other Termux
+        // command ran in the task and nothing changed the workspace (an edit to the program lifts it, WP-C).
         val task = FailedCommands.taskOf(context)
         val failedScope = "termux|$task"
-        d.failedCommands.refusal(failedScope, command, d.failedCommands.runCount(failedScope), limits.timeoutMs, d.clock.now(), "no other Termux command has run")
+        val key = if (project != null) "[${project.value}] $command" else command
+        d.failedCommands.refusal(failedScope, key, mark(failedScope), limits.timeoutMs, d.clock.now(), "neither the workspace nor anything in Termux changed")
             ?.let { throw CommandRefused(it, ShellSystemCommands.FAILED_BEFORE_CODE) }
+        val summary = "Run the command ${q(command)} in Termux" + (project?.let { " on a copy of ${OperatorText.path(it)}" } ?: "") +
+            if (background) " as a background job" else ""
+        setUpProblem()?.let { return assessment(summary, failing(it), dataGoesTo = GOES_TO) }
+        val files = if (project != null) {
+            val state = WorkspaceStates.of(d.workspace, project)
+            if (!project.isRoot && (!state.exists || !state.isFolder)) {
+                val hint = WorkspaceHints.similarNames(d.workspace, project, DocResult.NotFound(project.value))
+                return assessment(summary, failing("There is no workspace folder ${q(project.value)}.$hint Write the files there first, or pass \".\" for the top level."), dataGoesTo = GOES_TO)
+            }
+            projects.localFiles(project)
+        } else {
+            null
+        }
         // The owner's decision of 5 December 2026: no question per command, unless the owner turned "Ask me before each shell command" on,
-        // or the command sends a text, places a call or sends an email (Termux:API helpers, mail programs): those always ask.
+        // or the command (or, with a project, a file it runs from) sends a text, places a call or sends an email: those always ask.
         val ownerAsks = d.settings().askBeforeEachShellCommand
         val programs = runCatching { ShellCommands.read(command, ShellCommands.Places(emptyList(), RelativePath.ROOT), everyWord = false).programs.map { it.name } }
             .getOrDefault(emptyList())
-        val message = OwnerAskRules.forCommand(programs, command)
+        val message = OwnerAskRules.forCommand(programs, command) ?: files?.let { projects.askFor(it) }
         val ask = message?.ask ?: if (ownerAsks) OwnerAsk.OWNER_SETTING else null
         val risk = if (ask != null) RiskLevel.CONSEQUENTIAL else spec.risk
-        val summary = "Run the command ${q(command)} in Termux"
-        val details = listOf(
+        val fingerprint = files?.let { projects.fingerprint(it) }
+        val details = listOfNotNull(
             "Command: ${q(command)}",
-            "Time limit: ${limits.timeoutMs / 1000} s. This app stops waiting then, but Termux keeps running the command, and anything it " +
-                "started in the background, until they end.",
-            "It runs with everything Termux can reach: its own files, its installed programs, and shared storage if you allowed Termux that.",
+            project?.let {
+                "Files: ${OperatorText.count(files!!.size, "file")} of ${OperatorText.path(it)} are copied into a folder of Termux's own home first, " +
+                    "and new or changed small text files are copied back into ${OperatorText.path(it)} after it ran."
+            },
+            if (background) "It runs in the background until it ends; this app does not wait for it."
+            else "Time limit: ${limits.timeoutMs / 1000} s. This app stops waiting then" +
+                (if (project != null) ", and the command is stopped." else ", but Termux keeps running the command, and anything it started in the background, until they end."),
+            "It runs with everything Termux can reach: its own files, its installed programs, and shared storage if you allowed Termux that. " +
+                "It cannot read this app's own data.",
             "It can use the internet: whatever it can read, it can send anywhere.",
         ) + listOfNotNull(message?.let { "Asked because ${it.reason}." })
-        val availability = d.termux.availability()
-        val problem = when (availability) {
-            TermuxAvailability.NOT_INSTALLED -> "Termux is not installed."
-            TermuxAvailability.PERMISSION_MISSING -> "This app may not run commands in Termux yet; the owner allows it in Android's app permissions."
-            TermuxAvailability.READY -> null
-        }
-        if (problem != null) return assessment(summary, failing(problem), details, dataGoesTo = GOES_TO)
         return assessment(
             summary,
             risk = risk,
             ask = ask,
-            prepared = prepared(check = { if (d.termux.availability() == TermuxAvailability.READY) null else "Termux is no longer available" }) { ctx ->
+            prepared = prepared(check = {
+                when {
+                    d.termux.availability() != TermuxAvailability.READY -> "Termux is no longer available"
+                    project != null && projects.fingerprint(projects.localFiles(project)) != fingerprint -> "the files of ${OperatorText.path(project)} changed"
+                    else -> null
+                }
+            }) { ctx ->
                 d.egress.handedOver(
                     ctx, "Command handed to Termux (it can use the internet)",
-                    "A Termux command ran, which can reach the internet: ${q(command.take(300))}",
+                    "A Termux command ran, which can reach the internet: ${q(command.take(300))}" +
+                        (project?.let { ", with a copy of ${OperatorText.path(it)}" } ?: ""),
                     OperatorEgress.toApp(TERMUX_PACKAGE, "a command run in Termux, which can use the network"),
                 )
-                val outcome = d.termux.run(command, limits)
-                d.failedCommands.ended(failedScope, command, outcome, d.failedCommands.countRun(failedScope), limits.timeoutMs, d.clock.now())
-                ScriptTools.deniedFirst(outcome, ScriptTools.answer(outcome))
+                if (project == null) {
+                    val outcome = d.termux.run(command, limits)
+                    d.failedCommands.ended(failedScope, key, outcome, countAndMark(failedScope), limits.timeoutMs, d.clock.now())
+                    ScriptTools.deniedFirst(outcome, withHint(ScriptTools.answer(outcome), outcome))
+                } else {
+                    val report = projects.run(scope, project, command, limits, background)
+                    report.outcome?.let { d.failedCommands.ended(failedScope, key, it, countAndMark(failedScope), limits.timeoutMs, d.clock.now()) }
+                    answer(report, project, limits.timeoutMs)
+                }
             },
             details = details,
             dataGoesTo = GOES_TO,
         )
     }
 
+    private suspend fun assessJob(job: String, stop: Boolean, scope: String, args: Args): ActionAssessment {
+        val limits = ScriptTools.limits(d, args)
+        val summary = (if (stop) "Stop" else "Look at") + " the Termux job ${q(job)}"
+        setUpProblem()?.let { return assessment(summary, failing(it), dataGoesTo = GOES_TO) }
+        return assessment(
+            summary,
+            prepared {
+                answer(projects.check(scope, job, stop, limits), null, limits.timeoutMs)
+            },
+            listOf("Job: ${q(job)}") + listOfNotNull(if (stop) "The job and what it started are stopped." else null),
+            dataGoesTo = GOES_TO,
+        )
+    }
+
+    /** Why nothing can run in Termux now, in words for the model (and so for the owner), or null when it can. */
+    private suspend fun setUpProblem(): String? = when (d.termux.availability()) {
+        TermuxAvailability.NOT_INSTALLED -> NOT_INSTALLED
+        TermuxAvailability.PERMISSION_MISSING -> PERMISSION_MISSING
+        TermuxAvailability.READY -> null
+    }
+
+    /** The failed-command mark: it moves when another Termux command runs or anything changes the workspace. */
+    private fun mark(scope: String): Long = d.failedCommands.runCount(scope) + d.workspace.changeCount()
+
+    private fun countAndMark(scope: String): Long {
+        d.failedCommands.countRun(scope)
+        return mark(scope)
+    }
+
+    private fun withHint(answer: ToolOutcome, outcome: CommandOutcome): ToolOutcome {
+        if (outcome !is CommandOutcome.Finished || outcome.exitCode == 0) return answer
+        val said = outcome.stderr + "\n" + outcome.stdout
+        val hint = when {
+            said.contains("command not found", ignoreCase = true) -> NOT_INSTALLED_HINT
+            NO_FILE.any { said.contains(it, ignoreCase = true) } -> NO_PROJECT_HINT
+            else -> return answer
+        }
+        return answer.copy(content = answer.content + "\n" + hint)
+    }
+
+    private fun answer(report: TermuxProjects.Report, project: RelativePath?, timeoutMs: Long): ToolOutcome {
+        val where = project?.let { "Ran in Termux's copy of ${OperatorText.path(it)} (~/${report.folder})." }
+        report.jobId?.let { id ->
+            when (report.jobRunning) {
+                true -> {
+                    val log = report.jobLog
+                    val text = if (log == null) {
+                        "Started the background job ${q(id)} in Termux (~/${report.folder}). It runs on when this app stops waiting. " +
+                            "See its output with termux_run {\"job\": \"$id\"}."
+                    } else {
+                        "The job ${q(id)} is still running.\n--- output so far (the end) ---\n${log.ifEmpty { "(none)" }}"
+                    }
+                    return ToolOutcome.success(text + copied(report), buildJsonObject { put("job", id); put("running", true) })
+                }
+                false -> Unit
+                null -> return ToolOutcome.failure(report.problem ?: "The job could not be looked at.")
+            }
+        }
+        val outcome = report.outcome ?: return ToolOutcome.failure((report.problem ?: "Nothing ran.") + copied(report))
+        val base = ScriptTools.deniedFirst(outcome, ScriptTools.answer(outcome)).let { a ->
+            if (outcome is CommandOutcome.Finished && outcome.exitCode != 0 && (outcome.stderr + outcome.stdout).contains("command not found", ignoreCase = true)) {
+                a.copy(content = a.content + "\n" + NOT_INSTALLED_HINT)
+            } else {
+                a
+            }
+        }
+        val stopped = if (outcome is CommandOutcome.Finished && outcome.exitCode == 124 && report.jobId == null) {
+            "\nExit code 124: the command was stopped at its time limit of ${timeoutMs / 1000} s. For long work start it with \"background\": true."
+        } else {
+            ""
+        }
+        val text = base.content + stopped + "\n--- files ---\n" + listOfNotNull(where, report.problem).joinToString(" ") + copied(report)
+        return base.copy(content = text.trimEnd())
+    }
+
+    private fun copied(report: TermuxProjects.Report): String = buildString {
+        if (report.pushed.isNotEmpty()) append("\nCopied to Termux: ").append(names(report.pushed)).append('.')
+        if (report.notPushed.isNotEmpty()) append("\nNot copied to Termux: ").append(report.notPushed.take(10).joinToString("; ")).append('.')
+        if (report.pulled.isNotEmpty()) append("\nCopied back to the workspace: ").append(names(report.pulled)).append('.')
+        if (report.notPulled.isNotEmpty()) append("\nNot copied back: ").append(report.notPulled.take(10).joinToString("; ")).append('.')
+        if (report.outcome != null && report.pulled.isEmpty() && report.notPulled.isEmpty() && report.problem == null) append("\nNo file changed in Termux.")
+    }
+
+    private fun names(list: List<String>): String = if (list.size <= 10) list.joinToString(", ") else list.take(10).joinToString(", ") + " and ${list.size - 10} more"
+
     private companion object {
         const val TERMUX_PACKAGE = "com.termux"
 
         /** Shown as the destination: Termux, and through it the network. */
         const val GOES_TO = "the Termux app, and any address its command connects to (it can use the internet)"
+
+        const val NOT_INSTALLED = "Termux is not installed on this phone, so Python, Node and shell programs cannot run here. " +
+            "Use scripts_run_js (JavaScript) instead. To run other languages the owner can install Termux from F-Droid, " +
+            "then check it in Tools, Scripts."
+
+        const val PERMISSION_MISSING = "Termux is installed, but this app may not run commands in it yet, so Python, Node and shell " +
+            "programs cannot run here. Use scripts_run_js (JavaScript) instead. The owner can allow it in Tools, Scripts " +
+            "(\"Allow Termux commands\"), and set allow-external-apps=true in Termux."
+
+        val NO_FILE = listOf("No such file", "can't open file", "cannot open file")
+
+        const val NOT_INSTALLED_HINT = "A program is missing in Termux. Install it once, e.g. termux_run {\"command\": \"pkg install -y python\", " +
+            "\"project\": \".\", \"background\": true} (nodejs for Node), then check that job until it ended."
+
+        const val NO_PROJECT_HINT = "Termux does not see the workspace: pass \"project\" (the workspace folder with the files, " +
+            "\".\" for the top level) to run on a copy of it."
     }
 }

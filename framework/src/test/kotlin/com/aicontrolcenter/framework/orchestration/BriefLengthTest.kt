@@ -67,7 +67,10 @@ class BriefLengthTest {
          * The synthesis brief took 881; it grew on purpose to 941 (6 December 2026): one rule that it says only what the results
          * show (never that code ran, a file was saved or anything was verified unless a result says so), and each result's
          * label says whether a reviewer approved it.
+         * The planning brief grew on purpose to 740 on its own branch (WP-C, 7 December 2026): the team has a seventh agent, the
+         * Coder, whose line in the team list takes about 37 tokens. Both together, measured on lb/int after the merge
+         * (7 December 2026): 767.
          */
-        val BEFORE = mapOf("planning" to 731, "work" to 553, "review" to 840, "synthesis" to 941)
+        val BEFORE = mapOf("planning" to 767, "work" to 553, "review" to 840, "synthesis" to 941)
     }
 }

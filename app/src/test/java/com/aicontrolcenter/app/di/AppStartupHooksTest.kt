@@ -84,7 +84,7 @@ class AppStartupHooksTest {
             listOf("before", "shell", "chat", "cause", "resume", "recover(the app stopped because of an error in the app, false)", "after"),
             events.toList(),
         )
-        assertEquals(6, app.agents.getAll().size, "the steps in between ran")
+        assertEquals(7, app.agents.getAll().size, "the steps in between ran")
         assertTrue(app.activityLog.all.none { it.type == ActivityType.ERROR }, app.activityLog.all.toString())
     }
 
@@ -113,7 +113,7 @@ class AppStartupHooksTest {
         startup(app, backgroundScope, hooks).start().join()
 
         assertEquals(listOf("shell", "chat", "recover(null, false)"), events.toList())
-        assertEquals(6, app.agents.getAll().size, "every step ran")
+        assertEquals(7, app.agents.getAll().size, "every step ran")
         val errors = app.activityLog.all.filter { it.type == ActivityType.ERROR }.map { it.title }.toSet()
         assertEquals(
             setOf(

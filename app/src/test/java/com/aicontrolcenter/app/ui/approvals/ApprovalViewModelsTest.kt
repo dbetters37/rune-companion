@@ -125,7 +125,8 @@ class ApprovalViewModelsTest {
     @Test
     fun `allowing a permission once stores a grant for that one call and closes the request`() = runTest(mainRule.dispatcher) {
         val app = TestApp(backgroundScope).started()
-        app.raise(samplePermission(app.operatorId(), agentName = "Operator", taskId = null, rootId = null))
+        // Raised now: the test clock moves at every read, and starting a team of seven reads it often.
+        app.raise(samplePermission(app.operatorId(), agentName = "Operator", taskId = null, rootId = null, createdAt = app.clock.current))
         val vm = approval(app, "req_permission")
         val shown = assertNotNull(vm.uiState.value.request)
         assertEquals(listOf(RequestChoice.ALLOW_ONCE, RequestChoice.ALLOW_ALWAYS, RequestChoice.DENY), shown.choices)
@@ -150,7 +151,7 @@ class ApprovalViewModelsTest {
     fun `always is stored until revoked, and the note goes with the answer`() = runTest(mainRule.dispatcher) {
         val app = TestApp(backgroundScope).started()
         val operator = app.operatorId()
-        app.raise(samplePermission(operator, agentName = "Operator"))
+        app.raise(samplePermission(operator, agentName = "Operator", createdAt = app.clock.current))
         val vm = approval(app, "req_permission")
 
         vm.setNote("  Only for reviews.  ")

@@ -20,6 +20,7 @@ import kotlin.test.assertTrue
 /**
  * Version 4 of the starter content: the Operator's phone tools and `permissions.request` for every template agent.
  * Version 5: the Researcher's web tools, so it looks facts up itself instead of asking a teammate to.
+ * Version 6: the Coder with the workspace, JavaScript and Termux tools, the Writer's file tools, and workspace editing.
  */
 class OperatorSeedTest {
     private val world = TestWorld()
@@ -29,7 +30,7 @@ class OperatorSeedTest {
 
     /** The starter team as a version-3 install has it: information and memory tools, nothing of Phase 5. */
     private suspend fun installAtVersion3(skip: Set<String> = emptySet()) {
-        for (templateId in AgentTemplates.starterTeam - skip) {
+        for (templateId in AgentTemplates.starterTeam - skip - AgentTemplates.CODER) {
             val draft = AgentTemplates.byId(templateId)!!.draft
             manager.create(draft.copy(toolIds = BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds))
         }
@@ -41,9 +42,10 @@ class OperatorSeedTest {
     fun `the templates switch the operator tools on for the Operator only, and asking for a permission for everyone`() {
         val operatorTools = OperatorTools.all.map { it.id }.toSet() - PermissionRequestTool.ID
         assertEquals(operatorTools, AgentTemplates.operatorToolIds)
-        assertEquals(45, operatorTools.size)
+        assertEquals(46, operatorTools.size)
         for (template in AgentTemplates.all) {
-            assertTrue(PermissionRequestTool.ID in template.draft.toolIds, template.id)
+            // The Coder's tools need no permission, and its definitions stay under the menu threshold without it.
+            assertEquals(template.id != AgentTemplates.CODER, PermissionRequestTool.ID in template.draft.toolIds, template.id)
             if (template.id == AgentTemplates.OPERATOR) {
                 assertTrue(template.draft.toolIds.containsAll(operatorTools), template.id)
             } else if (template.id == AgentTemplates.RESEARCHER) {
@@ -53,6 +55,10 @@ class OperatorSeedTest {
                 // The look-up before a fact check runs the Reviewer's own web search, so the owner sees it and can switch it off.
                 assertEquals(AgentTemplates.lookUpToolIds, template.draft.toolIds.filterTo(HashSet()) { it in operatorTools }, template.id)
                 assertEquals(setOf(ToolId("web.search")), AgentTemplates.lookUpToolIds)
+            } else if (template.id == AgentTemplates.CODER) {
+                assertEquals(AgentTemplates.coderToolIds, template.draft.toolIds.filterTo(LinkedHashSet()) { it in operatorTools }, template.id)
+            } else if (template.id == AgentTemplates.WRITER) {
+                assertEquals(AgentTemplates.writerToolIds, template.draft.toolIds.filterTo(LinkedHashSet()) { it in operatorTools }, template.id)
             } else {
                 assertTrue(template.draft.toolIds.none { it in operatorTools }, "${template.id} has no phone tools")
             }
@@ -63,17 +69,24 @@ class OperatorSeedTest {
     fun `a new install has the Operator's phone tools switched on and every agent able to ask`() = runTest {
         manager.ensureDefaults()
 
-        assertEquals(5, DefaultAgentManager.SEED_VERSION)
+        assertEquals(6, DefaultAgentManager.SEED_VERSION)
         assertEquals(DefaultAgentManager.SEED_VERSION, world.settings.get().seedVersion)
         val team = world.agents.getAll()
-        assertTrue(team.all { PermissionRequestTool.ID in it.toolIds })
+        assertTrue(team.filter { it.name != "Coder" }.all { PermissionRequestTool.ID in it.toolIds })
+        assertTrue(byName("Coder").toolIds.containsAll(AgentTemplates.coderToolIds))
+        assertTrue(byName("Writer").toolIds.containsAll(AgentTemplates.writerToolIds))
         assertTrue(byName("Operator").toolIds.containsAll(AgentTemplates.operatorToolIds))
         assertTrue(byName("Researcher").toolIds.containsAll(AgentTemplates.webToolIds))
-        assertTrue(team.filter { it.name != "Operator" }.all { agent -> agent.toolIds.none { it in AgentTemplates.operatorToolIds - AgentTemplates.webToolIds } })
+        val fileAndCodeTools = AgentTemplates.coderToolIds + AgentTemplates.writerToolIds
+        assertTrue(
+            team.filter { it.name != "Operator" }
+                .all { agent -> agent.toolIds.none { it in AgentTemplates.operatorToolIds - AgentTemplates.webToolIds - fileAndCodeTools } },
+        )
         assertTrue(byName("Reviewer").toolIds.containsAll(AgentTemplates.lookUpToolIds))
         assertTrue(team.filter { it.name !in setOf("Operator", "Researcher", "Reviewer") }.all { agent -> agent.toolIds.none { it in AgentTemplates.webToolIds } })
         assertTrue(world.log.all.none { it.title == "Phone operator tools switched on" }, "a new install has nothing to upgrade")
         assertTrue(world.log.all.none { it.title == "Web tools switched on for the Researcher and the Reviewer" }, "a new install has nothing to upgrade")
+        assertTrue(world.log.all.none { it.title == "Coder added to your team" || it.title == "Coding tools switched on" }, "a new install has nothing to upgrade")
     }
 
     @Test
@@ -107,6 +120,8 @@ class OperatorSeedTest {
         assertTrue("only messages to people, buying or paying, and dangerous settings ask you first" in event.detail, event.detail)
         assertTrue(world.log.all.none { it.title == "Memory tools switched on" || it.title == "Information tools switched on" }, "earlier steps do not run again")
         assertEquals(1, world.log.all.count { it.title == "Web tools switched on for the Researcher and the Reviewer" })
+        assertEquals(1, world.log.all.count { it.title == "Coder added to your team" }, "version 6 adds the Coder")
+        assertEquals(AgentTemplates.byId(AgentTemplates.CODER)!!.draft.toolIds, byName("Coder").toolIds)
         assertEquals(grantsBefore, world.grants.observeAll().first(), "switching tools on grants nothing")
         assertTrue(grantsBefore.isEmpty())
 

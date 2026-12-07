@@ -25,8 +25,8 @@ object AgentTemplates {
     const val OPERATOR = "operator"
     const val BLANK = "blank"
 
-    /** Templates instantiated on first run, in creation order. */
-    val starterTeam: List<String> = listOf(DIRECTOR, RESEARCHER, ANALYST, WRITER, REVIEWER, OPERATOR)
+    /** Templates instantiated on first run, in creation order. The Coder joined in starter-content version 6 (WP-C). */
+    val starterTeam: List<String> = listOf(DIRECTOR, RESEARCHER, ANALYST, WRITER, CODER, REVIEWER, OPERATOR)
 
     /**
      * Every agent may ask the owner for a permission, with its reason (`permissions.request`).
@@ -52,6 +52,48 @@ object AgentTemplates {
      * screen shows the tool and switching it off there stops the look-ups.
      */
     val lookUpToolIds: Set<ToolId> = webToolIds.filterTo(LinkedHashSet()) { it.value == "web.search" }
+
+    /**
+     * The Coder's tools (WP-C, 7 December 2026): files in the workspace, JavaScript in the sealed sandbox, and Termux, which
+     * runs as another app and so cannot read this app's data. Never the shell (it runs as this app), the screen, apps or
+     * messages. Seven tools, and not `permissions.request` (they need no grant of the owner's), so with the clock, memory and
+     * team tools its definitions stay under the tool menu's threshold and no `tools_open` call is needed. Writing a file
+     * makes its folders.
+     */
+    val coderToolIds: Set<ToolId> = listOf(
+        "workspace.list", "workspace.read", "workspace.search", "workspace.write", "workspace.edit", "scripts.run_js", "termux.run",
+    ).mapTo(LinkedHashSet()) { ToolId(it) }
+
+    /** The tool this version added to the workspace family: the Operator, which has every workspace tool, gets it too. */
+    val editToolIds: Set<ToolId> = setOf(ToolId("workspace.edit"))
+
+    /** The Writer saves its document itself (task bench 6 December 2026, run 5: a separate copy task took 5.4 minutes). */
+    val writerToolIds: Set<ToolId> = listOf("workspace.write", "workspace.append").mapTo(LinkedHashSet()) { ToolId(it) }
+
+    /** The Coder's instructions before version 6, when it had no tools: replaced on upgrade only when the owner never changed them. */
+    internal const val CODER_INSTRUCTIONS_V5: String =
+        "You are a software specialist. Write correct, readable code that does exactly what was asked, and explain how to run it.\n" +
+            "State your assumptions about the environment. When you cannot test something, say so and describe how to test it.\n" +
+            "Prefer the simplest solution that works. Never claim code was executed unless a tool actually ran it and you saw the output."
+
+    internal const val CODER_DESCRIPTION_V5: String = "Writes, explains and debugs code and scripts."
+
+    /** The Writer's instructions before version 6. */
+    internal const val WRITER_INSTRUCTIONS_V5: String =
+        "You are a writing specialist. Turn the material you are given into a clear, well organised document for the stated reader.\n" +
+            "Lead with the conclusion, keep every claim faithful to the source material, and do not add facts of your own.\n" +
+            "Use headings and lists where they help. When the material is incomplete or contradictory, say so in the document instead of smoothing it over."
+
+    internal const val CODER_DESCRIPTION: String = "Writes programs, runs them and fixes them until they work."
+
+    /** About 120 tokens: the write, run, read the error, fix, run again loop, and what to hand in. */
+    internal const val CODER_INSTRUCTIONS: String =
+        "You write programs and make them work. Work in files, step by step:\n" +
+            "1. Write the program with workspace_write.\n" +
+            "2. Run it: scripts_run_js with \"file\" for JavaScript; termux_run with \"project\" for Python, Node or shell " +
+            "(if Termux is not set up, use JavaScript).\n" +
+            "3. Read the error, fix the file with workspace_edit, and run it again. Repeat until it runs and its checks pass.\n" +
+            "4. Answer with the files, how to run them, and the output of the last run. Never say it works unless your last run shows it."
 
     private val definitions: List<AgentTemplate> = listOf(
         AgentTemplate(
@@ -141,11 +183,13 @@ object AgentTemplates {
                     You are a writing specialist. Turn the material you are given into a clear, well organised document for the stated reader.
                     Lead with the conclusion, keep every claim faithful to the source material, and do not add facts of your own.
                     Use headings and lists where they help. When the material is incomplete or contradictory, say so in the document instead of smoothing it over.
+                    When the task names a file, save the document there yourself with workspace_write.
                 """.trimIndent(),
                 personality = "Clear, warm and concise. Dislikes padding.",
                 responsibilities = listOf("Draft documents", "Organise and edit material", "Summarise for a reader"),
                 skills = setOf("writing", "editing", "summarization", "documentation"),
                 generation = GenerationSettings(temperature = 0.6),
+                toolIds = writerToolIds,
                 colorIndex = 3,
                 templateId = WRITER,
             ),
@@ -153,20 +197,17 @@ object AgentTemplates {
         AgentTemplate(
             id = CODER,
             title = "Coder",
-            summary = "Writes, explains and debugs code and scripts.",
+            summary = "Writes programs and scripts in the workspace, runs them and fixes them until they work.",
             draft = AgentDraft(
                 name = "Coder",
                 kind = AgentKind.SPECIALIST,
-                description = "Writes, explains and debugs code and scripts.",
-                systemInstructions = """
-                    You are a software specialist. Write correct, readable code that does exactly what was asked, and explain how to run it.
-                    State your assumptions about the environment. When you cannot test something, say so and describe how to test it.
-                    Prefer the simplest solution that works. Never claim code was executed unless a tool actually ran it and you saw the output.
-                """.trimIndent(),
+                description = CODER_DESCRIPTION,
+                systemInstructions = CODER_INSTRUCTIONS,
                 personality = "Pragmatic and careful. Explains trade-offs briefly.",
-                responsibilities = listOf("Write code and scripts", "Debug problems", "Explain technical choices"),
-                skills = setOf("coding", "debugging", "scripting", "technical-design"),
+                responsibilities = listOf("Write code and scripts", "Run and test them", "Fix errors until the code works"),
+                skills = setOf("coding", "debugging", "scripting", "testing"),
                 generation = GenerationSettings(temperature = 0.2),
+                toolIds = coderToolIds,
                 colorIndex = 4,
                 templateId = CODER,
             ),
@@ -235,9 +276,11 @@ object AgentTemplates {
      * agent can answer "what day is it", remember what it learns and ask for what it lacks
      * without the owner configuring anything. What an agent may read or write in memory is
      * still decided by its memory policy; sharing into a space is left for the owner to switch on.
+     * The Coder does not ask for permissions: its tools need none, and leaving it out keeps its tools under the menu threshold.
      */
     val all: List<AgentTemplate> = definitions.map {
-        it.copy(draft = it.draft.copy(toolIds = it.draft.toolIds + BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + askToolIds))
+        val ask = if (it.id == CODER) emptySet() else askToolIds
+        it.copy(draft = it.draft.copy(toolIds = it.draft.toolIds + BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + ask))
     }
 
     fun byId(id: String): AgentTemplate? = all.firstOrNull { it.id == id }

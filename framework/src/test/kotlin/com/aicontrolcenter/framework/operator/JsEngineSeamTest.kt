@@ -62,17 +62,19 @@ class JsEngineSeamTest {
     }
 
     @Test
-    fun `the host an engine is handed reads and writes the workspace in this process, and never replaces a file`() {
+    fun `the host an engine is handed reads and writes the workspace in this process, and replaces only what the objective wrote`() {
         f.put("in.txt", "seven")
         val engine = RecordingEngine { host ->
             val read = host!!.read("in.txt")
             host.write("out.txt", read.uppercase())
-            val again = runCatching { host.write("out.txt", "replaced") }.exceptionOrNull()
-            JsOutcome.Finished("\"${again?.javaClass?.simpleName}\"", false, emptyList(), false)
+            host.write("out.txt", "replaced")
+            val owners = runCatching { host.write("in.txt", "overwritten") }.exceptionOrNull()
+            JsOutcome.Finished("\"${owners?.javaClass?.simpleName}\"", false, emptyList(), false)
         }
         val outcome = runJs(engine, "code" to "workspace", "workspace" to "write")
-        assertEquals("Result: \"JsHostError\"", outcome.content)
-        assertEquals("SEVEN", f.file("out.txt").readText())
+        assertEquals("Result: \"JsHostError\"", outcome.content, "a file the objective did not write is never replaced")
+        assertEquals("replaced", f.file("out.txt").readText(), "a file the script itself wrote may be replaced")
+        assertEquals("seven", f.file("in.txt").readText())
     }
 
     @Test

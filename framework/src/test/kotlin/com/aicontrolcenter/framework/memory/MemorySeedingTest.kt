@@ -33,9 +33,9 @@ class MemorySeedingTest {
 
     private suspend fun byName(name: String): AgentProfile = world.agents.getAll().single { it.name == name }
 
-    /** What an install at [version] looks like: the starter team with the template tools of that version, minus [skip]. */
+    /** What an install at [version] looks like: the starter team with the template tools of that version, minus [skip]. Before version 6 it had no Coder. */
     private suspend fun installAt(version: Int, skip: Set<String> = emptySet()) {
-        for (templateId in AgentTemplates.starterTeam - skip) {
+        for (templateId in AgentTemplates.starterTeam - skip - AgentTemplates.CODER) {
             val draft = AgentTemplates.byId(templateId)!!.draft
             val tools = if (version >= 2) BuiltInTools.defaultToolIds else emptySet()
             manager.create(draft.copy(toolIds = tools))
@@ -60,9 +60,9 @@ class MemorySeedingTest {
         manager.ensureDefaults()
         seeder.ensureDefaults()
 
-        assertEquals(5, DefaultAgentManager.SEED_VERSION)
+        assertEquals(6, DefaultAgentManager.SEED_VERSION)
         val team = world.agents.getAll()
-        assertEquals(6, team.size)
+        assertEquals(7, team.size)
         assertTrue(team.all { it.toolIds.containsAll(MemoryTools.defaultToolIds) })
         val space = spaces().single()
         assertEquals(MemorySeeder.TEAM_SPACE_NAME, space.name)
@@ -71,7 +71,7 @@ class MemorySeedingTest {
         assertEquals(MemorySeeder.MEMORY_SEED_VERSION, world.settings.get().memorySeedVersion)
         val event = world.events(ActivityType.MEMORY).single()
         assertEquals("Shared space created: Team knowledge", event.title)
-        assertTrue("6 starter agents can read it. Only Director can add to it." in event.detail, event.detail)
+        assertTrue("7 starter agents can read it. Only Director can add to it." in event.detail, event.detail)
         assertTrue(world.memory.access(MemoryActor.Agent(byName("Director"))).canWrite(MemoryScope.Shared(space.id)))
         assertFalse(world.memory.access(MemoryActor.Agent(byName("Writer"))).canWrite(MemoryScope.Shared(space.id)))
 
@@ -97,7 +97,9 @@ class MemorySeedingTest {
         val ask = AgentTemplates.askToolIds
         assertEquals(setOf(TEAM_LIST) + MemoryTools.defaultToolIds + ask + AgentTemplates.webToolIds, byName("Researcher").toolIds, "the clock the owner removed stays removed")
         assertEquals(BuiltInTools.defaultToolIds + MemoryTools.defaultToolIds + ask, byName("Analyst").toolIds)
-        assertEquals(setOf(ToolId("some.future_tool")) + MemoryTools.defaultToolIds + ask, world.agents.get(coder.id)!!.toolIds)
+        // The Coder asks for no permission; version 6 gives it the coding tools.
+        assertEquals(setOf(ToolId("some.future_tool")) + MemoryTools.defaultToolIds + AgentTemplates.coderToolIds, world.agents.get(coder.id)!!.toolIds)
+        assertEquals(1, world.agents.getAll().count { it.templateId == AgentTemplates.CODER }, "the owner's Coder is kept, and no second one is added")
         assertEquals(setOf(ClockTool.ID), world.agents.get(handMade.id)!!.toolIds, "an agent not made from a template is left alone")
         assertEquals(DefaultAgentManager.SEED_VERSION, world.settings.get().seedVersion)
         val event = world.log.all.single { it.title == "Memory tools switched on" }
@@ -140,7 +142,8 @@ class MemorySeedingTest {
         val space = spaces().single()
         assertTrue(space.id !in world.agents.get(mine.id)!!.memory.readableSpaces, "the owner's own agents are left alone")
         assertEquals(listOf("Chief"), world.agents.getAll().filter { space.id in it.memory.writableSpaces }.map { it.name })
-        assertEquals(7, world.agents.getAll().count { space.id in it.memory.readableSpaces })
+        // The six starter agents, Chief and the Coder version 6 added.
+        assertEquals(8, world.agents.getAll().count { space.id in it.memory.readableSpaces })
         assertTrue(world.log.all.any { it.title == "Agent updated" && "memory policy" in it.detail }, "access is given as an ordinary, recorded edit")
     }
 

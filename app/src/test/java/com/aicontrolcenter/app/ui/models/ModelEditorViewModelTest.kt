@@ -135,12 +135,12 @@ class ModelEditorViewModelTest {
             app.graph.agentManager.assignModel(app.agentNamed("Writer").profile.id, sample)
             app.graph.agentManager.assignModel(app.agentNamed("Researcher").profile.id, Simulator.MODEL_ID)
             val viewModel = editor(app, sample)
-            assertEquals(6, viewModel.uiState.value.agentCount)
+            assertEquals(7, viewModel.uiState.value.agentCount)
 
             viewModel.openUseForAgents()
             val open = assertNotNull(viewModel.uiState.value.useForAgents)
             assertEquals(
-                listOf("Director", "Analyst", "Operator", "Researcher", "Reviewer", "Writer"),
+                listOf("Director", "Analyst", "Coder", "Operator", "Researcher", "Reviewer", "Writer"),
                 open.choices.map { it.name },
                 "the Director first, then by name",
             )
@@ -150,25 +150,25 @@ class ModelEditorViewModelTest {
             assertEquals("Now: ${Simulator.MODEL_DISPLAY_NAME}", byName.getValue("Researcher").currentModel)
             assertEquals("Now: no model", byName.getValue("Analyst").currentModel)
             assertEquals("Already uses this model", byName.getValue("Writer").currentModel)
-            assertEquals(5, open.changeCount)
+            assertEquals(6, open.changeCount)
             assertEquals("Leaves this device", open.warning?.title, "the same warning as the agent editor gives")
             assertFalse(assertNotNull(open.warning).blocksRunning)
 
             viewModel.toggleAgentChoice(byName.getValue("Analyst").id)
-            assertEquals(4, viewModel.uiState.value.useForAgents?.changeCount)
+            assertEquals(5, viewModel.uiState.value.useForAgents?.changeCount)
             viewModel.useForChosenAgents()
 
             assertNull(viewModel.uiState.value.useForAgents, "the chooser closes")
             assertEquals(
-                "Gemma 3 4B is now the model of Director, Operator, Researcher and Reviewer.",
+                "Gemma 3 4B is now the model of Director, Coder, Operator, Researcher and Reviewer.",
                 viewModel.uiState.value.message?.text,
                 "names every agent that changed, and not the one that already used it",
             )
-            for (name in listOf("Director", "Operator", "Researcher", "Reviewer", "Writer")) {
+            for (name in listOf("Director", "Coder", "Operator", "Researcher", "Reviewer", "Writer")) {
                 assertEquals(sample, app.agentNamed(name).profile.modelId, name)
             }
             assertNull(app.agentNamed("Analyst").profile.modelId, "an agent taken off the list is left alone")
-            assertEquals(5, viewModel.uiState.value.agentsUsing.size)
+            assertEquals(6, viewModel.uiState.value.agentsUsing.size)
         }
 
     @Test
@@ -386,9 +386,9 @@ class ModelEditorViewModelTest {
             val offer = assertNotNull(cheap.uiState.value.cheaper)
             assertTrue(offer.isThisModel)
             assertEquals("Cheaper model for helpers", offer.title)
-            val helpers = listOf("Operator", "Researcher", "Reviewer", "Writer").map { app.agentNamed(it).profile.id }.toSet()
+            val helpers = listOf("Coder", "Operator", "Researcher", "Reviewer", "Writer").map { app.agentNamed(it).profile.id }.toSet()
             assertEquals(helpers, offer.helpers, "every helper on the dear model, not the Director")
-            assertTrue("Operator, Researcher, Reviewer and Writer" in offer.text, offer.text)
+            assertTrue("Coder, Operator, Researcher, Reviewer and Writer" in offer.text, offer.text)
             assertTrue("The Director keeps its own model." in offer.text)
             assertNull(offer.tradeOff, "rated as well as the helpers' model: nothing traded away")
 

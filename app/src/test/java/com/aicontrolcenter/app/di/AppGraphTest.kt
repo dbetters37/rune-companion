@@ -32,11 +32,11 @@ class AppGraphTest {
         val first = app.graph.start()
         first.join()
 
-        assertEquals(6, app.agents.getAll().size)
+        assertEquals(7, app.agents.getAll().size)
         assertEquals(app.director().profile.id, app.settings.get().directorAgentId)
 
         assertSame(first, app.graph.start(), "a second start is the same piece of work")
-        assertEquals(6, app.agents.getAll().size)
+        assertEquals(7, app.agents.getAll().size)
     }
 
     @Test
@@ -51,7 +51,7 @@ class AppGraphTest {
         assertEquals(1, app.shellSweeps.get(), "once per start of the process")
         val said = app.activityLog.all.single { it.title == "Stopped what a shell command had left running" }
         assertTrue("2 processes" in said.detail, said.detail)
-        assertEquals(6, app.agents.getAll().size, "the other steps ran")
+        assertEquals(7, app.agents.getAll().size, "the other steps ran")
 
         val clean = TestApp(backgroundScope)
         clean.graph.start().join()
@@ -134,7 +134,7 @@ class AppGraphTest {
         app.scanFailure = IllegalStateException("package manager died")
 
         app.graph.start().join()
-        assertEquals(6, app.agents.getAll().size, "agents are still created when the app scan fails")
+        assertEquals(7, app.agents.getAll().size, "agents are still created when the app scan fails")
         val failure = assertNotNull(app.activityLog.all.firstOrNull { it.type == ActivityType.ERROR })
         assertEquals("Could not refresh AI app statuses", failure.title)
         assertEquals("package manager died", failure.detail)

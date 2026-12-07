@@ -154,9 +154,12 @@ class SystemShellRunnerTest {
         val out = finished(runner.run(loud, dir(), CommandLimits(timeoutMs = 10_000, maxOutputChars = 100)))
 
         assertEquals(0, out.exitCode)
-        assertEquals(100, out.stdout.length)
-        assertEquals(100, out.stderr.length)
-        assertTrue(out.stdout.startsWith("0123456789\n"))
+        assertTrue(out.stdout.length in 90..100, out.stdout)
+        assertTrue(out.stderr.length in 90..100, out.stderr)
+        // WP-C: the start and the end are kept (the end is where an error is), the middle is cut.
+        assertTrue(out.stdout.startsWith("012345"), out.stdout)
+        assertTrue(out.stdout.endsWith("789\ndone\n"), out.stdout)
+        assertTrue("characters cut from the middle" in out.stdout, out.stdout)
         assertTrue(out.truncated)
     }
 

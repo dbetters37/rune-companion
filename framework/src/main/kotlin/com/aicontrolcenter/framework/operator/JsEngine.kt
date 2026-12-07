@@ -29,8 +29,8 @@ package com.aicontrolcenter.framework.operator
  *  - [run] returns about [run]'s time limit plus the engine's grace after the script's own code
  *    started, also when the script does not stop;
  *  - the limits that protect the app hold whatever the engine does: no host call after [run]
- *    has returned, no write unless [JsHost.canWrite], only new files, and a bounded number of
- *    them. In this process [JsSandbox] and [WorkspaceJsHost] keep them. An engine in another
+ *    has returned, no write unless [JsHost.canWrite], only new files (or files the host itself
+ *    lets a script replace: those its own objective wrote), and a bounded number of them. In this process [JsSandbox] and [WorkspaceJsHost] keep them. An engine in another
  *    process is not trusted to keep any of them (rule 11), so its part in this process keeps
  *    them on the host object it hands over, and bounds the sizes of what comes back.
  */
@@ -95,7 +95,7 @@ interface JsHost {
     /** Entries as (name, isFolder, sizeBytes). */
     fun list(path: String): List<Triple<String, Boolean, Long?>>
 
-    /** Creates a new file; returns its path. */
+    /** Creates a new file, or replaces one the host allows a script to replace; returns its path. */
     fun write(path: String, text: String): String
 }
 

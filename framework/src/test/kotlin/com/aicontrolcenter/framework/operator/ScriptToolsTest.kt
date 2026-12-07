@@ -28,7 +28,7 @@ class ScriptToolsTest {
     }
 
     @Test
-    fun `run js reaches the workspace only as asked, and never replaces a file`() = runBlocking {
+    fun `run js reaches the workspace only as asked, and replaces only files its objective wrote`() = runBlocking {
         f.put("data/in.json", """{"items":[3,4]}""")
         val none = f.fails("scripts.run_js", "code" to "workspace.read('data/in.json')")
         assertTrue("workspace" in none.content && "not defined" in none.content, none.content)
@@ -39,9 +39,12 @@ class ScriptToolsTest {
         val write = f.ok("scripts.run_js", "code" to "workspace.write('out/sum.txt', String(7))", "workspace" to "write")
         assertEquals("Result: \"out/sum.txt\"", write.content)
         assertEquals("7", f.file("out/sum.txt").readText())
-        val again = f.fails("scripts.run_js", "code" to "workspace.write('out/sum.txt', 'replaced')", "workspace" to "write")
-        assertTrue("never replace" in again.content, again.content)
-        assertEquals("7", f.file("out/sum.txt").readText())
+        // A file this objective wrote may be replaced; one it did not (the owner's) never is.
+        f.ok("scripts.run_js", "code" to "workspace.write('out/sum.txt', 'replaced')", "workspace" to "write")
+        assertEquals("replaced", f.file("out/sum.txt").readText())
+        val owners = f.fails("scripts.run_js", "code" to "workspace.write('data/in.json', '{}')", "workspace" to "write")
+        assertTrue("only files this objective wrote" in owners.content, owners.content)
+        assertEquals("""{"items":[3,4]}""", f.file("data/in.json").readText())
         val escape = f.fails("scripts.run_js", "code" to "workspace.read('../secret')", "workspace" to "read")
         assertTrue("\"..\"" in escape.content, escape.content)
         val trash = f.fails("scripts.run_js", "code" to "workspace.list('.trash')", "workspace" to "read")

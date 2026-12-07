@@ -29,8 +29,8 @@ class AgentsViewModelTest {
         app.graph.agentManager.ensureDefaults()
         val state = agents(app).uiState.value
 
-        assertEquals(listOf("Director", "Researcher", "Analyst", "Writer", "Reviewer", "Operator"), state.rows.map { it.name })
-        assertEquals(6, state.totalCount)
+        assertEquals(listOf("Director", "Researcher", "Analyst", "Writer", "Coder", "Reviewer", "Operator"), state.rows.map { it.name })
+        assertEquals(7, state.totalCount)
         assertTrue(state.rows.all { it.model == null && it.status.text == "No model yet" && it.status.tone == StatusTone.INFO })
         assertTrue(state.rows.all { it.statusDetail == null }, "the chip already says everything there is to say")
         assertEquals(listOf("Director"), state.rows.filter { it.isDesignatedDirector }.map { it.name })
@@ -45,13 +45,13 @@ class AgentsViewModelTest {
         val viewModel = agents(app)
 
         viewModel.setRoleFilter(AgentKind.SPECIALIST)
-        assertEquals(listOf("Researcher", "Analyst", "Writer"), viewModel.uiState.value.rows.map { it.name })
+        assertEquals(listOf("Researcher", "Analyst", "Writer", "Coder"), viewModel.uiState.value.rows.map { it.name })
 
         viewModel.setStatusFilter(AgentStatusFilter.DISABLED)
         assertEquals(listOf("Writer"), viewModel.uiState.value.rows.map { it.name })
 
         viewModel.setStatusFilter(AgentStatusFilter.UNAVAILABLE)
-        assertEquals(listOf("Researcher", "Analyst"), viewModel.uiState.value.rows.map { it.name })
+        assertEquals(listOf("Researcher", "Analyst", "Coder"), viewModel.uiState.value.rows.map { it.name })
 
         viewModel.setQuery("  ANA ")
         assertEquals(listOf("Analyst"), viewModel.uiState.value.rows.map { it.name })
@@ -59,10 +59,10 @@ class AgentsViewModelTest {
 
         viewModel.setQuery("nobody")
         assertEquals(emptyList(), viewModel.uiState.value.rows)
-        assertEquals(6, viewModel.uiState.value.totalCount, "no match is not the same as no agents")
+        assertEquals(7, viewModel.uiState.value.totalCount, "no match is not the same as no agents")
 
         viewModel.clearFilters()
-        assertEquals(6, viewModel.uiState.value.rows.size)
+        assertEquals(7, viewModel.uiState.value.rows.size)
         assertNull(viewModel.uiState.value.roleFilter)
     }
 
@@ -88,7 +88,7 @@ class AgentsViewModelTest {
 
         val state = agents(app, AgentStatusFilter.UNAVAILABLE).uiState.value
         assertEquals(AgentStatusFilter.UNAVAILABLE, state.statusFilter)
-        assertEquals(5, state.rows.size)
+        assertEquals(6, state.rows.size)
         assertFalse("Director" in state.rows.map { it.name })
     }
 

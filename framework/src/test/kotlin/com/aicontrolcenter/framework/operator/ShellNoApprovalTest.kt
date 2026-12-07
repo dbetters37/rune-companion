@@ -277,10 +277,15 @@ class ShellNoApprovalTest {
         f.termux.respond = { if (it == "python3 x.py") CommandOutcome.Finished(1, "", "SyntaxError", false, 5) else CommandOutcome.Finished(0, "", "", false, 5) }
         f.fails("termux.run", "command" to "python3 x.py")
         val refused = f.rejected("termux.run", "command" to "python3 x.py")
-        assertTrue("no other Termux command has run" in refused, refused)
+        assertTrue("neither the workspace nor anything in Termux changed" in refused, refused)
         f.ok("termux.run", "command" to "sed -i s/a/b/ x.py")
         f.fails("termux.run", "command" to "python3 x.py")
         assertEquals(listOf("python3 x.py", "sed -i s/a/b/ x.py", "python3 x.py"), f.termux.runs.map { it.command })
+        // WP-C: a change to the workspace (the agent fixed its file) lets it run again, too.
+        f.rejected("termux.run", "command" to "python3 x.py")
+        f.ok("workspace.write", "path" to "notes.txt", "content" to "fixed")
+        f.fails("termux.run", "command" to "python3 x.py")
+        assertEquals(4, f.termux.runs.size)
         // Permission Denial in Termux is said first, too.
         f.termux.respond = { CommandOutcome.Finished(255, "", "java.lang.SecurityException: Permission Denial", false, 5) }
         assertTrue(f.fails("termux.run", "command" to "am start x").content.startsWith(ShellSystemCommands.DENIED_NOTE))
