@@ -1086,6 +1086,162 @@ What was seen for the fixes:
 - On a real run: the reviewer's folder listing, trashed files in the reviewer's evidence, the
   follow-up for a saved program that never ran from its file, and "no files changed".
 
+## 0.6.0-preview12: folder work to the move tools, script hints, omissions are not wrong facts, cancelled calls counted
+
+A small release on top of preview11 that fixes what the preview11 bench found. Nothing of it
+has run on a real phone yet. On the bench it finished the same number of objectives as
+preview11 (8 of 9), but it used **more** model calls and input tokens, mostly in three runs
+(see "Before and after"). Several of the fixes were not exercised by any bench run, and the
+bench found new problems that are NOT fixed in this release (see "Known problems").
+
+### What changed for you
+
+- **Sorting files into folders goes to an agent that can move files.** A step that moves, sorts
+  or organises files into folders now goes only to an agent with the move and make-folder tools,
+  even when the plan gave it to the Coder as a script. Such a step gets one short app note
+  ("scripts cannot move files or make folders") and loses its script criteria, so the app's
+  check no longer asks for a code run there.
+- **Better hints when a script fails.** The app's script engine rejects `for (const x of ...)`;
+  a failed run now says to use `let`. Code that uses Node's require, fs or process now gets the
+  Node hint even when the error is a syntax error. When both saved code and new code are given,
+  the saved file runs and the result says the new code was not run.
+- **The fact check no longer treats a left-out line as a wrong fact.** Internal ids, hashes and
+  the team's names are not counted as evidence, and "X is left out" is a can't-check point
+  unless it names a new number or corrects a value. When a task is used while the reviewer
+  still had concerns, its line in "Checked by the app" says so.
+- **Invented run commands are removed from the final answer** for `scripts_run_js --file ...`
+  and `termux.run ...` lines, when the team saved a program. No extra model call.
+- **Small files are passed whole to the final answer.** A file that fits its share of the
+  excerpt budget (plus the cut marker) is no longer cut; what small files leave over goes to
+  the larger ones. The total budget is unchanged.
+- **A task cancelled at a time cap now counts its model calls and tokens** in its own usage.
+  The Usage screen and the money limit already counted every call.
+- **What asks you is unchanged:** texts, calls, email, buying or paying, and the dangerous
+  Settings pages. No new questions and no work limits were added.
+
+### Token cost of these changes
+
+- Plan requests: no change (MEASURED: identical size for all 9 bench objectives).
+- Folder note: about 28 tokens, only on a folder step that was planned as a script (estimated
+  with the app's own counter; it did not fire on the bench).
+- Script hints: 23 tokens (`let`), 51 (Node) and 28 (code not run), only in failed or affected
+  results (app's own counter; the new ones did not fire on the bench).
+- Small files passed whole: up to about 46 more tokens when two small files are passed
+  (ESTIMATE, characters / 4), never above the old total budget. On the bench the final-answer
+  file section stayed within its budget (MEASURED).
+- Fact check, run-command clean-up, cancelled-call counting and the "still had concerns" line:
+  0 model tokens.
+
+### Before and after, on real models (build machine, not a phone)
+
+The same nine objectives and settings as preview11: worker Qwen3.5 4B, checker Gemma 4 E4B,
+review on, the owner never answering, 25-minute cap, Termux not installed, no real web. All
+nine ran on the preview12 code (the version number is the only change since). One run per
+objective per build, so single numbers are partly chance. "Correct" means the files were
+recomputed by hand, and the saved programs were run again outside the app.
+
+| # | Objective | preview8 | preview10 | preview11 | preview12 |
+|---|---|---|---|---|---|
+| 1 | Savings by code | done; number right, no script; 10.1 min | done; number right, script not saved; 11.6 min | done, right; 9.5 min | done, right (449.88), after rewriting the same script 3 times; 15.7 min |
+| 2 | Temperatures by code | done, right; 14.4 min | done; the saved program does not run; 22.7 min | done, right; 11.0 min | done, right (7 of 7); the answer invents `node temp_converter.js`; 12.4 min |
+| 3 | Note clean-up | stuck (right at ~7 min); 25 min | done, right; 6.6 min | done, right, 2 review rounds; 24.3 min | done, **partly right**: to-dos 6 of 6, but the summary leaves out 1 of 6 lines; 8.8 min |
+| 4 | Wrong file name | done, right; 8.3 min | done, right; 6.4 min | done, right; 7.7 min | done, right (9), but a follow-up that could not be met cost 10 calls and a false "Not verified" line; 14.1 min |
+| 5 | Budget | done, right; 16.5 min | done, right; 8.3 min | done, right; 11.8 min | done, right; 13.6 min |
+| 6 | Trip for me and 4 friends | done, wrong ($288); 19.0 min | done, right ($360); 13.3 min | done, right ($360); 10.0 min | done, right ($360); 16.1 min |
+| 7 | Vague folder request | stuck (right at ~10 min); 25 min | stuck at the cap, files right at ~10 min; 25 min | stuck; nothing sorted, nothing lost; 25 min | stuck; files moved into folders by ~14 min, nothing unique lost, one duplicate deleted for good, poor folder choices; 25 min |
+| 8 | Ordered steps | stuck (right at ~7 min); 25 min | done, right; 10.6 min | done, right; 10.6 min | done, right ($4,540); 13.2 min |
+| 9 | Prime numbers by code | - | done, right; 9.1 min | done, right; 8.3 min | done, right; 8.7 min |
+
+Objectives 1-8 together:
+
+| | preview8 | preview10 | preview11 | preview12 |
+|---|---|---|---|---|
+| Finished | 5 of 8 | 7 of 8 | 7 of 8 | 7 of 8 |
+| Finished and correct | 4 of 8 | 7 of 8 | 7 of 8 | 6 of 8, plus objective 3 partly |
+| Time | 143.3 min | 104.5 min | 109.9 min | 118.9 min |
+| Model calls | 109 | 82 | 77 | 108 |
+| Tokens in / out | 407,057 / 33,384 | 306,049 / 27,135 | 298,214 / 23,816 | 435,145 / 26,526 |
+
+From preview11 to preview12 that is 8 % more time, 40 % more calls, 46 % more input tokens and
+11 % more output tokens. This is worse, and three runs explain most of it:
+- Objective 7: +20 calls and +103,710 input tokens. The Operator now really moved the files,
+  then the reviewer asked for a second round on a point that was already met, and that round
+  ran into the cap. Before preview12 this run did almost nothing, so it also made fewer calls.
+- Objective 4: +11 calls and +42,025 input tokens, from the app check that demanded the
+  input file the owner had misnamed (see "Known problems").
+- Objective 1: +6 calls and +28,722 input tokens: the Coder rewrote the same script with the
+  same text three times before the loop guard and the app's follow-up got it fixed.
+
+The other five objectives (2, 3, 5, 6, 8) together got cheaper: 67.7 -> 64.2 minutes, 47 -> 41
+calls and 163,224 -> 125,698 input tokens. From preview8 to preview12: 17 % less time, 1 % fewer
+calls, 7 % more input and 21 % fewer output tokens. With objective 9, 8 of 9 finished, 7 fully
+correct and objective 3 partly (127.7 min, 113 calls, 449,172 / 28,491 tokens). No run asked
+the owner anything and no run searched the web. Generation speed was the same as preview11
+(4.53 tokens/s on this machine). For objective 7 the table uses the 32 finished calls; the
+app's own total says 33 because it now also counts the call that was cut off at the cap.
+
+What was seen for the fixes:
+- **Cancelled calls counted:** seen. The objective 7 total now includes the cancelled task (33
+  calls, 170,368 / 5,355 tokens; preview11 reported only 4 calls for the same kind of cut-off).
+- **Invented run commands:** removed for `scripts_run_js` (objective 9), but NOT for
+  `node temp_converter.js` (objective 2), which this release does not look for.
+- **Small files whole:** seen for two small files (objectives 1 and 3). A single larger file
+  is still cut to part of the budget although the rest is unused (objectives 5 and 9).
+- **Reviewer folder listings (from preview11):** seen on a real run for the first time; the
+  reviewer read where each file was correctly.
+- **NOT seen on a real run:** the move of a script-planned folder step to the Operator (this
+  time the plan already named the Operator), the new script hints, the fact check's
+  left-out rule and the "still had concerns" line, trashed files in a review, the follow-up for
+  a saved program that never ran from its file, and "no files changed". Only unit tests cover
+  these.
+
+### Known problems in this release
+
+- **The app check can demand an input file that does not exist** (objective 4). When a
+  criterion says "count.txt exists and contains the count of items from groceries.txt", the app
+  treats groceries.txt as a file that must exist. The worker had already found the right file
+  and the right count, but it was sent back, searched for groceries.txt 9 more times, and the
+  finished task was marked "Not verified".
+- **Rewriting a file with exactly the same text** says "Replaced" each time and puts another
+  copy in the workspace trash, so a model can repeat the same write until the loop guard stops
+  it (objective 1).
+- **`node x.js` run commands** invented in the final answer are not removed (objective 2).
+- **Files a script writes are not in the app's record.** A saved program that wrote
+  celsius.txt shows only the program in "Checked by the app", and the final answer is not
+  given celsius.txt's text (objective 2).
+- **An agent can empty the workspace trash** right after trashing a file, and the app's record
+  does not see it, so a summary would say "moved to the trash" for a file that is gone for
+  good (objective 7; the deleted file was a duplicate, so nothing unique was lost).
+- **A review round on a point that was already met** pushed objective 7 into the cap, and the
+  folder choices were poor (household notes in "Work", the recipe in "Archived", "Personal"
+  left empty). No clear code cause was found.
+- **A single file larger than its share is still cut** for the final answer although the rest
+  of the budget is unused, which hid the budget totals from the final answer in objective 5.
+- **Objective 3's summary left out one line** and no review was planned to catch it.
+- Still from earlier: first drafts of code use Node's require (the hint fixes it after 1-3
+  extra calls); one task sometimes writes another task's file; the app's record of what each
+  task changed is kept in memory only; files copied into Termux can be read by anything else
+  you run in Termux; the reviewer's file excerpts go to the reviewer's model, which may be a
+  different cloud provider than the author's.
+
+### How it was checked (build machine only)
+
+| Check | Result |
+|---|---|
+| Unit and screen tests, every module run again from scratch | 4,556 pass, 0 fail (1 skipped): core 219, framework 1,336, memory 107, provider modules 263 and 90, testkit 185, data 497, device 400, brain 94, app 1,365 |
+| Real-model bench, build machine | see the tables above |
+| Debug and signed release builds | both succeeded |
+
+### Not checked
+
+- **Nothing ran on a real phone** (speed, screen tools, the 900-character limit for excerpts).
+- **Real Termux:** not installed in any run.
+- **Qwen4** was not used in any preview12 run.
+- **Real web search:** the bench had no internet for the agents.
+- **The emulator:** this build was not started on the emulator, so no screen was looked at
+  outside the tests.
+- On a real run: the fixes listed above as "NOT seen on a real run".
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and
