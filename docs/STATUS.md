@@ -949,6 +949,143 @@ same concern twice and the result was used with the concern attached.
 - The folder line in the "Checked by the app" block on a real run (see above), and whether the
   "4 friends" count holds over more runs or for "for 4 friends" wording.
 
+## 0.6.0-preview11: reviewer folder listings, trashed files, saved programs that really ran
+
+A small release on top of preview10 that fixes what the preview10 bench found. Nothing of it
+has run on a real phone yet. Three of the five fixes could not be seen on a real run (see
+"What was seen for the fixes"), and the bench found three new problems that are NOT fixed in
+this release (see "Known problems").
+
+### What changed for you
+
+- **The reviewer reads folder listings correctly.** The review evidence now lists a folder one
+  line per subfolder, with full paths ("notes/contacts/: stuff.txt"), and says when the top
+  folder has no files directly in it. Before, a small model read every name as being directly
+  in the top folder.
+- **Trashed files show up in "What the task changed"** in the reviewer's evidence, so the fact
+  check no longer thinks a trashed duplicate was only moved.
+- **"Ran cleanly" is about the saved file.** The app now records which file each code run used.
+  The "Checked by the app" line says which saved program ran cleanly from its file, or that it
+  did not. If a saved program never ran cleanly as a file after its last change, the task gets
+  one follow-up: "Save the code that worked as X and run the file." The final answer is told
+  how the saved programs ran and not to invent other ways to run them.
+- **Cut files are marked.** When a file is cut to its start and end for the final answer or the
+  reviewer, the cut now says that the middle was left out and names the Markdown headings in it,
+  so the two ends are not read as one piece.
+- **A task that only read files says "no files changed"** in the app's block, instead of a bare
+  title.
+- **What asks you is unchanged:** texts, calls, email, buying or paying, and the dangerous
+  Settings pages. No new questions and no work limits were added.
+
+### Token cost of these changes (measured on the bench)
+
+- Plan requests: no change (identical size for all 9 objectives).
+- Final-answer request: one line of 23 tokens, only when the team saved a program. The cut
+  marker is 15 tokens (31 with headings) and sits inside the same excerpt budget, so it takes
+  room from the file text instead of making the request bigger.
+- The "Checked by the app" line and "no files changed" go only to you, so they cost no model
+  tokens.
+- The follow-up for a saved program that never ran from its file did not fire in the bench, so
+  its cost is NOT MEASURED (estimated at about 35 tokens, only when it fires).
+
+### Before and after, on real models (build machine, not a phone)
+
+The same nine objectives and settings as preview10: worker Qwen3.5 4B, checker Gemma 4 E4B,
+review on, the owner never answering, 25-minute cap, Termux not installed, no real web. All
+nine ran on the preview11 code (the version number is the only change since). One run per
+objective per build, so single numbers are partly chance. "Correct" means the files were
+recomputed by hand, and the saved programs were run again outside the app.
+
+| # | Objective | preview8 | preview10 | preview11 |
+|---|---|---|---|---|
+| 1 | Savings by code | done; number right, no script; 10.1 min | done; number right, script not saved as a file; 11.6 min | done, right; script saved, fixed and run again from the file; 9.5 min |
+| 2 | Temperatures by code | done, right; 14.4 min | done; the saved program does not run in the app; 22.7 min | done, right; the saved file is the program that ran cleanly; 11.0 min |
+| 3 | Note clean-up | stuck (right at ~7 min); 25 min | done, right; 6.6 min | done, right, after 2 review rounds; 24.3 min |
+| 4 | Wrong file name | done, right; 8.3 min | done, right; 6.4 min | done, right; 7.7 min |
+| 5 | Budget | done, right; 16.5 min | done, right; 8.3 min | done, right; 11.8 min |
+| 6 | Trip for me and 4 friends | done, wrong ($288); 19.0 min | done, right ($360); 13.3 min | done, right ($360); 10.0 min |
+| 7 | Vague folder request | stuck (right at ~10 min); 25 min | stuck at the cap, files right at ~10 min; 25 min | stuck; nothing sorted, nothing lost; 25 min |
+| 8 | Ordered steps | stuck (right at ~7 min); 25 min | done, right; 10.6 min | done, right; 10.6 min |
+| 9 | Prime numbers by code | - | done, right; 9.1 min | done, right; 8.3 min |
+
+Objectives 1-8 together:
+
+| | preview8 | preview10 | preview11 |
+|---|---|---|---|
+| Finished | 5 of 8 | 7 of 8 | 7 of 8 |
+| Finished and correct | 4 of 8 | 7 of 8 (8 of 8 sets of files right) | 7 of 8 (objective 7 changed nothing) |
+| Time | 143.3 min | 104.5 min | 109.9 min |
+| Model calls | 109 | 82 | 77 |
+| Tokens in / out | 407,057 / 33,384 | 306,049 / 27,135 | 298,214 / 23,816 |
+
+From preview10 to preview11 that is 5 % more time, 6 % fewer calls, 3 % fewer input tokens and
+12 % fewer output tokens. All of the extra time is objective 3, where the plan asked for a
+review this time and the reviewer asked twice; without objective 3 the other seven took 85.6
+min against 97.9 min. From preview8 to preview11: 23 % less time, 29 % fewer calls, 27 % fewer
+input and 29 % fewer output tokens. With objective 9, 8 of 9 finished and all 8 were correct
+(118.2 min, 82 calls, 312,107 / 25,591 tokens). No run asked the owner anything and no run
+searched the web. The objective 7 numbers come from the run's own call records: the app's
+total for that run left out the cancelled task (see "Known problems").
+
+What was seen for the fixes:
+- **Saved programs:** in all three code objectives the app's record was right. The saved file
+  was the one that ran cleanly, and the "Checked by the app" line said so; the saved programs
+  were run again outside the app and gave the same results. The follow-up for a program that
+  never ran from its file was NOT seen, because no run needed it.
+- **Cut files:** the marker with the heading names appeared as built. The trip answer no longer
+  joined Day 1 and Day 2, but it still said Day 2 had an evening, which it does not.
+- **Reviewer folder listings, trashed files, "no files changed": NOT seen on a real run.** The
+  only folder objective (7) never reached a review, no run trashed a file, and every finished
+  task changed a file. Only the unit tests cover these three.
+
+### Known problems in this release
+
+- **Sorting a folder can be planned as a script, which cannot work** (made objective 7 stuck
+  with nothing done). The plan gave "move the notes into folders" to the Coder as a JavaScript
+  program. Scripts in the app can read and write files but cannot move files or make folders,
+  so the Coder spent the time on Node-style code and syntax errors. In preview10 the same
+  objective was given to the Operator; the plan's wording does not prevent either choice.
+- **No hint for a common syntax error.** The app's script engine rejects `for (const x of ...)`
+  (it accepts `let`), and its error says only "syntax error", so the model guesses. When the
+  code also uses Node's require, the require hint is hidden behind the syntax error.
+- **The fact check can treat a left-out line as a wrong one.** An issue that quoted an internal
+  id counted as a "new value", so "the summary leaves out its first line" went back to the
+  author as a must-fix. That cost a revision and a second review (objective 3 took 24.3
+  minutes, against 6.6 in preview10). The
+  final answer then said the concern was fixed although the result was used with it open, and
+  the "Checked by the app" line does not mention the open concern.
+- The final answer still invented a run command once ("scripts_run_js --file primes.js") despite
+  being told not to (1 of 3 code runs).
+- Small files just over their share of the excerpt budget are cut, and the cut marker uses up
+  part of the room saved (a 368-character summary showed 4 of its 6 lines).
+- **A task cancelled at the time cap does not count its model calls** in the task's usage (the
+  objective 7 Coder made 8 calls and its record says 0). Whether the Usage and cost screen
+  counts them was not checked.
+- Still from earlier: first drafts of code use Node's require (the hint fixes it after 1-2
+  extra calls); one task sometimes does the whole objective; the app's record of what each task
+  changed is kept in memory only; files copied into Termux can be read by anything else you
+  run in Termux; the reviewer's file excerpts go to the reviewer's model, which may be a
+  different cloud provider than the author's.
+
+### How it was checked (build machine only)
+
+| Check | Result |
+|---|---|
+| Unit and screen tests, every module run again from scratch | 4,545 pass, 0 fail (1 skipped): core 219, framework 1,325, memory 107, provider modules 263 and 90, testkit 185, data 497, device 400, brain 94, app 1,365 |
+| Real-model bench, build machine | see the tables above |
+| Debug and signed release builds | both succeeded |
+
+### Not checked
+
+- **Nothing ran on a real phone** (speed, screen tools, the 900-character limit for excerpts).
+- **Real Termux:** not installed in any run.
+- **Qwen4** was not used in any preview11 run.
+- **Real web search:** the bench had no internet for the agents.
+- **The emulator:** this build was not started on the emulator, so no screen was looked at
+  outside the tests.
+- On a real run: the reviewer's folder listing, trashed files in the reviewer's evidence, the
+  follow-up for a saved program that never ran from its file, and "no files changed".
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and
