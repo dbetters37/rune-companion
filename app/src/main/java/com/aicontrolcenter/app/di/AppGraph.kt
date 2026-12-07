@@ -348,6 +348,7 @@ class AppGraph(
         operatorHooks = operatorAssembly.operatorHooks,
         providerRechecks = modelsAssembly.providerRechecks,
         maintenanceGate = maintenanceGate,
+        workspace = operatorAssembly.workspace,
     ).also { team ->
         // Before any agent runs: the operator's tools that need the orchestrator (WP5).
         operatorAssembly.teamReady(team.orchestrator)

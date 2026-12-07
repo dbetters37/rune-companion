@@ -43,10 +43,12 @@ internal class OperatorFixture(
     workspaceLimits: WorkspaceLimits = WorkspaceLimits(),
     /** `web.search`'s engine; null: Wikipedia over [web]. */
     searcher: com.aicontrolcenter.core.operator.WebSearcher? = null,
+    /** Where the workspace does its file work; a test in virtual time passes an empty context so it runs in place. */
+    io: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.IO,
 ) {
     val clock = FakeClock()
     val root: File = Files.createTempDirectory("aicc-ws").toFile()
-    val workspace = LocalWorkspace(FakeWorkspaceRoot(root), clock, workspaceLimits)
+    val workspace = LocalWorkspace(FakeWorkspaceRoot(root), clock, workspaceLimits, io)
     val folderRepository = InMemorySharedFolderRepository()
     val sharedFolders = FakeSharedFolders(folderRepository)
     val media = FakeMediaLibrary()

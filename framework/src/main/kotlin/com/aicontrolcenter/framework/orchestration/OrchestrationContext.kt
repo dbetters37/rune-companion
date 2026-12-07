@@ -52,6 +52,8 @@ internal class OrchestrationContext(
     val rechecks: ProviderRechecks = ProviderRechecks.None,
     /** The owner's time zone, for the clock times in status lines ("trying again at 10:45"). */
     val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    /** The agents' workspace, read for a review's evidence ([ReviewEvidence]); null where the app has none (some tests). */
+    val workspace: com.aicontrolcenter.core.operator.Workspace? = null,
 ) {
     val briefs = BriefWriter()
     val selector = AgentSelector()

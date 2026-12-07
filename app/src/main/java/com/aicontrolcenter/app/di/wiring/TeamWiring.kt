@@ -6,6 +6,7 @@ import com.aicontrolcenter.core.backup.MaintenanceGate
 import com.aicontrolcenter.core.chat.AgentChat
 import com.aicontrolcenter.core.llm.ProviderRechecks
 import com.aicontrolcenter.core.memory.MemoryService
+import com.aicontrolcenter.core.operator.Workspace
 import com.aicontrolcenter.core.registry.ReadOnlyRegistry
 import com.aicontrolcenter.core.registry.RegistryDirectory
 import com.aicontrolcenter.core.settings.SettingsView
@@ -47,6 +48,7 @@ import kotlinx.coroutines.CoroutineScope
  *   Only the agent-side re-checks: the orchestrator and chat are agent-facing and never get the owner's provider
  *   manager or key check (security review of wave 1, F3; both architecture tests walk from them).
  * @param maintenanceGate WP7: starting an objective and sending a chat message are refused while a backup is restored.
+ * @param workspace the agents' workspace: a review reads the files the reviewed task wrote or named.
  */
 class TeamAssembly(
     ports: Ports,
@@ -62,6 +64,7 @@ class TeamAssembly(
     operatorHooks: OperatorTaskHooks,
     providerRechecks: ProviderRechecks,
     maintenanceGate: MaintenanceGate,
+    workspace: Workspace? = null,
 ) {
     /**
      * Runs the owner's objectives: the Director plans, agents work, reviewers check, the Director
@@ -95,6 +98,8 @@ class TeamAssembly(
         zone = ports.zone,
         // Item 11: no objective starts while a backup is restored.
         restoring = maintenanceGate.busy,
+        // A review reads the files the reviewed task wrote or named (evidence, not the author's claims).
+        workspace = workspace,
     ).also {
         // Once, before any agent runs: asking a teammate and delegating are tools like any other.
         TeamTools.registerAll(toolRegistry, capabilities, it)

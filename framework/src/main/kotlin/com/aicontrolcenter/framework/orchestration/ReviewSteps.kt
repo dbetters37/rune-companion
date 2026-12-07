@@ -29,8 +29,20 @@ import com.aicontrolcenter.framework.agents.RunLimits
  * answering, or asks the app to slow down, waits and is tried again without using an attempt (R4);
  * the reviewer is chosen as [AgentSelector.forReview] says (C4), and a review by an agent on the
  * same model as the author says so.
+ *
+ * Since the task bench of 6 December 2026 (three of eight objectives stuck in endless review): the reviewer and the fact
+ * check read the workspace files the task touched ([ReviewEvidence]); a review round whose result and files did not
+ * change since the last "revise" is not run again, and the result is used with the reviewer's concerns
+ * ([STILL_CONCERNS]); so it is when the reviewer raises again what it raised before ([SameConcern]). No round is
+ * counted: what ends the loop is that nothing moves.
  */
 internal class ReviewSteps(private val ctx: OrchestrationContext, private val work: WorkSteps) {
+
+    /**
+     * What each reviewed task looked like when its last review ran ([ReviewProgress]). Kept while the app runs: after a
+     * restart one more round may run before [SameConcern] or this sees that nothing moves.
+     */
+    private val reviewedStates = java.util.concurrent.ConcurrentHashMap<TaskId, Pair<Int, ReviewedState>>()
 
     suspend fun run(rt: ObjectiveRuntime, reviewId: TaskId) {
         val review = ctx.tasks.get(reviewId) ?: return
@@ -45,6 +57,19 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         val settings = ctx.settings.get()
         val limits = ctx.limits(objective, settings)
         val kind = ReviewKind.of(review)
+        // What the task wrote, read and names, as the app reads it now; and whether anything moved since the last "revise".
+        val messages = if (kind == ReviewKind.REVIEW) reviewed.conversationId?.let { ctx.transcripts.messages(it) }.orEmpty() else emptyList()
+        val gathered = if (kind == ReviewKind.REVIEW) ReviewEvidence.gather(ctx.workspace, reviewed, messages, ReviewEvidence.OFF_PHONE_CHARS) else null
+        if (gathered != null) {
+            val now = ReviewedState(reviewed.result.orEmpty(), gathered.fingerprint, gathered.text != null)
+            val last = reviewed.reviews.lastOrNull()
+            // Only a state seen by an earlier round counts (this round may be tried again after a wait).
+            val before = reviewedStates[reviewed.id]?.takeIf { it.first < reviewed.reviews.size }?.second
+            if (last?.decision == ReviewDecision.REVISE && before != null && ReviewProgress.unchanged(before, now)) {
+                return usedWithConcerns(rt, review, reviewed, last, "nothing changed after the last review asked for changes")
+            }
+            reviewedStates[reviewed.id] = reviewed.reviews.size to now
+        }
 
         val ready = when (val choice = chooseReviewer(review, reviewed, kind)) {
             is Readiness.Ready -> choice
@@ -87,7 +112,9 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
             val inputs = reviewed.dependsOn.mapNotNull { id -> plan.firstOrNull { it.id == id } }.filter { it.status == TaskStatus.COMPLETED && !it.result.isNullOrBlank() }
                 .map { SourceResult(it, authorName(it.assignee)) }
             val others = plan.filter { it.id != reviewed.id }.map { PlanMate(it.title, it.assignee?.let { id -> ctx.agents.get(id)?.name }) }
-            ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes, inputs, others)
+            // A small window gets a smaller excerpt of the same files.
+            val evidence = if (ready.onPhone) ReviewEvidence.gather(ctx.workspace, reviewed, messages, ReviewEvidence.ON_PHONE_CHARS) else gathered
+            ReviewBrief(objective, reviewed, author, plan.indexOfFirst { it.id == reviewed.id } + 1, plan.size, earlier, notes, inputs, others, evidence?.text)
         } else null
         val brief = when (kind) {
             ReviewKind.REVIEW -> if (ready.onPhone) ctx.briefs.reviewOnPhone(content!!, budget) else ctx.briefs.review(content!!, budget)
@@ -123,9 +150,11 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
                 // Every round is slow when the reviewer or the author works on a model on this phone: the owner's on-phone number holds.
                 val phoneWork = ready.onPhone || ctx.onPhoneSide(settings).has(reviewed.assignee)
                 val criteria = VerdictParser.review(result.text)
-                // A result that states facts gets a second pass that checks only them; both must approve (5 December 2026).
-                val reading = if (criteria is VerdictReading.Read && criteria.decision != ReviewDecision.REJECTED && FactCheck.statesFacts(reviewed.result.orEmpty())) {
-                    factChecked(rt, started, ready, conversationId, content!!, criteria, budget, timeoutMs, objective.options?.screenActionsAllowed ?: true)
+                // A result that states facts worth checking gets a second pass that checks only them (5 December 2026); only a
+                // concrete mismatch it quotes sends the result back (6 December 2026).
+                val checkable = "${reviewed.result.orEmpty()}\n${content!!.evidence.orEmpty()}"
+                val reading = if (criteria is VerdictReading.Read && criteria.decision != ReviewDecision.REJECTED && FactCheck.worthChecking(checkable)) {
+                    factChecked(rt, started, ready, conversationId, content, criteria, budget, timeoutMs, objective.options?.screenActionsAllowed ?: true, gathered?.privateText.orEmpty())
                 } else criteria
                 applyVerdict(rt, started, ready.agent, reading, ctx.revisionRounds(phoneWork, limits, settings), limits.maxTaskAttempts, limits.maxTasks, same)
             }
@@ -148,9 +177,11 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         budget: Int,
         timeoutMs: Long,
         screens: Boolean,
+        /** What came from the workspace: never search words ([FactLookup.publicOnly]). */
+        privateText: String,
     ): VerdictReading.Read {
         if (ctx.tasks.get(review.id)?.status != TaskStatus.RUNNING) return criteria
-        val lookedUp = lookedUp(rt, review, ready, conversationId, content, budget, timeoutMs, screens)
+        val lookedUp = lookedUp(rt, review, ready, conversationId, content, budget, timeoutMs, screens, privateText)
         if (ctx.tasks.get(review.id)?.status != TaskStatus.RUNNING) return criteria
         val brief = ctx.briefs.factCheck(content, budget, lookedUp)
         ctx.journal.taskChanged(review, "Fact check started")
@@ -165,7 +196,7 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         }
         ctx.account(rt, review.id) { it.copy(usage = it.usage + result.usage) }
         if (!result.ok) return criteria.copy(summary = "${criteria.summary} ${FactCheck.NOT_DONE}: ${result.failure ?: "no answer"}.")
-        val reading = FactCheck.combine(criteria, VerdictParser.review(result.text))
+        val reading = FactCheck.combine(criteria, FactCheck.read(result.text, content.work.result.orEmpty(), content.evidence.orEmpty()))
         // Statements nobody could confirm are said in the summary; they are not a reason to revise (look-up rule).
         val notes = if (lookedUp != null) FactCheck.notes(result.text) else emptyList()
         return if (notes.isEmpty()) reading else reading.copy(summary = "${reading.summary} ${FactCheck.NOT_CONFIRMED} ${notes.joinToString("; ")}.")
@@ -175,9 +206,10 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
      * The look-up before the fact check ([FactLookup]), when the owner has it on, Phone operator is on, local-only mode is
      * off, the reviewer has the web search tool switched on, and the objective used none of the owner's private material
      * ([PrivateWork]; then the task says why it was not looked up): the checker
-     * names what to search for in one JSON call without tools; the app runs each search as the reviewer through the
-     * executor and the permission broker. What was found, as text for the fact-check brief, or null when nothing was
-     * searched or found. Nothing that goes wrong here stops the review.
+     * names what to search for in one JSON call without tools; the app keeps only checks whose words are public
+     * ([FactLookup.publicOnly]: nothing from the workspace or the owner's notes that is not also in the objective or a web
+     * page) and runs each search as the reviewer through the executor and the permission broker. What was found, as text
+     * for the fact-check brief, or null when nothing was searched or found. Nothing that goes wrong here stops the review.
      */
     private suspend fun lookedUp(
         rt: ObjectiveRuntime,
@@ -188,6 +220,7 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         budget: Int,
         timeoutMs: Long,
         screens: Boolean,
+        privateText: String,
     ): String? {
         val settings = ctx.settings.get()
         // Local-only mode, or Phone operator off, would refuse every search: the call that names them is not made either.
@@ -211,7 +244,14 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         }
         ctx.account(rt, review.id) { it.copy(usage = it.usage + result.usage) }
         if (!result.ok) return null
-        val checks = FactLookup.checks(result.text)
+        val named = FactLookup.checks(result.text)
+        // Only the public world is searched: the objective's words and web pages, never the owner's files or notes.
+        val private = privateText + "\n" + ctx.ownerNotes(review.rootId).joinToString("\n") { it.body }
+        val publicText = ctx.tasks.get(review.rootId)?.instructions.orEmpty() + "\n" + ctx.webText(review.rootId)
+        val checks = FactLookup.publicOnly(named, publicText, private)
+        if (checks.size < named.size) {
+            ctx.journal.taskChanged(review, "Fact look-up: ${named.size - checks.size} of ${named.size} not searched (private words)")
+        }
         if (checks.isEmpty()) return null
         ctx.journal.taskChanged(review, "Looking facts up on the web")
         val found = ArrayList<FactLookup.Found>()
@@ -287,6 +327,7 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
             val next = when (step) {
                 ReviewStep.Accept -> judged.copy(status = TaskStatus.COMPLETED, finishedAt = now, statusDetail = "Approved by ${reviewer.name}$same.")
                 is ReviewStep.Revise -> judged.copy(status = TaskStatus.QUEUED, revisionRound = step.round, error = null, statusDetail = "${reviewer.name} asked for revision ${step.round}.")
+                is ReviewStep.AcceptWithConcerns -> judged.copy(status = TaskStatus.COMPLETED, finishedAt = now, statusDetail = concerns(verdict))
                 is ReviewStep.NewAttempt -> judged.copy(status = TaskStatus.QUEUED, attempt = step.attempt, revisionRound = 0, error = null, statusDetail = "${reviewer.name} rejected the result; attempt ${step.attempt + 1} follows.")
                 is ReviewStep.Arbitrate -> {
                     val objective = ctx.tasks.get(reviewed.rootId)
@@ -317,6 +358,7 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
             }
         }
         arbitrationLimit?.let { ctx.journal.limitReached(done.rootId, reviewed, "\"${reviewed.title}\" was used with open review issues: $it.") }
+        if (step is ReviewStep.AcceptWithConcerns) ctx.journal.taskChanged(reviewed, "Used with the reviewer's concerns: ${step.why}")
         when {
             reviewed.status == TaskStatus.COMPLETED -> completedAfterReview(reviewed)
             step is ReviewStep.Arbitrate -> ctx.journal.taskChanged(reviewed, "Sent to the Director")
@@ -393,6 +435,29 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
         outcome.second?.let { completedAfterReview(it) }
     }
 
+    /**
+     * The review is not run again: nothing moved since [last] asked for changes ([ReviewProgress]). The review task ends
+     * without a model call, and the result is used with [last]'s points ([STILL_CONCERNS]), which the tasks that build on
+     * it and the final document are shown ([noteOn]).
+     */
+    private suspend fun usedWithConcerns(rt: ObjectiveRuntime, review: TaskRecord, reviewed: TaskRecord, last: ReviewVerdict, why: String) {
+        val now = ctx.clock.now()
+        val outcome = rt.lock.withLockNonCancellable {
+            val current = ctx.tasks.get(review.id)?.takeIf { !it.status.isFinished } ?: return@withLockNonCancellable null
+            val parent = ctx.tasks.get(reviewed.id)?.takeIf { it.status == TaskStatus.IN_REVIEW } ?: return@withLockNonCancellable null
+            val done = current.copy(
+                status = TaskStatus.COMPLETED, result = "Not reviewed again: $why.", finishedAt = now, updatedAt = now,
+                statusDetail = "Not reviewed again: $why.",
+            )
+            val used = parent.copy(status = TaskStatus.COMPLETED, finishedAt = now, updatedAt = now, statusDetail = concerns(last))
+            ctx.tasks.upsertAll(listOf(done, used))
+            done to used
+        } ?: return
+        ctx.journal.taskChanged(outcome.first, "Review not repeated")
+        ctx.journal.taskChanged(outcome.second, "Used with the reviewer's concerns: $why")
+        completedAfterReview(outcome.second)
+    }
+
     private suspend fun completedAfterReview(task: TaskRecord) {
         ctx.journal.taskChanged(task, "Task completed")
         task.assignee?.let { ctx.journal.send(task.rootId, task, Participant.Agent(it), ctx.assigner(task), MessageType.COMPLETION, WorkSteps.summaryBody("Completed", task)) }
@@ -422,8 +487,24 @@ internal class ReviewSteps(private val ctx: OrchestrationContext, private val wo
          */
         const val WITH_NOTE = "Used with the checker's note"
 
+        /**
+         * Opens the status line of a result used with its reviewer's open points because another round would not move
+         * ([ReviewStep.AcceptWithConcerns], [usedWithConcerns]); like [WITH_NOTE], the points go along with it ([noteOn]).
+         */
+        const val STILL_CONCERNS = "Reviewer still had concerns"
+
+        private const val MAX_CONCERNS = 300
+
+        /** The status line of a result used with [verdict]'s points. */
+        fun concerns(verdict: ReviewVerdict): String {
+            val points = verdict.issues.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("; ").ifEmpty { verdict.summary.trim() }
+            return "$STILL_CONCERNS: " + if (points.length <= MAX_CONCERNS) points else points.take(MAX_CONCERNS - 1).substringBeforeLast(' ') + "…"
+        }
+
         /** The reviewer's open points that go along with [task]'s result, or null when it carries none. */
-        fun noteOn(task: TaskRecord): ReviewVerdict? =
-            task.reviews.lastOrNull()?.takeIf { it.decision != ReviewDecision.APPROVED && task.statusDetail.orEmpty().startsWith(WITH_NOTE) }
+        fun noteOn(task: TaskRecord): ReviewVerdict? {
+            val detail = task.statusDetail.orEmpty()
+            return task.reviews.lastOrNull()?.takeIf { it.decision != ReviewDecision.APPROVED && (detail.startsWith(WITH_NOTE) || detail.startsWith(STILL_CONCERNS)) }
+        }
     }
 }

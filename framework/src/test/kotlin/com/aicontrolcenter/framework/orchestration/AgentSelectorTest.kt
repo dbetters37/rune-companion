@@ -69,14 +69,14 @@ class AgentSelectorTest {
     }
 
     @Test
-    fun `the review policy revises within the rounds, then sends disagreements and exhausted reviews to the Director`() {
+    fun `the review policy revises within the rounds, uses a repeated request with its concerns and sends exhausted reviews to the Director`() {
         val work = TaskSamples.work("Compare", result = "r")
         fun verdict(decision: ReviewDecision, vararg issues: String) = ReviewVerdict(AgentId("agt_r"), decision, "s", issues.toList(), 1)
         assertEquals(ReviewStep.Accept, ReviewPolicy.next(work, verdict(ReviewDecision.APPROVED), false, 2, 2))
         assertEquals(ReviewStep.Revise(1), ReviewPolicy.next(work, verdict(ReviewDecision.REVISE, "Add prices"), false, 2, 2))
         assertIs<ReviewStep.Arbitrate>(ReviewPolicy.next(work.copy(revisionRound = 2), verdict(ReviewDecision.REVISE, "Add prices"), false, 2, 2))
         val disagreed = work.copy(revisionRound = 1, reviews = listOf(verdict(ReviewDecision.REVISE, "Add the prices of each app")))
-        assertIs<ReviewStep.Arbitrate>(ReviewPolicy.next(disagreed, verdict(ReviewDecision.REVISE, "add the prices of each app"), false, 5, 2))
+        assertIs<ReviewStep.AcceptWithConcerns>(ReviewPolicy.next(disagreed, verdict(ReviewDecision.REVISE, "add the prices of each app"), false, 5, 2))
         assertEquals(ReviewStep.Revise(2), ReviewPolicy.next(disagreed, verdict(ReviewDecision.REVISE, "Cite a source for every claim"), false, 5, 2))
         assertEquals(ReviewStep.NewAttempt(1), ReviewPolicy.next(work, verdict(ReviewDecision.REJECTED, "Off topic"), false, 2, 2))
         assertIs<ReviewStep.Arbitrate>(ReviewPolicy.next(work.copy(attempt = 1), verdict(ReviewDecision.REJECTED, "Off topic"), false, 2, 2))

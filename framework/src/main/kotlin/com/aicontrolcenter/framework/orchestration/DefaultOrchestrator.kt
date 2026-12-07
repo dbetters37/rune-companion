@@ -124,6 +124,8 @@ class DefaultOrchestrator(
     zone: () -> ZoneId = { ZoneId.systemDefault() },
     /** True while a backup is restored (the maintenance gate's `busy`): no objective starts meanwhile. */
     private val restoring: StateFlow<Boolean> = MutableStateFlow(false),
+    /** The agents' workspace: a review reads the files a task wrote or named ([ReviewEvidence]). Null: reviews read only the result. */
+    workspace: com.aicontrolcenter.core.operator.Workspace? = null,
 ) : Orchestrator {
     private val runtimes = Runtimes()
     private val transcripts = TaskTranscripts(conversations, ids, clock)
@@ -135,6 +137,7 @@ class DefaultOrchestrator(
     private val ctx = OrchestrationContext(
         CappedTaskStore(operatorHooks?.let { TaskEndingStore(tasks, it) } ?: tasks), messages, agents, directory, settings, toolRegistry, memory,
         monitor, journal, transcripts, StepRunner(runner, directory, transcripts, journal), ids, clock, runtimes, timeSource, rechecks, zone,
+        workspace,
     )
 
     /** Whether the start-up withdrawal of pending requests has run: once per process. */

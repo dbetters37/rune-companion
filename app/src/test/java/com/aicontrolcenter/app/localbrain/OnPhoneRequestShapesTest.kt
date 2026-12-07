@@ -42,8 +42,9 @@ import kotlin.test.assertTrue
  * loopback port that records every request body ([OnPhoneBench], [ScriptedEngine]).
  *
  * One objective is driven through every kind of call: the plan, a task written from knowledge, a
- * review that sends it back, the revision, a review that still objects, the Director's decision,
- * a task done with tools, and the final document. The objective is the one a team of small models
+ * review that sends it back, the revision, a review that still objects, a revision and a review that
+ * asks the same again (the result is then used with the checker's concerns; the Director's decision on the phone is in
+ * the framework's OnPhoneRulesTest), a task done with tools, and the final document. The objective is the one a team of small models
  * failed at when the pipeline around them was made for cloud models.
  *
  * Every recorded body is also written to [OUT] under the module's build folder (or the folder the
@@ -65,7 +66,13 @@ class OnPhoneRequestShapesTest {
     private fun script(request: EngineRequest): EngineReply = when (request.marker) {
         OrchestrationProtocol.PLAN -> EngineReply(plan, reasoning = "One list, one file.")
         OrchestrationProtocol.TASK -> when {
-            request.agent == "Analyst" -> EngineReply(if ("Revision requested" in request.userTexts.last()) "1. Passport\n2. Phone charger\n3. Toothbrush" else list)
+            request.agent == "Analyst" -> EngineReply(
+                when {
+                    "Revision requested" !in request.userTexts.last() -> list
+                    analystRevisions++ == 0 -> "1. Passport\n2. Phone charger\n3. Toothbrush"
+                    else -> "1. Passport\n2. Phone charger\n3. Toothbrush\nThe next task saves the list as packing.md."
+                },
+            )
             request.toolResults == 0 -> EngineReply("I will save the list.", listOf("tools_open" to buildJsonObject { put("family", "workspace") }))
             request.toolResults == 1 -> EngineReply(
                 calls = listOf("workspace_write" to buildJsonObject {
@@ -84,6 +91,7 @@ class OnPhoneRequestShapesTest {
     }
 
     private var reviews = 0
+    private var analystRevisions = 0
 
     private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.int
 
@@ -146,7 +154,7 @@ class OnPhoneRequestShapesTest {
 
             // Rules 1, 2 and 7: the review goes to the checker without tools, as JSON, judging the task's own assignment.
             val reviewCalls = of(OrchestrationProtocol.REVIEW)
-            assertEquals(3, reviewCalls.size, "no count of rounds: the reviewer asks for the same change twice in a row, then the Director decides")
+            assertEquals(3, reviewCalls.size, "no count of rounds: the reviewer asks for the same change twice in a row, and that ends it")
             for (review in reviewCalls) {
                 assertEquals("Reviewer", review.agent)
                 assertEquals(checker.id.value, review.model)
@@ -156,19 +164,17 @@ class OnPhoneRequestShapesTest {
                 val brief = review.userTexts.last()
                 assertTrue("Judge this task by its OWN assignment only." in brief, brief)
                 assertTrue("- \"Save the list as packing.md\" (Operator)" in brief, brief)
-                assertTrue(OBJECTIVE !in brief, "the whole objective is not put in front of the checker")
+                // The owner's words are there, short, for their facts; not the objective section of the general review.
+                assertTrue("## The owner's words" in brief && "> $OBJECTIVE" in brief, brief)
+                assertTrue("## The owner's objective" !in brief)
             }
             assertTrue(reviewCalls.drop(1).all { "## The review before this one" in it.userTexts.last() })
 
-            // Rule 8: the Director decides without tools, and the result goes on with the checker's note.
-            val decide = of(OrchestrationProtocol.ARBITRATE).single()
-            assertEquals("Director", decide.agent)
-            assertNull(decide.body["tools"])
-            assertEquals("""{"type":"json_object"}""", decide.body["response_format"].toString())
-            assertTrue("## What uses this result" in decide.userTexts.last() && "- \"Save the list as packing.md\" (Operator)" in decide.userTexts.last())
+            // The same request again ends the loop without the Director, and the result goes on with the checker's concerns.
+            assertTrue(of(OrchestrationProtocol.ARBITRATE).isEmpty(), "no Director call")
             val defined = tree.first { it.title == "Define three packing items" }
             assertEquals(2, defined.revisionRound)
-            assertTrue(defined.statusDetail.orEmpty().startsWith("Used with the checker's note"), defined.statusDetail)
+            assertEquals("Reviewer still had concerns: Save the list as packing.md", defined.statusDetail)
 
             // A task done with tools: tools, no JSON mode (the engine refuses both together), a small thinking budget.
             val operatorCalls = of(OrchestrationProtocol.TASK).filter { it.agent == "Operator" }

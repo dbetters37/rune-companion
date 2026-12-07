@@ -47,6 +47,22 @@ internal object VerdictParser {
         return VerdictReading.Read(decision, summary, if (decision == ReviewDecision.APPROVED) emptyList() else issues)
     }
 
+    /**
+     * The summary of a fact check that answered it could not check ("cant_check", "can't check", "unverifiable" ...), or
+     * null for any other answer. A can't-check is a note, never a revision ([FactCheck]).
+     */
+    fun cantCheck(text: String): String? {
+        val json = JsonReply.firstObject(text) ?: return null
+        val word = json.field("decision", "verdict", "status").text()?.lowercase()?.replace(Regex("[\\s'’-]+"), "_") ?: return null
+        if (word !in CANT_CHECK) return null
+        return json.field("summary", "reason", "comment").text()?.take(MAX_SUMMARY) ?: "It could not be checked from what was given."
+    }
+
+    private val CANT_CHECK = setOf(
+        "cant_check", "can_t_check", "cannot_check", "cannot_be_checked", "unable_to_check", "not_checkable", "unchecked", "unverifiable",
+        "cannot_verify", "cant_verify", "can_t_verify", "unknown", "unsure", "not_sure",
+    )
+
     fun arbitration(text: String): ArbitrationReading {
         val json = JsonReply.firstObject(text) ?: return ArbitrationReading.Unreadable("the answer contained no JSON object")
         val word = json.field("decision", "verdict").text()?.lowercase()

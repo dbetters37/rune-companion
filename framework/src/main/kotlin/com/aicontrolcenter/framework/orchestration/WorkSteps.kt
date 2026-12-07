@@ -91,7 +91,8 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
             ctx.journal.send(task.rootId, task, ctx.assigner(task), Participant.Agent(agent.id), MessageType.ASSIGNMENT, assignmentBody(task))
         }
 
-        val tools = teamTools(agent, settings)
+        // A run that answers a review does not ask the owner: the reviewer's points are the author's to deal with.
+        val tools = teamTools(agent, settings).let { if (ReviewPolicy.ownerQuestionsAllowed(task)) it else it - TeamTools.ASK_OWNER_ID }
         // A run of this task that did not finish (an error, the money limit, a provider that did not answer) is gone on from,
         // not started over, when the same agent works on the same model again.
         val carry = rt.carried.remove(task.id)?.takeIf { it.agentId == agent.id && it.modelId == ready.modelId }

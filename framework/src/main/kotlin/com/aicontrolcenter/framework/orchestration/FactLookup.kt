@@ -18,6 +18,12 @@ import kotlinx.serialization.json.put
  * reviewer through the normal executor and permission broker (so local-only mode blocks it and the log has each search
  * with its words), and puts at most [MAX_RESULT_CHARS] of what was found into the fact-check brief, framed as data.
  * A statement the model cannot know and the search does not confirm is a note, not a reason to revise.
+ *
+ * Privacy (bench 2026-12-06: the owner's note lines and file names went out as search words): only words of the
+ * public world are searched. The look-up is skipped for work that read the owner's material ([PrivateWork], the
+ * workspace included), and each check left is dropped when a word of it comes from the owner's files, notes or
+ * the evidence shown to the reviewer without also being in the objective or in a web page the team read
+ * ([publicOnly]). When in doubt, nothing is searched.
  */
 internal object FactLookup {
     /** At most this many statements are looked up for one fact check. */
@@ -46,6 +52,24 @@ internal object FactLookup {
             Check(obj.field("fact", "statement", "claim").text().orEmpty().take(MAX_FACT_CHARS), words)
         }.distinctBy { it.search.lowercase() }.take(MAX_CHECKS)
     }
+
+    /**
+     * The [checks] whose search words carry nothing private: a word that is in [privateText] (workspace files, the owner's
+     * notes, anything the reviewer was shown from the workspace) and not in [publicText] (the objective, which the owner
+     * typed, and the text of web pages the team read) drops the whole check. Short common words do not count.
+     */
+    fun publicOnly(checks: List<Check>, publicText: String, privateText: String): List<Check> {
+        if (privateText.isBlank()) return checks
+        val public = searchTokens(publicText)
+        val private = searchTokens(privateText)
+        return checks.filter { check -> searchTokens(check.search).none { it in private && it !in public } }
+    }
+
+    /** The words and numbers of [text] that can identify something: lower-cased, at least 3 letters or any number. */
+    fun searchTokens(text: String): Set<String> =
+        TOKEN.findAll(text.lowercase()).map { it.value }.filter { (it.length >= 3 || it.any(Char::isDigit)) && it !in Words.STOP }.toSet()
+
+    private val TOKEN = Regex("[\\p{L}\\p{N}]+")
 
     /** The `web.search` call for [check], numbered [n]. */
     fun call(check: Check, n: Int): ToolCallRequest = ToolCallRequest(

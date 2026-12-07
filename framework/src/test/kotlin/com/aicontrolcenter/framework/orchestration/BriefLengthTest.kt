@@ -60,8 +60,11 @@ class BriefLengthTest {
          * 2026, the token saver): every Director now gets the on-phone rules for few tasks, one task where one agent can do
          * it all, no task that only prepares and review only where it matters. About 33 more tokens in one brief, against
          * a whole run, brief and review for every task the plan no longer has. The review brief took 830; an earlier
-         * review in it now ends with what the fact-check pass found ("Fact check: no factual error found."): 837.
+         * review in it now ends with what the fact-check pass found ("Fact check: no factual error found."): 837. The
+         * synthesis brief took 881; it grew on purpose to 941 (6 December 2026): one rule that it says only what the results
+         * show (never that code ran, a file was saved or anything was verified unless a result says so), and each result's
+         * label says whether a reviewer approved it.
          */
-        val BEFORE = mapOf("planning" to 700, "work" to 553, "review" to 840, "synthesis" to 881)
+        val BEFORE = mapOf("planning" to 700, "work" to 553, "review" to 840, "synthesis" to 941)
     }
 }
