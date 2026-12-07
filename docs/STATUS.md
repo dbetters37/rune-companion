@@ -833,6 +833,122 @@ this fixed went from 25 minutes stuck to 6.2 minutes and 5 calls.
   image did not finish starting within 20 minutes, so the Agents list with the Coder and the
   Termux row were not looked at on a screen (only in tests on the build machine).
 
+## 0.6.0-preview10: final answers that quote the files, and folder work that is checked
+
+A small release on top of preview9 that fixes what the preview9 bench re-run found. Nothing of
+it has run on a real phone yet.
+
+### What changed for you
+
+- **The final answer shows what the files say.** When the team wrote files, the Director's
+  final answer now gets short excerpts of those files (text files only, the start and the end
+  of each, 1,500 characters in all, 900 when the model runs on this phone, up to 4 files,
+  documents before code). It is told never to write placeholders such as "[item 1]": it quotes
+  the files or the results, or names the file. Before, an answer could show placeholder bullets
+  even though the files were right.
+- **No false "The workspace is empty."** A work brief says this only when the app really
+  listed the workspace and found nothing. When the listing was skipped or refused, the line is
+  left out.
+- **Folder work is checked too.** The "Checked by the app" line now counts folders made and
+  files moved ("made 4 folders, moved 5 files"), so a task that only sorts files into folders
+  gets the app's block like any other.
+- **Counting people.** The planning rule now says to state who is counted: "with 4 friends"
+  means you + 4 friends = 5 people.
+- **What asks you is unchanged:** texts, calls, email, buying or paying, and the dangerous
+  Settings pages. No new questions and no work limits were added.
+
+### Token cost of these changes (measured on the bench)
+
+- Every plan request is 25 tokens bigger (the counting line; the estimate was 22).
+- The final-answer request is 232 tokens bigger on average (from +5 to +368 over 7
+  objectives), because it now carries the file excerpts. Part of that is the workers' results,
+  whose length differs from run to run.
+- Work briefs lost the false "The workspace is empty." line (about 25 tokens) where it was
+  wrong.
+
+### Before and after, on real models (build machine, not a phone)
+
+The same nine objectives and settings as preview9: worker Qwen3.5 4B, checker Gemma 4 E4B,
+review on, the owner never answering, 25-minute cap, Termux not installed, no real web. All
+nine ran on the final preview10 code. One run per objective per build, so single numbers are
+partly chance. "Correct" means the files were recomputed by hand, not only by the bench script.
+
+| # | Objective | preview8 | preview9 (first run) | preview10 |
+|---|---|---|---|---|
+| 1 | Savings by code | done; number right, no script; 10.1 min | done, right; 18.7 min | done; number right, the script ran but was not saved as a file; 11.6 min |
+| 2 | Temperatures by code | done, right; 14.4 min | done, right; 11.0 min | done; celsius.txt right, but the saved program does not run in the app; 22.7 min |
+| 3 | Note clean-up | stuck (right at ~7 min); 25 min | stuck, wrong; 25 min | done, right; 6.6 min |
+| 4 | Wrong file name | done, right; 8.3 min | done, right; 11.6 min | done, right; 6.4 min |
+| 5 | Budget | done, right; 16.5 min | done, right; 11.0 min | done, right; 8.3 min |
+| 6 | Trip for me and 4 friends | done, wrong ($288); 19.0 min | done, wrong ($288); 13.6 min | done, right ($360); 13.3 min |
+| 7 | Vague folder request | stuck (right at ~10 min); 25 min | stuck, nothing changed; 25 min | stuck at the cap, but the files were right at ~10 min; 25 min |
+| 8 | Ordered steps | stuck (right at ~7 min); 25 min | done, right; 10.2 min | done, right; 10.6 min |
+| 9 | Prime numbers by code | - | done, right; 6.8 min | done, right; 9.1 min |
+
+Objectives 1-8 together:
+
+| | preview8 | preview9 (first run) | preview10 |
+|---|---|---|---|
+| Finished | 5 of 8 | 6 of 8 | 7 of 8 |
+| Finished and correct | 4 of 8 | 5 of 8 | 7 of 8 (8 of 8 sets of files right) |
+| Time | 143.3 min | 126.1 min | 104.5 min |
+| Model calls | 109 | 103 | 82 |
+| Tokens in / out | 407,057 / 33,384 | 374,444 / 28,819 | 306,049 / 27,135 |
+
+From preview9 to preview10 that is 17 % less time, 20 % fewer calls, 18 % fewer input tokens
+and 6 % fewer output tokens. With objective 9, 8 of 9 finished and all 9 sets of files were
+right. No run asked the owner anything and no run searched the web.
+
+What was seen for the fixes: the note clean-up answer lists the real to-dos (no placeholders
+in any of the 9 answers); no work brief said "The workspace is empty." wrongly; the trip plan
+counted 5 people and $360 (one run only, so not proof that it always does). The folder line in
+the app's block was NOT seen on a real run: the only folder objective (7) was cancelled at the
+cap while the final answer was being written, so only the unit tests cover it. Objective 7 also
+showed, for the first time on a real run, that the review loop ends: the reviewer raised the
+same concern twice and the result was used with the concern attached.
+
+### Known problems in this release
+
+- **The reviewer misreads folder listings** (made objective 7 miss the cap). The review evidence
+  writes a two-level listing on one line ("notes/: contacts/stuff.txt, meetings/..."), and a
+  small model reads every name as being directly in notes/. That cost a revision and a second
+  review, about 10 minutes.
+- **Trashed files are left out of "What the task changed"** in the reviewer's evidence (the
+  review reads a "path" argument, but the trash tool takes "paths"), so the fact check thought a
+  duplicate that was trashed had only been moved.
+- **"Last run OK" can be about the wrong code.** In objective 2 the saved convert_temps.js
+  failed when run from the file; a later inline run worked, and the app counted that as proof
+  that the saved file works. The final answer tells you to run a file that fails in the app (it
+  does run under Node).
+- When a long Markdown file is cut to its start and end for the final answer, a small model can
+  read the two ends as one piece (objective 6 joined Day 1 and Day 2).
+- A task that only read files shows a bare title in the "Done:" list, which looks as if
+  something is missing.
+- Still from earlier: first drafts of code use Node's require (the hint fixes it after 1-5
+  extra calls); one task sometimes does the whole objective; the app's record of what each task
+  changed is kept in memory only; files copied into Termux can be read by anything else you
+  run in Termux; the reviewer's file excerpts go to the reviewer's model, which may be a
+  different cloud provider than the author's.
+
+### How it was checked (build machine only)
+
+| Check | Result |
+|---|---|
+| Unit and screen tests, every module run again from scratch | 4,538 pass, 0 fail (1 skipped): core 219, framework 1,318, memory 107, provider modules 263 and 90, testkit 185, data 497, device 400, brain 94, app 1,365 |
+| Real-model bench, build machine | see the tables above |
+| Debug and signed release builds | both succeeded |
+
+### Not checked
+
+- **Nothing ran on a real phone** (speed, screen tools, the 900-character limit for excerpts).
+- **Real Termux:** not installed in any run.
+- **Qwen4** was not used in any preview10 run.
+- **Real web search:** the bench had no internet for the agents.
+- **The emulator:** this build was not started on the emulator, so no screen was looked at
+  outside the tests.
+- The folder line in the "Checked by the app" block on a real run (see above), and whether the
+  "4 friends" count holds over more runs or for "for 4 friends" wording.
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and
