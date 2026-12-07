@@ -143,7 +143,7 @@ class DefaultOrchestrator(
     /** Whether the start-up withdrawal of pending requests has run: once per process. */
     private val startedUp = AtomicBoolean(false)
     private val work = WorkSteps(ctx)
-    private val driver = ObjectiveDriver(ctx, PlanningStep(ctx), work, ReviewSteps(ctx, work), SynthesisStep(ctx), KnowledgeKeeper(ctx))
+    private val driver = ObjectiveDriver(ctx, PlanningStep(ctx), work, ReviewSteps(ctx, work), SynthesisStep(ctx, work::ledger), KnowledgeKeeper(ctx))
 
     /** What the team tools call; see [TeamTools.registerAll]. */
     internal val desk = TeamDesk(ctx, work)

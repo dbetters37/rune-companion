@@ -70,7 +70,11 @@ class BriefLengthTest {
          * The planning brief grew on purpose to 740 on its own branch (WP-C, 7 December 2026): the team has a seventh agent, the
          * Coder, whose line in the team list takes about 37 tokens. Both together, measured on lb/int after the merge
          * (7 December 2026): 767.
+         * Both grew on purpose after the preview9 bench re-run (7 December 2026, 0.6.0-preview10): the planning brief to 789 (the
+         * owner-facts rule now also says who is counted, "the owner + 4 friends = 5 people", once per plan) and the synthesis
+         * brief to 963 (one rule never to write placeholders such as "[item 1]" but to quote the files or name them). The
+         * excerpts of files the team wrote are added only when it wrote some (none in this test's objective).
          */
-        val BEFORE = mapOf("planning" to 767, "work" to 553, "review" to 840, "synthesis" to 941)
+        val BEFORE = mapOf("planning" to 789, "work" to 553, "review" to 840, "synthesis" to 963)
     }
 }

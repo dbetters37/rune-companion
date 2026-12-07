@@ -19,7 +19,11 @@ import com.aicontrolcenter.framework.agents.RunLimits
  * tried again without using an attempt (R4; the driver waits until [TaskRecord.retryAt]); once
  * its time is up, such a failure counts as before, so the owner always gets a result.
  */
-internal class SynthesisStep(private val ctx: OrchestrationContext) {
+internal class SynthesisStep(
+    private val ctx: OrchestrationContext,
+    /** The app's record of what each task changed ([WorkSteps.ledger]): which files the team wrote, for their excerpts. */
+    private val ledger: (TaskId) -> ChangeLedger? = { null },
+) {
 
     suspend fun run(rt: ObjectiveRuntime, synthesisId: TaskId) {
         val synthesis = ctx.tasks.get(synthesisId) ?: return
@@ -56,7 +60,8 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
             )
         } ?: return
         ctx.journal.taskChanged(started, "Synthesis started")
-        val planned = plannedWork(ctx.tasks.getTree(objective.id))
+        val tree = ctx.tasks.getTree(objective.id)
+        val planned = plannedWork(tree)
         val names = ctx.agents.getAll().associate { it.id to it.name }
         val completed = planned.filter { it.status == TaskStatus.COMPLETED }.map {
             // A limit made the objective use it without the changes its latest review asked for: the brief shows that review with it.
@@ -66,7 +71,10 @@ internal class SynthesisStep(private val ctx: OrchestrationContext) {
         val missing = planned.filter { it.status != TaskStatus.COMPLETED }.map { it.title to FinalDocument.whyNot(it) }
         // Every note the owner wrote: the Director writes the final result for all of them.
         val notes = ctx.ownerNotes(objective.id).map { it.id.value to it.body }
-        val brief = ctx.briefs.synthesis(SynthesisBrief(objective, started, completed, missing, notes), ctx.steps.briefBudget(ready, tools = tools))
+        // The files the team wrote, short: a hand-in that only names a file must not become placeholder lines (bench p9b run 3).
+        val written = WrittenFiles.paths(tree.filter { it.kind == TaskKind.WORK }.sortedWith(compareBy({ it.order }, { it.createdAt })), ledger)
+        val files = WrittenFiles.excerpts(ctx.workspace, written, if (ready.onPhone) WrittenFiles.ON_PHONE_CHARS else WrittenFiles.OFF_PHONE_CHARS)
+        val brief = ctx.briefs.synthesis(SynthesisBrief(objective, started, completed, missing, notes, files), ctx.steps.briefBudget(ready, tools = tools))
         ctx.runtimes.started(directorId, started.id)
         val result = try {
             ctx.steps.run(

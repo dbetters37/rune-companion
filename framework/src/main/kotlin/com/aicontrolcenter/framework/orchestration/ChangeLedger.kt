@@ -78,19 +78,32 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
      * The workspace files this task wrote or edited and did not move away or trash afterwards, in the order first
      * written; shared-folder files are named "folder: path".
      */
-    fun changedFiles(): List<String> {
+    fun changedFiles(): List<String> = walk().first.toList()
+
+    /** [changedFiles] in the agents' workspace only (no shared-folder file), as workspace paths. */
+    fun workspaceFiles(): List<String> = walk(workspaceOnly = true).first.toList()
+
+    /**
+     * The files this task wrote and still has, and how many files it moved that it had not written itself (an owner's
+     * notes sorted into folders: not its own files, but a change all the same).
+     */
+    private fun walk(workspaceOnly: Boolean = false): Pair<LinkedHashSet<String>, Int> {
         val alive = LinkedHashSet<String>()
-        for (e in entries.filter { it.ok }) {
+        var movedOthers = 0
+        for (e in entries.filter { it.ok && (!workspaceOnly || it.folder == null) }) {
             val name = e.path?.let { named(e.folder, it) } ?: continue
             when (e.kind) {
                 Change.WRITE, Change.EDIT -> alive += name
-                Change.MOVE -> if (alive.remove(name)) e.to?.let { alive += named(e.folder, clean(it)) }
+                Change.MOVE -> if (alive.remove(name)) e.to?.let { alive += named(e.folder, clean(it)) } else movedOthers++
                 Change.TRASH -> alive.remove(name)
                 Change.FOLDER, Change.RUN -> Unit
             }
         }
-        return alive.toList()
+        return alive to movedOthers
     }
+
+    /** The folders this task made (working calls, each folder once). */
+    fun madeFolders(): Int = entries.filter { it.ok && it.kind == Change.FOLDER }.mapNotNull { e -> e.path?.let { named(e.folder, it) } }.distinct().size
 
     /** Workspace paths this task trashed or moved away (last thing done to them): a file named in the criteria need not exist then. */
     fun removed(): Set<String> {
@@ -142,12 +155,21 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
 
     private fun isCodeChange(e: LedgerEntry): Boolean = e.ok && (e.kind == Change.WRITE || e.kind == Change.EDIT) && isCodeFile(e.path)
 
-    /** One short line of facts: "wrote a.txt, b.js; ran code 3 times (last run OK)". Empty when nothing was recorded. */
+    /**
+     * One short line of facts: "files: a.txt, b.js; made 2 folders, moved 5 files; ran code 3 times (last run OK)". Moves
+     * count only files this task had not written (its own moved files are under "files"). Empty when nothing was recorded.
+     */
     fun summary(maxFiles: Int = 6): String {
-        val files = changedFiles()
+        val (alive, moved) = walk()
+        val files = alive.toList()
+        val folders = madeFolders()
         val runs = runs
         val parts = ArrayList<String>()
         if (files.isNotEmpty()) parts += "files: " + files.take(maxFiles).joinToString(", ") + if (files.size > maxFiles) " and ${files.size - maxFiles} more" else ""
+        listOfNotNull(
+            folders.takeIf { it > 0 }?.let { "made $it folder${if (it == 1) "" else "s"}" },
+            moved.takeIf { it > 0 }?.let { "moved $it file${if (it == 1) "" else "s"}" },
+        ).takeIf { it.isNotEmpty() }?.let { parts += it.joinToString(", ") }
         if (runs.isNotEmpty()) {
             val last = runs.last()
             parts += "ran code ${runs.size} time${if (runs.size == 1) "" else "s"} (last run ${if (last.ok) "OK" else if (last.error == STILL_RUNNING) "not ended" else "failed"})"

@@ -274,14 +274,16 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         if (written.isEmpty() && !WorkNeeds.files(words)) return emptyList()
         // A task that names its files knows where to look: the workspace's top level is not listed for it (fewer tokens).
         val ownWords = "${task.title}\n${task.instructions}\n${task.completionCriteria.joinToString("\n")}"
-        val top = if (ProofCheck.namedFiles(ownWords).isEmpty()) listing(ready, task, "").orEmpty() else emptyList()
+        // Null: not listed (skipped, or the app could not look). Only a listing that ran and found nothing says "empty".
+        val top = if (ProofCheck.namedFiles(ownWords).isEmpty()) listing(ready, task, "") else null
         val lines = ArrayList<String>()
         for ((path, by) in written) lines += "- \"${label(path)}\": written by \"${DataBlock.cleanLabel(by.take(FILE_TITLE_CHARS))}\""
-        for ((path, size) in top) {
+        for ((path, size) in top.orEmpty()) {
             if (path in written) continue
             lines += if (size == null) "- \"${label(path)}/\" (folder)" else "- \"${label(path)}\" (${sizeText(size)})"
         }
-        if (lines.isEmpty()) return listOf("- The workspace is empty.")
+        // Bench p9b runs 3 and 6: "The workspace is empty." went to a Writer whose task named notes-dump.txt, which was there.
+        if (lines.isEmpty()) return if (top != null) listOf("- The workspace is empty.") else emptyList()
         val max = PlanTexts.MAX_FILE_LINES
         return if (lines.size <= max) lines else lines.take(max - 1) + "- and ${lines.size - (max - 1)} more"
     }

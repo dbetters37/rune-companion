@@ -88,6 +88,8 @@ internal data class SynthesisBrief(
     val notCompleted: List<Pair<String, String>>,
     /** Every note the owner wrote to the team: the Director writes the final result. */
     val notes: List<BriefNote> = emptyList(),
+    /** Excerpts of the workspace files the team wrote, as the app read them ([WrittenFiles]); null: no section. */
+    val files: String? = null,
 )
 
 /**
@@ -579,6 +581,7 @@ internal class BriefWriter {
         val notCompleted = brief.notCompleted.joinToString("\n") { (title, why) -> "$title — $why" }
         val pieces = listOf(quoted(brief.objective), TextBudget.Piece(brief.synthesis.instructions)) +
             brief.completed.flatMap { listOfNotNull(TextBudget.Piece(it.task.result.orEmpty()), it.unaddressed?.let { v -> TextBudget.Piece(unaddressedText(it.task, v)) }) } +
+            listOfNotNull(brief.files?.let { TextBudget.Piece(it) }) +
             listOfNotNull(notCompleted.takeIf { brief.notCompleted.isNotEmpty() }?.let { TextBudget.Piece(it) })
         return TextBudget.fit(budget, pieces) { texts ->
             val next = texts.iterator()
@@ -601,6 +604,11 @@ internal class BriefWriter {
                     line(DataBlock.frame(next.next(), "$RESULT_LABEL ${index + 1} (${checkedLabel(source)}): ${source.task.title} (by ${source.authorName})"))
                     if (source.unaddressed != null) line(DataBlock.frame(next.next(), "$UNADDRESSED_LABEL ${index + 1}"))
                 }
+                if (brief.files != null) {
+                    line()
+                    line(H_WRITTEN_FILES)
+                    line(DataBlock.frame(next.next(), WRITTEN_FILES_LABEL))
+                }
                 line()
                 line(H_NOT_COMPLETED)
                 if (brief.notCompleted.isEmpty()) line("Every task was completed.")
@@ -609,6 +617,7 @@ internal class BriefWriter {
                 line(H_DELIVER)
                 line("Answer with ONE Markdown document that answers the objective directly: lead with the answer, organise the results under headings, keep every claim faithful to the results, and state plainly what could not be completed and why. Do not mention this brief.")
                 line(SYNTHESIS_TRUTH_RULE)
+                line(NO_PLACEHOLDERS_RULE)
             }
         }
     }
@@ -807,6 +816,15 @@ internal class BriefWriter {
         /** What the final answer may claim (bench 2026-12-06: "A Python script has been generated" when none existed). */
         const val SYNTHESIS_TRUTH_RULE = "Say only what the results show. Never write that code was run, a file was saved or anything was " +
             "checked or verified unless a result above says so; a result marked \"not reviewed\" was not checked."
+
+        /** Bench p9b run 3: the final answer listed "[Actionable item 1]" instead of the to-dos in todo.txt. */
+        const val NO_PLACEHOLDERS_RULE = "Never write placeholders like \"[item 1]\": quote the files or results, or name the file."
+
+        /** Heads the excerpts of the files the team wrote ([WrittenFiles]). */
+        const val H_WRITTEN_FILES = "## Files the team wrote (read by the app; long files cut in the middle)"
+
+        /** Labels those excerpts. */
+        const val WRITTEN_FILES_LABEL = "Files the team wrote, as the app read them"
 
         /** The judging line of the fact-check pass, as measured (checker2 "fact1", 2026-12-04). */
         const val FACT_CHECK_RULE = "Fact-check ONE task's result. Another reviewer already checks whether it follows the assignment's format, length and " +

@@ -5,8 +5,13 @@ package com.aicontrolcenter.framework.orchestration
  * on purpose: every word here is sent on every plan or work call.
  */
 internal object PlanTexts {
-    /** Bench run 6: the plan turned the owner's "4 friends" into "4 people", and the work followed the plan. */
-    const val OWNER_FACTS_RULE = "Keep the owner's numbers and facts exactly as written (\"4 friends\" stays \"4 friends\")."
+    /**
+     * Bench run 6: the plan turned the owner's "4 friends" into "4 people", and the work followed the plan. Then (bench p9)
+     * the plan kept "4 friends" and the workers still counted 4 people for a trip the owner goes on "with 4 friends": the
+     * plan now says who is counted, so the task's instructions carry the count.
+     */
+    const val OWNER_FACTS_RULE = "Keep the owner's numbers and facts exactly as written (\"4 friends\" stays \"4 friends\"). " +
+        "Before a count, say who is counted (\"with 4 friends\": the owner + 4 friends = 5 people)."
 
     /** Heads the app-written list of files in a work brief. */
     const val H_FILES = "## Files"
