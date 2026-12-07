@@ -7,8 +7,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
-/** What one tool call did to the files, or that it ran code. */
-internal enum class Change { WRITE, EDIT, MOVE, TRASH, RUN }
+/** What one tool call did to the files (FOLDER: made a folder), or that it ran code. */
+internal enum class Change { WRITE, EDIT, MOVE, TRASH, FOLDER, RUN }
 
 /**
  * One entry of a task's [ChangeLedger]: [tool] (its id), the file it is about ([path], with [to] for a move), whether it
@@ -59,6 +59,7 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             "workspace.trash" -> (args["paths"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.let(::clean) }
                 .map { LedgerEntry(Change.TRASH, id, it, ok, at, error = error) }
             "folders.delete" -> listOf(LedgerEntry(Change.TRASH, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
+            in FOLDER_MAKERS -> listOf(LedgerEntry(Change.FOLDER, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
             // A command that ended with an exit code other than 0 did not run cleanly, whatever the call's outcome.
             // A background job that has not ended yet (started, or checked while running) has not run cleanly yet either.
             // Only code run apart from this app's data counts: a shell command runs as the app and proves nothing (review of 7 December 2026).
@@ -85,7 +86,7 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
                 Change.WRITE, Change.EDIT -> alive += name
                 Change.MOVE -> if (alive.remove(name)) e.to?.let { alive += named(e.folder, clean(it)) }
                 Change.TRASH -> alive.remove(name)
-                Change.RUN -> Unit
+                Change.FOLDER, Change.RUN -> Unit
             }
         }
         return alive.toList()
@@ -99,7 +100,7 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             when (e.kind) {
                 Change.TRASH, Change.MOVE -> gone += path
                 Change.WRITE, Change.EDIT -> gone -= path
-                Change.RUN -> Unit
+                Change.FOLDER, Change.RUN -> Unit
             }
             if (e.kind == Change.MOVE) e.to?.let { gone -= clean(it) }
         }
@@ -125,6 +126,9 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
     fun wroteToFolder(path: String): Boolean = entries.any { it.ok && it.folder != null && it.kind != Change.RUN && it.kind != Change.TRASH && it.path == clean(path) }
 
     val runs: List<LedgerEntry> get() = entries.filter { it.kind == Change.RUN }
+
+    /** True when a working call of this task changed a file or a folder, or code ran without an error (a script may write files). */
+    fun changedSomething(): Boolean = entries.any { it.ok }
 
     /** The last change this task made to a code file's text ([isCodeFile]: written or edited; a move or trash is none), or null. */
     fun lastCodeChange(): LedgerEntry? = entries.lastOrNull(::isCodeChange)
@@ -177,6 +181,7 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
     companion object {
         val WRITES = setOf("workspace.write", "workspace.append", "folders.write")
         val EDITS = setOf("workspace.replace_text", "workspace.edit")
+        val FOLDER_MAKERS = setOf("workspace.make_folder", "folders.make_folder")
 
         /**
          * The tools that run code where it cannot reach this app's private data: the sealed JavaScript sandbox, and Termux

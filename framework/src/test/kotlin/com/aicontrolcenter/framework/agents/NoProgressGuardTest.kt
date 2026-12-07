@@ -107,6 +107,20 @@ class NoProgressGuardTest {
         assertTrue(notice.endsWith(": \"The script failed at line 40: ReferenceError: \"require\" is not defined.\""), notice)
     }
 
+    @Test
+    fun `the same error from several calls of one round counts once, so it takes four rounds to end the run`() {
+        val guard = NoProgress()
+        val same = "There is no shared folder called \"notes\". The owner has not shared any folders."
+        guard.startRound()
+        repeat(4) { assertNull(guard.failed("folders_make_folder", same), "four parallel calls in one round are one mistake") }
+        repeat(2) {
+            guard.startRound()
+            assertNull(guard.failed("folders_make_folder", same))
+        }
+        guard.startRound()
+        assertNotNull(guard.failed("folders_make_folder", same), "the fourth round with the same error ends it")
+    }
+
     // --- stale rounds ---
 
     @Test
@@ -155,6 +169,29 @@ class NoProgressGuardTest {
         assertTrue(notice.startsWith("Stopped because it was making no progress: test_run failed with the same error 4 times"), notice)
         assertTrue(result.handedIn, "one closing call hands in what it has")
         assertEquals("main.js is written but does not run yet: require is not available here.", result.text)
+    }
+
+    @Test
+    fun `four parallel calls refused the same way in one turn do not end the run, the model sees the error and switches tools`() = runBlocking<Unit> {
+        // Bench p9, run 7: 4 folders_make_folder calls in one turn, each refused with "no shared folder", ended the run at once.
+        world.register(LambdaTool("folder") { ToolOutcome.failure("There is no shared folder called \"notes\". The owner has not shared any folders.") })
+        world.register(LambdaTool("workspace") { ToolOutcome.success("Created the workspace folder.") })
+        var turn = 0
+        val client = ScriptedLlmClient { request, _ ->
+            when (turn++) {
+                0 -> ScriptStep.Calls((1..4).map { call("f$it", "test_folder", "text" to "category $it") })
+                1 -> ScriptStep.Calls((1..4).map { call("w$it", "test_workspace", "text" to "category $it") })
+                else -> ScriptStep.Reply("Made 4 category folders in the workspace.")
+            }
+        }
+        val model = world.serve(client)
+        val agent = world.agent(model, setOf(ToolId("test.folder"), ToolId("test.workspace")))
+
+        val result = world.runner.run(AgentRunRequest(agent, model.id, listOf(ChatMessage.user("Sort my notes into folders."))))
+
+        assertEquals(RunEnd.COMPLETED, result.end, result.notice)
+        assertEquals(8, result.toolCalls)
+        assertEquals("Made 4 category folders in the workspace.", result.text)
     }
 
     @Test

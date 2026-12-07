@@ -106,28 +106,35 @@ internal class AgentSelector {
     private fun toolFilter(text: String, ready: List<AgentEntry>): ToolFit {
         val files = WorkNeeds.files(text)
         val code = WorkNeeds.code(text)
-        // The strictest need someone on the team can meet: both, else code alone, else files alone, else none.
-        return listOf(ToolFit(files, code), ToolFit(false, code), ToolFit(files, false))
+        // The strictest need someone on the team can meet: both, else code alone, else files alone, else saving files alone
+        // (an agent that cannot read cannot work from the owner's files: bench p9, run 3), else none.
+        return listOf(ToolFit(files, code), ToolFit(false, code), ToolFit(files, false), ToolFit(files, false, read = false))
             .firstOrNull { fit -> fit.wanted != null && ready.any { fit.fits(it) } } ?: ToolFit.ANY
     }
 
-    /** What a task needs of its agent's tools: [files] to write files, [code] to run code. */
-    private class ToolFit(val files: Boolean, val code: Boolean) {
-        fun fits(entry: AgentEntry) = (!files || canWriteFiles(entry.profile)) && (!code || canRunCode(entry.profile))
+    /**
+     * What a task needs of its agent's tools: [files] to read and write files ([canWorkWithFiles]; only to write them when
+     * not [read]), [code] to run code.
+     */
+    private class ToolFit(val files: Boolean, val code: Boolean, val read: Boolean = true) {
+        fun fits(entry: AgentEntry) =
+            (!files || (if (read) canWorkWithFiles(entry.profile) else canWriteFiles(entry.profile))) && (!code || canRunCode(entry.profile))
+
+        private val fileWords = if (read) "read and save files" else "save files"
 
         val lacks: String
             get() = when {
-                files && code -> "cannot save files and run code"
+                files && code -> "cannot $fileWords and run code"
                 code -> "cannot run code"
-                else -> "cannot save files"
+                else -> "cannot $fileWords"
             }
 
         /** What the chosen agent can do that the task needs; null when it needs nothing in particular. */
         val wanted: String?
             get() = when {
-                files && code -> "can save files and run code"
+                files && code -> "can $fileWords and run code"
                 code -> "can run code"
-                files -> "can save files"
+                files -> "can $fileWords"
                 else -> null
             }
 
@@ -228,16 +235,28 @@ internal class AgentSelector {
         /** The agent can create or change files: in the workspace or in the owner's shared folders. */
         fun canWriteFiles(agent: AgentProfile): Boolean = agent.toolIds.any { it.value in ChangeLedger.FILE_WRITERS }
 
+        /** The agent can read files: in the workspace or in the owner's shared folders. */
+        fun canReadFiles(agent: AgentProfile): Boolean = agent.toolIds.any { it.value in FILE_READERS }
+
+        /** The agent can work with files: read them and write them. */
+        fun canWorkWithFiles(agent: AgentProfile): Boolean = canReadFiles(agent) && canWriteFiles(agent)
+
         /** The agent can run code apart from this app's private data ([ChangeLedger.CODE_RUNNERS]); never the app's own shell. */
         fun canRunCode(agent: AgentProfile): Boolean = agent.toolIds.any { it.value in ChangeLedger.CODE_RUNNERS }
 
-        /** What an agent's tools let it do, in a few words for the Director's team list ("files, run code, web, phone"); empty: none of these. */
+        /**
+         * What an agent's tools let it do, in a few words for the Director's team list ("files, run code, web, phone"); empty:
+         * none of these. "files" only when it can read them too; one that can only write says "save files".
+         */
         fun abilities(agent: AgentProfile): List<String> = buildList {
-            if (canWriteFiles(agent)) add("files")
+            if (canWorkWithFiles(agent)) add("files") else if (canWriteFiles(agent)) add("save files")
             if (canRunCode(agent)) add("run code")
             if (agent.toolIds.any { it.value.startsWith("web.") }) add("web")
             if (agent.toolIds.any { it.value.startsWith("screen.") || (it.value.startsWith("apps.") && it.value != "apps.list") }) add("phone")
         }
+
+        /** Tools that read files the owner can open. */
+        val FILE_READERS = setOf("workspace.read", "folders.read")
 
         const val SKILL_WEIGHT = 3.0
         const val LOAD_PENALTY = 0.75

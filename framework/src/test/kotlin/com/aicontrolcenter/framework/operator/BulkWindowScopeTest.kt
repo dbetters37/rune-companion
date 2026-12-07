@@ -25,14 +25,14 @@ class BulkWindowScopeTest {
     /** Replaces [n] of the owner's files, one call each, and returns each call's risk. */
     private suspend fun replace(n: Int, context: ToolContext, tag: String): List<RiskLevel> = (0 until n).map { i ->
         f.put("$tag-$i.md", "owner text")
-        val args = json("path" to "$tag-$i.md", "content" to "", "overwrite" to true)
+        val args = json("path" to "$tag-$i.md", "content" to "new", "overwrite" to true)
         val assessment = f.tool("workspace.write").assess(args, context)
         if (assessment.risk == RiskLevel.MODIFYING) assertTrue(f.tool("workspace.write").execute(args, context, assessment).ok)
         assessment.risk
     }
 
     private suspend fun next(context: ToolContext, tag: String) = f.put("$tag.md", "owner text").let {
-        f.tool("workspace.write").assess(json("path" to "$tag.md", "content" to "", "overwrite" to true), context)
+        f.tool("workspace.write").assess(json("path" to "$tag.md", "content" to "new", "overwrite" to true), context)
     }
 
     @Test
@@ -74,7 +74,7 @@ class BulkWindowScopeTest {
     @Test
     fun `a call checked before the objective's window filled up still runs - many changes are logged, never asked`() = runTest {
         f.put("early.md", "owner text")
-        val args = json("path" to "early.md", "content" to "", "overwrite" to true)
+        val args = json("path" to "early.md", "content" to "new", "overwrite" to true)
         val early = f.tool("workspace.write").assess(args, context("tsk_help", agent = "agt_helper"))
         assertRisk(RiskLevel.MODIFYING, early)
         replace(limit, context("tsk_a"), "a")
@@ -83,7 +83,7 @@ class BulkWindowScopeTest {
         assertTrue(late.details.any { "runs without asking" in it }, late.preview)
         val outcome = f.tool("workspace.write").execute(args, context("tsk_help", agent = "agt_helper"), early)
         assertTrue(outcome.ok, outcome.content)
-        assertEquals("", f.file("early.md").readText())
+        assertEquals("new", f.file("early.md").readText())
     }
 
     @Test

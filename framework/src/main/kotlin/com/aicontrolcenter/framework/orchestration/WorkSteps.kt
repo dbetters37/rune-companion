@@ -201,7 +201,8 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
     ): Pair<String, String?> {
         val current = ctx.tasks.get(task.id) ?: task
         val canRun = AgentSelector.canRunCode(ready.agent)
-        val problems = ProofCheck.missing(current, text, ledger, canRun, probe(ready, current))
+        val others = othersChanged(task, ledger)
+        val problems = ProofCheck.missing(current, text, ledger, canRun, others, probe(ready, current))
         if (problems.isEmpty()) {
             val unrun = ProofCheck.unrunCode(ledger, canRun) ?: return text to null
             return ProofCheck.marked(text, listOf(unrun)) to unrun
@@ -213,10 +214,14 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         val more = followUp(ProofCheck.followUp(problems), conversation)
         ctx.account(rt, task.id) { it.copy(usage = it.usage + more.usage) }
         val answer = if (more.ok) more.text else text
-        val left = ProofCheck.missing(current, answer, ledger, canRun, probe(ready, current))
+        val left = ProofCheck.missing(current, answer, ledger, canRun, others, probe(ready, current))
         if (left.isEmpty()) return answer to null
         return ProofCheck.marked(answer, left) to "not verified: ${left.joinToString(" ")}"
     }
+
+    /** Another task of [task]'s objective changed a file or folder, or ran code, in this process. */
+    private fun othersChanged(task: TaskRecord, ledger: ChangeLedger): Boolean =
+        ledgers.values.any { it !== ledger && it.rootId == task.rootId && it.changedSomething() }
 
     /** Reads a workspace file's state for the proof check, through the agent's own `workspace_list` (UNKNOWN without it). */
     private fun probe(ready: Readiness.Ready, task: TaskRecord): suspend (String) -> FileState {

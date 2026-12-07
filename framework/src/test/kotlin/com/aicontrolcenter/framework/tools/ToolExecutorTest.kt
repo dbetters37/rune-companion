@@ -57,6 +57,27 @@ class ToolExecutorTest {
     private fun toolEvents() = world.events(ActivityType.TOOL_CALL)
 
     @Test
+    fun `arguments the tool refuses while checking end the call as rejected, a check that breaks as failed`() = runTest {
+        // Bench p9, run 1: a refused scripts_run_js call ended as FAILED and was counted as a code run.
+        val base = LambdaTool("strict") { ToolOutcome.success("ran") }
+        var problem: Exception = com.aicontrolcenter.framework.operator.ToolCallRejected("Pass \"code\" or \"file\", not both.")
+        val strict = world.register(object : Tool by base {
+            override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment = throw problem
+        })
+        val context = context(strict)
+
+        val rejected = world.executor.execute(call(strict), context)
+        assertEquals(ToolCallEnd.REJECTED, rejected.end)
+        assertEquals("The call to test_strict was not run: Pass \"code\" or \"file\", not both.", rejected.outcome.content)
+        assertTrue(base.calls.isEmpty())
+
+        problem = IllegalStateException("broken")
+        val broken = world.executor.execute(call(strict), context)
+        assertEquals(ToolCallEnd.FAILED, broken.end)
+        assertTrue("could not be checked before running" in broken.outcome.content, broken.outcome.content)
+    }
+
+    @Test
     fun `an allowed call runs the tool and is logged without the values of its arguments`() = runTest {
         val echo = world.register(LambdaTool("echo") { ToolOutcome.success("You said: " + it.getValue("text").jsonPrimitive.content) })
         val context = context(echo)

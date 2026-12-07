@@ -67,8 +67,11 @@ object AgentTemplates {
     /** The tool this version added to the workspace family: the Operator, which has every workspace tool, gets it too. */
     val editToolIds: Set<ToolId> = setOf(ToolId("workspace.edit"))
 
-    /** The Writer saves its document itself (task bench 6 December 2026, run 5: a separate copy task took 5.4 minutes). */
-    val writerToolIds: Set<ToolId> = listOf("workspace.write", "workspace.append").mapTo(LinkedHashSet()) { ToolId(it) }
+    /**
+     * The Writer saves its document itself (task bench 6 December 2026, run 5: a separate copy task took 5.4 minutes), and
+     * reads the files it works from (bench p9, run 3: planned onto notes-dump.txt without a way to read it, it emptied the file).
+     */
+    val writerToolIds: Set<ToolId> = listOf("workspace.list", "workspace.read", "workspace.write", "workspace.append").mapTo(LinkedHashSet()) { ToolId(it) }
 
     /** The Coder's instructions before version 6, when it had no tools: replaced on upgrade only when the owner never changed them. */
     internal const val CODER_INSTRUCTIONS_V5: String =
@@ -183,7 +186,7 @@ object AgentTemplates {
                     You are a writing specialist. Turn the material you are given into a clear, well organised document for the stated reader.
                     Lead with the conclusion, keep every claim faithful to the source material, and do not add facts of your own.
                     Use headings and lists where they help. When the material is incomplete or contradictory, say so in the document instead of smoothing it over.
-                    When the task names a file, save the document there yourself with workspace_write.
+                    Read the files the task names with workspace_read. When it names a file to write, save the document there yourself with workspace_write.
                 """.trimIndent(),
                 personality = "Clear, warm and concise. Dislikes padding.",
                 responsibilities = listOf("Draft documents", "Organise and edit material", "Summarise for a reader"),

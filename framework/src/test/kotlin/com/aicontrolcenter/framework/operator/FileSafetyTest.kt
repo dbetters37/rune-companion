@@ -70,11 +70,11 @@ class FileSafetyTest {
     @Test
     fun `replacing a workspace file keeps the old one in the trash`() = runTest {
         f.put("Imported/Contract.pdf.txt", "signed contract text ".repeat(100))
-        val (a, outcome) = f.run("workspace.write", "path" to "Imported/Contract.pdf.txt", "content" to "", "overwrite" to true)
+        val (a, outcome) = f.run("workspace.write", "path" to "Imported/Contract.pdf.txt", "content" to "new", "overwrite" to true)
         assertRisk(RiskLevel.MODIFYING, a)
         assertTrue(outcome.ok, outcome.content)
         assertTrue(WorkspaceWrite.KEPT_IN_TRASH in a.details && "trash" in a.summary, a.preview)
-        assertEquals(0L, f.file("Imported/Contract.pdf.txt").length())
+        assertEquals("new", f.file("Imported/Contract.pdf.txt").readText())
         val kept = (f.workspace.listTrash() as DocResult.Ok).value.single()
         assertEquals("Imported/Contract.pdf.txt", kept.originalPath)
         assertEquals("signed contract text ".repeat(100), f.file(".trash/${kept.id}/Contract.pdf.txt").readText())
@@ -91,7 +91,7 @@ class FileSafetyTest {
         val limit = ConsequentialControls.BULK_FILE_LIMIT
         repeat(limit + 5) { f.put("f$it.md", "owner text $it") }
         val risks = (0 until limit + 5).map { i ->
-            val (a, outcome) = f.run("workspace.write", "path" to "f$i.md", "content" to "", "overwrite" to true)
+            val (a, outcome) = f.run("workspace.write", "path" to "f$i.md", "content" to "new", "overwrite" to true)
             if (a.risk == RiskLevel.MODIFYING) assertTrue(outcome.ok, outcome.content)
             a.risk
         }
@@ -114,13 +114,13 @@ class FileSafetyTest {
         val limit = ConsequentialControls.BULK_FILE_LIMIT
         repeat(limit + 1) { f.put("f$it.md", "owner text $it") }
         val tool = f.tool("workspace.write")
-        val args = json("path" to "f0.md", "content" to "", "overwrite" to true)
+        val args = json("path" to "f0.md", "content" to "new", "overwrite" to true)
         val early = tool.assess(args, f.context)
         assertRisk(RiskLevel.MODIFYING, early)
-        for (i in 1..limit) assertTrue(f.ok("workspace.write", "path" to "f$i.md", "content" to "", "overwrite" to true).ok)
+        for (i in 1..limit) assertTrue(f.ok("workspace.write", "path" to "f$i.md", "content" to "new", "overwrite" to true).ok)
         val outcome = tool.execute(args, f.context, early)
         assertTrue(outcome.ok, outcome.content)
-        assertEquals("", f.file("f0.md").readText())
+        assertEquals("new", f.file("f0.md").readText())
     }
 
     @Test

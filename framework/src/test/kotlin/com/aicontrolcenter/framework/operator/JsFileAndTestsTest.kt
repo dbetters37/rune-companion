@@ -69,6 +69,9 @@ class JsFileAndTestsTest {
     fun `node-only code gets a hint`() = runBlocking {
         val require = f.fails("scripts.run_js", "code" to "const fs = require('fs');\nfs.readFileSync('a.txt')")
         assertTrue("This is not Node.js" in require.content && "workspace.read(path)" in require.content, require.content)
+        // Bench p9, run 2: the workspace used without asking for it.
+        val noAccess = f.fails("scripts.run_js", "code" to "workspace.read('a.txt')")
+        assertTrue("Pass \"workspace\": \"read\"" in noAccess.content, noAccess.content)
         val plain = f.fails("scripts.run_js", "code" to "undefinedThing()")
         assertFalse("Node.js" in plain.content, plain.content)
     }

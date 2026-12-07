@@ -37,7 +37,7 @@ class HonestFinishTeamTest {
         // The workspace works on the test's dispatcher: virtual time cannot run out a tool's time limit while a file is written.
         ops = OperatorFixture(io = kotlin.coroutines.EmptyCoroutineContext).also { it.tools.values.forEach(team.world.toolRegistry::register) }
         team.world.settings.update { it.copy(operatorEnabled = true) }
-        filer = tooled(team, "Filer", "workspace.write", "workspace.list")
+        filer = tooled(team, "Filer", "workspace.write", "workspace.list", "workspace.read")
         return team
     }
 
@@ -142,7 +142,7 @@ class HonestFinishTeamTest {
     @Test
     fun `the plan brief says what each agent can do, which code can run, and to keep the owner's numbers`() = runTest {
         val team = team(this)
-        val coder = tooled(team, "Coder", "workspace.write", "scripts.run_js", "termux.run")
+        val coder = tooled(team, "Coder", "workspace.read", "workspace.write", "scripts.run_js", "termux.run")
         ops.termux.availability = TermuxAvailability.NOT_INSTALLED
         team.start("Plan a dinner for 4 friends")
         team.settle()

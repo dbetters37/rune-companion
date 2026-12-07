@@ -378,8 +378,8 @@ class DefaultAgentManager(
      *    it come back;
      *  - an agent made from the Coder template before then gets the coding tools it lacks, and the new instructions and
      *    description only where the owner never changed the old ones;
-     *  - an agent made from the Writer template gets workspace_write and workspace_append, and the new instructions only
-     *    where the owner never changed the old ones;
+     *  - an agent made from the Writer template gets workspace_list, workspace_read, workspace_write and workspace_append, and
+     *    the new instructions only where the owner never changed the old ones;
      *  - an agent made from the Operator template gets workspace_edit, the workspace tool this version added.
      * Every other choice of the owner is kept.
      */

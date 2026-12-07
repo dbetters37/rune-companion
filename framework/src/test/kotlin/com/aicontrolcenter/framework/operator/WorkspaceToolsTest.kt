@@ -66,11 +66,31 @@ class WorkspaceToolsTest {
         assertTrue("\"line 1⏎\nline 2\"" in created.preview, created.preview)
         assertEquals("line 1\nline 2", f.file("a.md").readText())
 
-        assertTrue("already exists" in f.fails("workspace.write", "path" to "a.md", "content" to "new").content)
-        assertEquals("line 1\nline 2", f.file("a.md").readText())
-        val (replaced, _) = f.run("workspace.write", "path" to "a.md", "content" to "new", "overwrite" to true)
+        f.put("owner.md", "the owner's")
+        assertTrue("already exists" in f.fails("workspace.write", "path" to "owner.md", "content" to "new").content)
+        assertEquals("the owner's", f.file("owner.md").readText())
+        val (replaced, _) = f.run("workspace.write", "path" to "owner.md", "content" to "new", "overwrite" to true)
         assertTrue("Replace the workspace file" in replaced.summary)
-        assertEquals("new", f.file("a.md").readText())
+        assertEquals("new", f.file("owner.md").readText())
+    }
+
+    @Test
+    fun `a file this work wrote is replaced without overwrite, and an owner's file is never written empty`() = runTest {
+        // Bench p9, runs 1, 2 and 6: one wasted call each time on "already exists" for a file the task had just written.
+        f.ok("workspace.write", "path" to "convert.js", "content" to "draft")
+        val (replaced, outcome) = f.run("workspace.write", "path" to "convert.js", "content" to "fixed")
+        assertTrue("Replace the workspace file" in replaced.summary, replaced.summary)
+        assertTrue(outcome.ok && "workspace trash" in outcome.content, outcome.content)
+        assertEquals("fixed", f.file("convert.js").readText())
+
+        // Bench p9, run 3: the owner's notes written empty with "overwrite": true.
+        f.put("notes-dump.txt", "buy milk\ncall the plumber")
+        val emptied = f.fails("workspace.write", "path" to "notes-dump.txt", "content" to "", "overwrite" to true)
+        assertTrue("would empty \"notes-dump.txt\"" in emptied.content, emptied.content)
+        assertEquals("buy milk\ncall the plumber", f.file("notes-dump.txt").readText())
+        // Its own file may be emptied, and a new empty file made.
+        f.ok("workspace.write", "path" to "convert.js", "content" to "")
+        f.ok("workspace.write", "path" to "empty.txt", "content" to "")
     }
 
     @Test

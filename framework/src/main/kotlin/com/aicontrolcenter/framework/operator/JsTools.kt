@@ -191,6 +191,8 @@ internal object JsHints {
 
     fun forError(message: String, code: String): String {
         val notDefined = Regex("\"?(\\w+)\"? is not defined").find(message)?.groupValues?.get(1)
+        // The script used the workspace without asking for it (bench p9, run 2).
+        if (notDefined == "workspace") return " Pass \"workspace\": \"read\" (or \"write\" to save files) to use workspace.read and workspace.write."
         val node = (notDefined != null && NODE_NAMES.matches(notDefined)) ||
             (message.contains("syntax", ignoreCase = true) && Regex("""(?m)^\s*(import|export)\s""").containsMatchIn(code))
         if (!node) return ""

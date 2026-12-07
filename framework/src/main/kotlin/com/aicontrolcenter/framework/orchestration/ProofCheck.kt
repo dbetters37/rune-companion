@@ -13,7 +13,10 @@ internal enum class FileState { PRESENT, EMPTY, MISSING, UNKNOWN }
  *    exists and is not empty (unless this task itself moved or trashed it). A bare name the task wrote in a folder
  *    ("summary.md" for "reports/summary.md") is looked for where it wrote it; a file the criteria only name (an input,
  *    a file in the owner's folder) is not required;
- *  - for code work, by an agent that can run code, code ran without an error after its last change.
+ *  - for code work, by an agent that can run code, code ran without an error after its last change;
+ *  - a result that says files or folders were made, moved, merged or the like ([claimsChanges]) comes from a task that
+ *    changed some file or folder, or ran code (bench p9, run 7: a hand-in claimed 4 new folders and merged files after
+ *    every change had failed).
  * On a miss the worker gets ONE follow-up in the same conversation ([followUp]); after a second miss the result is used,
  * marked [NOT_VERIFIED] with what is missing. Never more: no loop.
  */
@@ -22,13 +25,15 @@ internal object ProofCheck {
     /**
      * What is missing for [task]'s [result], as sentences the worker and the owner can read; empty when everything the app
      * can check is there. [canRunCode]: the agent has a tool that runs code apart from this app's data. [probe] reads a
-     * workspace file's state (UNKNOWN when the app cannot look).
+     * workspace file's state (UNKNOWN when the app cannot look). [othersChanged]: another task of the objective changed
+     * files or ran code, so a result that reports changes may be telling of theirs.
      */
     suspend fun missing(
         task: TaskRecord,
         result: String,
         ledger: ChangeLedger,
         canRunCode: Boolean,
+        othersChanged: Boolean = false,
         probe: suspend (String) -> FileState,
     ): List<String> {
         val problems = ArrayList<String>()
@@ -48,6 +53,7 @@ internal object ProofCheck {
                 FileState.UNKNOWN -> if (claimed && written == null) problems += "\"$name\" was not saved by this task."
             }
         }
+        if (!othersChanged && !ledger.changedSomething() && claimsChanges(result)) problems += CHANGED_NOTHING
         if (canRunCode && isCodeWork(task, ledger) && !ledger.ranAfterLastChange()) {
             val change = ledger.lastCodeChange()
             val lastRun = ledger.runs.lastOrNull()
@@ -126,6 +132,14 @@ internal object ProofCheck {
     fun claimedFiles(result: String): Set<String> =
         result.split(SENTENCE).filter { CLAIM.containsMatchIn(it) && !DENIAL.containsMatchIn(it) }.flatMap { namedFiles(it) }.toCollection(LinkedHashSet())
 
+    /**
+     * The result says files or folders were changed ("Created 4 category folders", "Merged the duplicate files", "Notes
+     * folder organized into ..."), in a sentence that does not deny it.
+     */
+    fun claimsChanges(result: String): Boolean =
+        result.split(SENTENCE).any { (CHANGE_CLAIM.containsMatchIn(it) || FOLDER_CHANGED.containsMatchIn(it)) && !DENIAL.containsMatchIn(it) }
+
+    const val CHANGED_NOTHING = "The result says files or folders were changed, but this task changed none."
     const val NOT_VERIFIED = "Not verified by the app:"
     const val MAX_PROBLEMS = 6
 
@@ -142,6 +156,18 @@ internal object ProofCheck {
         RegexOption.IGNORE_CASE,
     )
     private val CLAIM = Regex("\\b(saved|wrote|written|created|stored|generated|updated|exported|put (?:it |them )?(?:in|into)|is in|are in|contains|now holds)\\b", RegexOption.IGNORE_CASE)
+    private const val CHANGE_VERBS = "created|made|moved|renamed|merged|deleted|removed|trashed|combined|consolidated|" +
+        "organi[sz]ed|reorgani[sz]ed|sorted|grouped|archived|copied"
+
+    /** A change verb, then at most three words (none of them "of", "in" …: "a summary of the files" is no change), then files or folders. */
+    private val CHANGE_CLAIM = Regex(
+        "\\b($CHANGE_VERBS)\\b(?:\\s+(?!(?:of|in|from|about|across|for|on|through|within|by|at|to|into)\\b)[\\w'-]+){0,3}\\s+(files?|folders?|directories|directory)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** "Notes folder organized into 4 categories": files or folders, then the change verb. */
+    private val FOLDER_CHANGED = Regex("\\b(files?|folders?)\\s+(organi[sz]ed|reorgani[sz]ed|sorted|cleaned up|tidied|merged|renamed|moved)\\b", RegexOption.IGNORE_CASE)
+
     private val DENIAL = Regex("\\b(not|couldn't|could not|didn't|did not|doesn't|does not|no such|missing|unable|failed|cannot|can't|instead of)\\b", RegexOption.IGNORE_CASE)
 }
 

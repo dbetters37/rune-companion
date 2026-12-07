@@ -413,19 +413,27 @@ internal class WorkspaceWrite(private val d: OperatorToolDependencies) : Operato
     objectSchema("path", "content") {
         stringProp("path", "The file to write, e.g. \"reports/summary.md\".")
         stringProp("content", "The complete text of the file.")
-        boolProp("overwrite", "True to replace an existing file. Default false: an existing file is left alone and the call fails.")
+        boolProp("overwrite", "True to replace an existing file. Default false: an existing file is left alone and the call fails, unless this objective wrote it.")
     },
 ) {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
         val args = Args(arguments)
         val path = args.entryPath("path")
         val content = args.text("content", d.limits.maxWriteChars, required = false) ?: throw ToolCallRejected("\"content\" is required.")
-        val overwrite = args.bool("overwrite", false)
         val bytes = content.toByteArray(Charsets.UTF_8)
         val before = WorkspaceStates.of(d.workspace, path)
+        // A file this objective wrote itself may be replaced without "overwrite", as a script may (bench p9: one wasted call each time).
+        val own = before.exists && d.taskFiles.owns(TaskFiles.scopeOf(context), path)
+        val overwrite = args.bool("overwrite", false) || own
         val details = listOf("File: ${q(path.value)} in the workspace", "New content: ${size(bytes.size.toLong())}, ${preview(content)}")
         return when {
             before.isFolder -> assessment("Write ${q(path.value)}", failing("${q(path.value)} is a folder; choose a file name."), details)
+            // Emptying a file this objective did not write loses the owner's text from view (bench p9, run 3): never by a write.
+            before.exists && !own && bytes.isEmpty() && (before.sizeBytes ?: 1L) > 0L -> assessment(
+                "Write ${q(path.value)}",
+                failing("Writing no text would empty ${q(path.value)}; nothing was written. Read it with workspace_read, or write the full new text."),
+                details,
+            )
             before.exists && !overwrite -> assessment(
                 "Write ${q(path.value)}",
                 failing("${q(path.value)} already exists; nothing was written. Pass \"overwrite\": true to replace it, or choose another name."),

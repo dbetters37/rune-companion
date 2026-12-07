@@ -543,6 +543,8 @@ class AgentRunner(
             // This round's calls with their results, for the no-progress guard ([NoProgress.round]).
             val roundKeys = ArrayList<String>(calls.size)
             var excusedInRound = false
+            // The same error from several calls of one round counts once ([NoProgress.startRound]).
+            noProgress.startRound()
             for (call in calls) {
                 // Opening a family of the menu is not a tool call: it acts on nothing and counts against no tool limit.
                 val opening = menu?.answers(call) == true

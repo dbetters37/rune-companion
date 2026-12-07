@@ -120,7 +120,7 @@ class PhoneOperatorFixesTest {
             "http://localhost./", "http://router/", "http://[::127.0.0.1]/", "http://[2002:7f00:1::]/", "http://10.0.0.1/admin",
         )) {
             val done = executor.execute(ToolCallRequest("c", "web_read_page", json("url" to url)), b.context(who = agent))
-            assertEquals(ToolCallEnd.FAILED, done.end, url)
+            assertEquals(ToolCallEnd.REJECTED, done.end, url)
             assertTrue("The page was not read: " in done.outcome.content, "$url: ${done.outcome.content}")
         }
         assertTrue(b.allRequests().isEmpty(), "the owner was never asked")

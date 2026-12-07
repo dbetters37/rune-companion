@@ -23,6 +23,8 @@ import com.aicontrolcenter.core.tools.ToolSpec
 import com.aicontrolcenter.framework.llm.EchoGuard
 import com.aicontrolcenter.framework.llm.PromptedToolsFormat
 import com.aicontrolcenter.framework.llm.rethrowIfCancelled
+import com.aicontrolcenter.framework.operator.StateProblem
+import com.aicontrolcenter.framework.operator.ToolCallRejected
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -74,7 +76,7 @@ enum class ToolCallEnd {
     DENIED,
     TIMED_OUT,
 
-    /** Never reached a tool: no such tool, or arguments that could not be read or do not fit its schema. */
+    /** Never reached a tool: no such tool, arguments that could not be read or do not fit its schema, or that the tool refused. */
     REJECTED,
 }
 
@@ -235,6 +237,11 @@ class ToolExecutor(
             rethrowIfCancelled(e)
             // The app's own refusal found while checking (Phone operator off, seen by a screen tool): refused, with its code.
             if (e is CodedRefusal) return ToolCallEnd.DENIED to ToolOutcome.refused(e.message ?: "The call was refused.", e.refusal)
+            // The tool refused the call's arguments (two that exclude each other, a value out of range): it never ran, so
+            // nothing counts it as a run (bench p9, run 1: "ran code 3 times" when the code ran twice).
+            if (e is ToolCallRejected && e !is StateProblem) {
+                return ToolCallEnd.REJECTED to ToolOutcome.failure("The call to ${spec.functionName} was not run: ${e.message ?: "its arguments were refused."}")
+            }
             return ToolCallEnd.FAILED to ToolOutcome.failure("The call to ${spec.functionName} could not be checked before running (${describe(e)}), so it was not run.")
         }
         onAssessed(assessment)

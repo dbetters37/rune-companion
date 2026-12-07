@@ -9,7 +9,7 @@ package com.aicontrolcenter.framework.agents
  *    masked, so "line 12" and "line 13" of the same mistake match; and the program's own line that failed, as a traceback
  *    shows it, so a failure at another assert is another error). Only what the tool or program said counts: the app's notes
  *    after it ("--- files ---", "--- note ---") do not. The same signature [SAME_ERROR] times within the run's
- *    last [FAILURE_WINDOW] failed calls ends the run: write, run, same error, edit, run, same error ... is no progress,
+ *    last [FAILURE_WINDOW] failed calls, counted once per round of calls, ends the run: write, run, same error, edit, run, same error ... is no progress,
  *    whatever was edited in between.
  *  - Rounds that bring nothing new: a round of calls is stale when the model wrote the same text and made the same calls as
  *    in an earlier round, got the same results, and no round since then got any result it had not seen before. [STALE_ROUNDS]
@@ -23,6 +23,9 @@ package com.aicontrolcenter.framework.agents
 internal class NoProgress {
     private val failures = ArrayDeque<String>()
 
+    /** The error signatures already noted in the current round ([startRound]); null before the first round. */
+    private var roundErrors: HashSet<String>? = null
+
     /** Every call key (name, arguments, result) seen in this run. */
     private val seenCalls = HashSet<String>()
 
@@ -35,12 +38,22 @@ internal class NoProgress {
     private var lastNewRound = -1
 
     /**
+     * Starts a round of calls (one model turn). Within a round an error counts once: parallel calls that all fail the same
+     * way are one mistake the model has not seen yet, not the same error again and again (bench p9, run 7).
+     */
+    fun startRound() {
+        roundErrors = HashSet()
+    }
+
+    /**
      * Notes one failed tool call of [toolName] that answered [content]. Returns the notice that ends the run when the same
-     * error came back [SAME_ERROR] times within the last [FAILURE_WINDOW] failed calls; null otherwise.
+     * error came back [SAME_ERROR] times within the last [FAILURE_WINDOW] failed calls; null otherwise. An error already
+     * noted in this round ([startRound]) is not noted again.
      */
     fun failed(toolName: String, content: String): String? {
         val line = errorLine(content)
         val signature = signature(toolName, content)
+        if (roundErrors?.add(signature) == false) return null
         failures.addLast(signature)
         while (failures.size > FAILURE_WINDOW) failures.removeFirst()
         if (failures.count { it == signature } < SAME_ERROR) return null

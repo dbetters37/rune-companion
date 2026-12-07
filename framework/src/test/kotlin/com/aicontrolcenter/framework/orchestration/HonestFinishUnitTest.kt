@@ -9,6 +9,7 @@ import com.aicontrolcenter.core.tasks.TaskRecord
 import com.aicontrolcenter.core.tasks.TaskRequester
 import com.aicontrolcenter.core.tasks.TaskStatus
 import com.aicontrolcenter.core.tools.ToolOutcome
+import com.aicontrolcenter.framework.agents.AgentTemplates
 import com.aicontrolcenter.framework.operator.OperatorFixture
 import com.aicontrolcenter.framework.tools.ToolCallEnd
 import com.aicontrolcenter.framework.tools.ToolExecution
@@ -103,6 +104,39 @@ class HonestFinishUnitTest {
     }
 
     @Test
+    fun `a call refused before it ran is no code run, and the Done line counts only the runs`() {
+        // Bench p9, run 1: "ran code 3 times" when a call with both "code" and "file" was refused and the code ran twice.
+        val ledger = ChangeLedger("t")
+        ledger.record(exec("scripts.run_js", "code" to "1", "file" to "a.js", ok = false, end = ToolCallEnd.REJECTED), 1)
+        ledger.record(exec("scripts.run_js", "file" to "a.js", ok = false), 2)
+        ledger.record(exec("scripts.run_js", "file" to "a.js"), 3)
+        assertEquals("ran code 2 times (last run OK)", ledger.summary())
+    }
+
+    @Test
+    fun `a result that says files or folders were changed needs a task that changed some`() = runBlocking {
+        // Bench p9, run 7: after the stuck guard the hand-in claimed 4 new folders and merged files; every change had failed.
+        val claim = "## Result\n**Notes folder organized into 4 categories:**\n- `tasks.txt` - Pick up dry cleaning\n**Changes made:**\n" +
+            "- Merged duplicate pancake recipe files (untitled1.txt + untitled1 copy.txt → recipes.txt)\n- Created 4 logical category folders"
+        assertTrue(ProofCheck.claimsChanges(claim))
+        assertTrue(ProofCheck.claimsChanges("Moved the old files to archive/."))
+        assertFalse(ProofCheck.claimsChanges("A summary of the files: 3 notes about recipes."))
+        assertFalse(ProofCheck.claimsChanges("I could not create the folders: no tool can make them."))
+        assertFalse(ProofCheck.claimsChanges("Here is a plan for organizing the files into folders."))
+
+        val t = task("Sort out the notes folder")
+        val present: suspend (String) -> FileState = { FileState.PRESENT }
+        val ledger = ChangeLedger("t")
+        ledger.record(exec("folders.make_folder", "folder" to "notes", "path" to "Recipes", ok = false), 1)
+        assertEquals(listOf(ProofCheck.CHANGED_NOTHING), ProofCheck.missing(t, claim, ledger, canRunCode = false, probe = present))
+        assertEquals(emptyList(), ProofCheck.missing(t, claim, ledger, canRunCode = false, probe = present, othersChanged = true), "another task may have done it")
+        assertEquals(emptyList(), ProofCheck.missing(t, "Read the 5 notes; nothing needed changing.", ledger, canRunCode = false, probe = present))
+        ledger.record(exec("workspace.make_folder", "path" to "Recipes"), 2)
+        assertEquals(emptyList(), ProofCheck.missing(t, "Created 1 category folder.", ledger, canRunCode = false, probe = present))
+        assertEquals(emptyList(), ledger.changedFiles(), "a folder is no file")
+    }
+
+    @Test
     fun `code work by an agent that can run code must have run cleanly after its last change`() = runBlocking {
         val code = task("Write a script that counts words", instructions = "Write count.js and run it.")
         val ledger = ChangeLedger("t")
@@ -112,9 +146,9 @@ class HonestFinishUnitTest {
         ledger.record(exec("workspace.write", "path" to "count.js", "content" to "1"), 1)
         ledger.record(exec("scripts.run_js", "code" to "1"), 2)
         ledger.record(exec("workspace.write", "path" to "count.js", "content" to "2"), 3)
-        assertEquals(listOf("\"count.js\" changed after the code last ran; run it again."), ProofCheck.missing(code, "Done.", ledger, true, present))
+        assertEquals(listOf("\"count.js\" changed after the code last ran; run it again."), ProofCheck.missing(code, "Done.", ledger, true, probe = present))
         ledger.record(exec("scripts.run_js", "code" to "1"), 4)
-        assertEquals(emptyList(), ProofCheck.missing(code, "Done.", ledger, true, present))
+        assertEquals(emptyList(), ProofCheck.missing(code, "Done.", ledger, true, probe = present))
         assertEquals("its code was not run: this agent cannot run code.", ProofCheck.unrunCode(ledger, canRunCode = false))
     }
 
@@ -228,15 +262,15 @@ class HonestFinishUnitTest {
     fun `file work goes only to an agent with file tools, code work only to one that runs code, and the plan's pick is overridden with a reason`() {
         val selector = AgentSelector()
         val writer = withTools("Writer")
-        val filer = withTools("Filer", "workspace.write", "workspace.list")
+        val filer = withTools("Filer", "workspace.write", "workspace.read")
         val coder = withTools("Coder", "workspace.write", "scripts.run_js")
         val shell = withTools("Sheller", "workspace.write", "scripts.run_shell")
         val team = listOf(TaskSamples.entry("Director", AgentKind.DIRECTOR, director = true), writer, filer, coder, shell)
 
         val file = assertIs<Selection.Chosen>(selector.forWork(TaskNeeds("Save the list as list.md", "Write it and save it.", named = "Writer"), team, emptyMap()))
-        assertTrue(file.agent.name in setOf("Filer", "Coder", "Sheller"), file.agent.name)
+        assertEquals("Filer", file.agent.name, "the only one that can read and save files")
         assertTrue(file.overrode!!.startsWith("The plan named Writer for \"Save the list as list.md\""), file.overrode)
-        assertTrue(file.why.endsWith("it can save files"), file.why)
+        assertTrue(file.why.endsWith("it can read and save files"), file.why)
 
         val code = assertIs<Selection.Chosen>(selector.forWork(TaskNeeds("Write a script that counts words", "Write count.py, run it, save it."), team, emptyMap()))
         assertEquals("Coder", code.agent.name, "the app's own shell is not a place for agent code")
@@ -249,8 +283,34 @@ class HonestFinishUnitTest {
         val nobody = assertIs<Selection.Chosen>(selector.forWork(TaskNeeds("Save the list", "Save it."), listOf(writer), emptyMap()))
         assertEquals("Writer", nobody.agent.name)
 
-        assertEquals(listOf("files", "run code"), AgentSelector.abilities(coder.profile))
+        assertEquals(listOf("save files", "run code"), AgentSelector.abilities(coder.profile), "it cannot read files")
+        assertEquals(listOf("files"), AgentSelector.abilities(filer.profile))
         assertEquals(emptyList(), AgentSelector.abilities(shell.profile).filter { it == "run code" })
+    }
+
+    @Test
+    fun `a write-only agent is not offered for work that reads files, and says it can only save them`() {
+        // Bench p9, run 3: a Writer with only workspace_write and workspace_append was planned onto notes-dump.txt, could not
+        // read it, and wrote it empty.
+        val selector = AgentSelector()
+        val saver = withTools("Writer", "workspace.write", "workspace.append")
+        val reader = withTools("Operator", "workspace.list", "workspace.read", "workspace.write")
+        val team = listOf(TaskSamples.entry("Director", AgentKind.DIRECTOR, director = true), saver, reader)
+        val needs = TaskNeeds("Clean up notes-dump.txt", "Read notes-dump.txt and write the actionable items to todo.txt.", named = "Writer")
+        val chosen = assertIs<Selection.Chosen>(selector.forWork(needs, team, emptyMap()))
+        assertEquals("Operator", chosen.agent.name)
+        assertTrue(chosen.overrode!!.endsWith("which cannot read and save files; another agent takes it."), chosen.overrode)
+        assertEquals(listOf("save files"), AgentSelector.abilities(saver.profile))
+
+        // With nobody who can read, a write-only agent still beats one that cannot save at all.
+        val plain = withTools("Analyst")
+        val fallback = assertIs<Selection.Chosen>(selector.forWork(needs.copy(named = null), listOf(plain, saver), emptyMap()))
+        assertEquals("Writer", fallback.agent.name)
+
+        // The starter Writer reads the files it works from.
+        val writer = AgentTemplates.byId(AgentTemplates.WRITER)!!.draft
+        assertTrue(writer.toolIds.containsAll(listOf("workspace.list", "workspace.read").map(::ToolId)), writer.toolIds.toString())
+        assertEquals(listOf("files"), AgentSelector.abilities(TaskSamples.entry("W").profile.copy(toolIds = writer.toolIds)))
     }
 
     @Test
