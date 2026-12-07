@@ -90,6 +90,8 @@ internal data class SynthesisBrief(
     val notes: List<BriefNote> = emptyList(),
     /** Excerpts of the workspace files the team wrote, as the app read them ([WrittenFiles]); null: no section. */
     val files: String? = null,
+    /** How the programs the team saved ran, by the app's record ([WrittenFiles.programs]); null: no line. */
+    val programs: String? = null,
 )
 
 /**
@@ -609,6 +611,7 @@ internal class BriefWriter {
                     line(H_WRITTEN_FILES)
                     line(DataBlock.frame(next.next(), WRITTEN_FILES_LABEL))
                 }
+                brief.programs?.let { line("$PROGRAMS_LINE ${DataBlock.cleanLabel(it)}. $PROGRAMS_RULE") }
                 line()
                 line(H_NOT_COMPLETED)
                 if (brief.notCompleted.isEmpty()) line("Every task was completed.")
@@ -822,6 +825,12 @@ internal class BriefWriter {
 
         /** Heads the excerpts of the files the team wrote ([WrittenFiles]). */
         const val H_WRITTEN_FILES = "## Files the team wrote (read by the app; long files cut in the middle)"
+
+        /** Opens the line on how the saved programs ran ([SynthesisBrief.programs]). */
+        const val PROGRAMS_LINE = "Saved programs (app record):"
+
+        /** Bench p10, runs 2 and 9: answers told the owner to run "scripts_run_js --file x.js", a command that does not exist. */
+        const val PROGRAMS_RULE = "Invent no other way to run them."
 
         /** Labels those excerpts. */
         const val WRITTEN_FILES_LABEL = "Files the team wrote, as the app read them"

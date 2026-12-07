@@ -80,7 +80,7 @@ internal object ReviewEvidence {
                         arg("from")?.substringBeforeLast('/', "")?.takeIf { it.isNotEmpty() }?.let { add(it, changed = false, folder = true) }
                     }
                     "workspace_make_folder", "workspace_list" -> add(arg("path") ?: "", changed, folder = true)
-                    "workspace_trash" -> arg("path")?.substringBeforeLast('/', "")?.takeIf { it.isNotEmpty() }?.let { add(it, changed = false, folder = true) }
+                    "workspace_trash" -> ChangeLedger.trashedPaths(call.arguments).forEach { p -> p.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }?.let { add(it, changed = false, folder = true) } }
                     "workspace_restore", "workspace_empty_trash", "workspace_export", "workspace_search" -> Unit
                     else -> add(arg("path"), changed, folder = false)
                 }
@@ -111,7 +111,8 @@ internal object ReviewEvidence {
                 "workspace_replace_text", "workspace_edit" -> arg("path")?.let { "edited $it" }
                 "workspace_move" -> if (arg("from") != null && arg("to") != null) "moved ${arg("from")} to ${arg("to")}" else null
                 "workspace_make_folder" -> arg("path")?.let { "made the folder $it" }
-                "workspace_trash" -> arg("path")?.let { "moved $it to the trash" }
+                // The tool takes "paths", a list (bench p10, run 7: a trashed duplicate was missing here, and the fact check doubted it).
+                "workspace_trash" -> ChangeLedger.trashedPaths(call.arguments).takeIf { it.isNotEmpty() }?.let { "moved ${it.joinToString(", ") { p -> p.take(120) }} to the trash" }
                 "workspace_restore" -> "restored an item from the trash"
                 else -> null
             }
@@ -153,7 +154,7 @@ internal object ReviewEvidence {
         for (folder in folders.take(MAX_FILES)) {
             val lines = listing(workspace, RelativePath.of(folder), depth = 2)
             lines.forEach { inListed += "$folder/${it.substringBefore("  (")}" }
-            listings += "$folder/: " + if (lines.isEmpty()) "(empty or not in the workspace)" else lines.joinToString(", ")
+            listings += if (lines.isEmpty()) "$folder/: (empty or not in the workspace)" else byFolder(folder, lines)
         }
         // Files inside a listed folder were only moved about: their contents are shown when room is left, after the others.
         val ordered = files.filter { it !in inListed } + files.filter { it in inListed }
@@ -210,7 +211,7 @@ internal object ReviewEvidence {
      * [text] whole when it fits [max]; else its head and its tail, with a note on what was left out between them: the one
      * shared cut ([HeadTail]), keeping more of a file's start ([HEAD_SHARE]) than of command output's.
      */
-    fun excerpt(text: String, max: Int): String = HeadTail.cut(text.trimEnd(), max, HEAD_SHARE)
+    fun excerpt(text: String, max: Int): String = HeadTail.cutFile(text.trimEnd(), max, HEAD_SHARE)
 
     /** A file's start says what it is: three fifths of an excerpt come from it. */
     private const val HEAD_SHARE = 0.6
@@ -226,6 +227,27 @@ internal object ReviewEvidence {
             left -= out[i]
         }
         return out.toList()
+    }
+
+    /**
+     * A two-level [lines] of [folder] as one line per folder, each with the full path ("notes/contacts/: stuff.txt (73
+     * bytes)"), and the top folder's own files first, or "no files directly in it". Bench p10, run 7: on one line after
+     * "notes/:", a small reviewer read "contacts/stuff.txt" as a file still in notes/ and asked twice to move it.
+     */
+    fun byFolder(folder: String, lines: List<String>): String {
+        val groups = LinkedHashMap<String, MutableList<String>>()
+        groups[""] = ArrayList()
+        for (line in lines) {
+            val name = line.substringBefore("  (")
+            val inner = name.removeSuffix("/")
+            val parent = inner.substringBeforeLast('/', "")
+            val shown = line.removePrefix(if (parent.isEmpty()) "" else "$parent/").replace("  (", " (")
+            groups.getOrPut(parent) { ArrayList() } += shown
+        }
+        return groups.entries.joinToString("\n") { (parent, items) ->
+            val path = if (parent.isEmpty()) "$folder/" else "$folder/$parent/"
+            "$path: " + if (items.isEmpty()) "no files directly in it" else items.joinToString(", ")
+        }
     }
 
     private suspend fun listing(workspace: Workspace, path: RelativePath, depth: Int, prefix: String = ""): List<String> {

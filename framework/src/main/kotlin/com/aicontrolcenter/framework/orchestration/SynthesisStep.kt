@@ -72,9 +72,12 @@ internal class SynthesisStep(
         // Every note the owner wrote: the Director writes the final result for all of them.
         val notes = ctx.ownerNotes(objective.id).map { it.id.value to it.body }
         // The files the team wrote, short: a hand-in that only names a file must not become placeholder lines (bench p9b run 3).
-        val written = WrittenFiles.paths(tree.filter { it.kind == TaskKind.WORK }.sortedWith(compareBy({ it.order }, { it.createdAt })), ledger)
+        val workTasks = tree.filter { it.kind == TaskKind.WORK }.sortedWith(compareBy({ it.order }, { it.createdAt }))
+        val written = WrittenFiles.paths(workTasks, ledger)
         val files = WrittenFiles.excerpts(ctx.workspace, written, if (ready.onPhone) WrittenFiles.ON_PHONE_CHARS else WrittenFiles.OFF_PHONE_CHARS)
-        val brief = ctx.briefs.synthesis(SynthesisBrief(objective, started, completed, missing, notes, files), ctx.steps.briefBudget(ready, tools = tools))
+        // Saved programs and how they ran, from the app's record (bench p10: answers invented commands to run a program).
+        val programs = WrittenFiles.programs(workTasks, ledger)
+        val brief = ctx.briefs.synthesis(SynthesisBrief(objective, started, completed, missing, notes, files, programs), ctx.steps.briefBudget(ready, tools = tools))
         ctx.runtimes.started(directorId, started.id)
         val result = try {
             ctx.steps.run(

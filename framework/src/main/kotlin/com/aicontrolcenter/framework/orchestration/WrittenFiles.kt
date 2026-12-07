@@ -40,6 +40,13 @@ internal object WrittenFiles {
         return all.filterNot(ChangeLedger::isCodeFile) + all.filter(ChangeLedger::isCodeFile)
     }
 
+    /**
+     * How the programs [tasks] saved ran, by the app's [ledger]s ([ChangeLedger.programNote]): "primes.js ran cleanly with
+     * scripts.run_js", at most [MAX_FILES], joined; null when no task saved a program.
+     */
+    fun programs(tasks: List<TaskRecord>, ledger: (TaskId) -> ChangeLedger?): String? =
+        tasks.mapNotNull { ledger(it.id)?.programNote() }.distinct().take(MAX_FILES).takeIf { it.isNotEmpty() }?.joinToString("; ")
+
     /** The excerpts of [paths] (at most [MAX_FILES]) within [maxChars] in all; null when none could be read as text. */
     suspend fun excerpts(workspace: Workspace?, paths: List<String>, maxChars: Int): String? {
         if (workspace == null || paths.isEmpty()) return null
@@ -58,7 +65,7 @@ internal object WrittenFiles {
         val perFile = maxChars * 2 / 5
         val shares = ReviewEvidence.share(read.map { minOf(it.second.length, perFile) }, room)
         return read.indices.joinToString("\n") { i ->
-            heads[i] + "\n" + HeadTail.cut(read[i].second, shares[i].coerceAtLeast(MIN_FILE_CHARS), HEAD_SHARE)
+            heads[i] + "\n" + HeadTail.cutFile(read[i].second, shares[i].coerceAtLeast(MIN_FILE_CHARS), HEAD_SHARE)
         }
     }
 }

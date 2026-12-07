@@ -25,6 +25,8 @@ internal data class LedgerEntry(
     val folder: String? = null,
     val to: String? = null,
     val error: String? = null,
+    /** A code run whose code was given inline ("code"), not a saved file: it proves nothing about a saved program. */
+    val inline: Boolean = false,
 )
 
 /**
@@ -56,18 +58,22 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
                 LedgerEntry(Change.MOVE, id, args.text("path"), ok, at, folder = args.text("folder"), error = error,
                     to = args.text("new_name")?.let { name -> args.text("path")?.substringBeforeLast('/', "")?.let { if (it.isEmpty()) name else "$it/$name" } }),
             )
-            "workspace.trash" -> (args["paths"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.let(::clean) }
-                .map { LedgerEntry(Change.TRASH, id, it, ok, at, error = error) }
+            "workspace.trash" -> trashedPaths(args).map { LedgerEntry(Change.TRASH, id, it, ok, at, error = error) }
             "folders.delete" -> listOf(LedgerEntry(Change.TRASH, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
             in FOLDER_MAKERS -> listOf(LedgerEntry(Change.FOLDER, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
             // A command that ended with an exit code other than 0 did not run cleanly, whatever the call's outcome.
             // A background job that has not ended yet (started, or checked while running) has not run cleanly yet either.
             // Only code run apart from this app's data counts: a shell command runs as the app and proves nothing (review of 7 December 2026).
-            in CODE_RUNNERS -> if (stillRunning(execution)) {
-                listOf(LedgerEntry(Change.RUN, id, null, false, at, error = STILL_RUNNING))
-            } else exitCode(execution, ok).let { code ->
-                val clean = ok && (code == null || code == 0)
-                listOf(LedgerEntry(Change.RUN, id, null, clean, at, exitCode = code, error = error ?: if (clean) null else "exit code $code"))
+            // The file a run ran (bench p10, run 2): scripts.run_js's "file", or the first code file a Termux command names.
+            in CODE_RUNNERS -> {
+                val file = if (id == "termux.run") args.text("command")?.let { c -> ProofCheck.namedFiles(c).firstOrNull(::isCodeFile) } else args.text("file")
+                val inline = id == "scripts.run_js" && file == null
+                if (stillRunning(execution)) {
+                    listOf(LedgerEntry(Change.RUN, id, file, false, at, error = STILL_RUNNING, inline = inline))
+                } else exitCode(execution, ok).let { code ->
+                    val clean = ok && (code == null || code == 0)
+                    listOf(LedgerEntry(Change.RUN, id, file, clean, at, exitCode = code, error = error ?: if (clean) null else "exit code $code", inline = inline))
+                }
             }
             else -> emptyList()
         }
@@ -172,7 +178,8 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         ).takeIf { it.isNotEmpty() }?.let { parts += it.joinToString(", ") }
         if (runs.isNotEmpty()) {
             val last = runs.last()
-            parts += "ran code ${runs.size} time${if (runs.size == 1) "" else "s"} (last run ${if (last.ok) "OK" else if (last.error == STILL_RUNNING) "not ended" else "failed"})"
+            parts += "ran code ${runs.size} time${if (runs.size == 1) "" else "s"} (last run ${if (last.ok) "OK" else if (last.error == STILL_RUNNING) "not ended" else "failed"})" +
+                (programNote()?.let { "; $it" } ?: "")
         }
         return parts.joinToString("; ")
     }
@@ -184,6 +191,11 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
     fun runLine(): String? {
         val runs = runs
         val last = runs.lastOrNull() ?: return null
+        val what = last.tool + when {
+            last.inline -> ", inline code"
+            last.path != null -> ", file ${last.path}"
+            else -> ""
+        }
         val how = when {
             last.error == STILL_RUNNING -> "had not ended"
             last.exitCode != null -> "ended with exit code ${last.exitCode}"
@@ -197,8 +209,44 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             all.lastIndexOf(last) > change -> ", after the last change to a code file"
             else -> "; a code file changed after it"
         }
-        return "ran code ${runs.size} time${if (runs.size == 1) "" else "s"}; the last run (${last.tool}) $how$after"
+        return "ran code ${runs.size} time${if (runs.size == 1) "" else "s"}; the last run ($what) $how$after" + (programNote()?.let { "; $it" } ?: "")
     }
+
+    /** The code files this task saved in the workspace and still has: its programs. */
+    fun savedPrograms(): List<String> = workspaceFiles().filter(::isCodeFile)
+
+    /**
+     * The clean run that proves this task's saved program works (bench p10, run 2: convert_temps.js failed its one run, an
+     * inline variant then worked, and the app said "last run OK"): the last run without an error, after the last change to
+     * a code file, that ran a saved program as a file (scripts.run_js "file", or a Termux command that names it or names no
+     * code file, such as "npm test"). Null when there is none, or when this task saved no program.
+     */
+    fun programRun(): LedgerEntry? {
+        val saved = savedPrograms().takeIf { it.isNotEmpty() } ?: return null
+        val all = entries
+        val change = all.indexOfLast(::isCodeChange)
+        return all.withIndex().lastOrNull { (i, e) ->
+            i > change && e.kind == Change.RUN && e.ok && !e.inline && (e.path == null && e.tool == "termux.run" || e.path?.let { p -> ranProgram(p, saved) } == true)
+        }?.value
+    }
+
+    /** The saved program that has no clean run as a file after the last change ([programRun]); null when there is none to prove. */
+    fun unprovenProgram(): String? = savedPrograms().lastOrNull()?.takeIf { programRun() == null }
+
+    /**
+     * For the app's block and the reviewer: which saved program ran cleanly and how ("primes.js ran cleanly with
+     * scripts.run_js"), or which did not. Null when the task saved no program.
+     */
+    fun programNote(): String? {
+        val saved = savedPrograms().takeIf { it.isNotEmpty() } ?: return null
+        val run = programRun() ?: return "${saved.last()} did not run cleanly"
+        val file = run.path?.let { p -> saved.lastOrNull { ranProgram(p, listOf(it)) } ?: p } ?: saved.take(2).joinToString(", ")
+        return "$file ran cleanly with ${run.tool}"
+    }
+
+    /** [path] (a run's file) is one of [saved]: the same path, or, for a bare name, a saved file of that name in a folder. */
+    private fun ranProgram(path: String, saved: List<String>): Boolean =
+        saved.any { it == path || ('/' !in path && it.substringAfterLast('/') == path) }
 
     companion object {
         val WRITES = setOf("workspace.write", "workspace.append", "folders.write")
@@ -222,6 +270,10 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         fun clean(path: String): String = path.trim().removePrefix("./").trimStart('/')
 
         private fun named(folder: String?, path: String) = if (folder == null) clean(path) else "$folder: ${clean(path)}"
+
+        /** The paths a workspace.trash call names ("paths", a list): shared by the ledger and the reviewer's change line. */
+        fun trashedPaths(args: JsonObject): List<String> =
+            (args["paths"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.let(::clean)?.takeIf { p -> p.isNotEmpty() } }
 
         private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::clean)?.takeIf { it.isNotEmpty() }
 

@@ -77,7 +77,8 @@ class HonestFinishUnitTest {
         assertEquals("exit code 1", ledger.runs.last().error)
         ledger.record(exec("termux.run", "command" to "python x.py", data = JsonObject(mapOf("exitCode" to JsonPrimitive(0)))), 5)
         assertTrue(ledger.ranAfterLastChange())
-        assertEquals("files: count.js; ran code 3 times (last run OK)", ledger.summary())
+        // Bench p10: "python x.py" ran a file this task did not save, so the saved count.js has no clean run of its own.
+        assertEquals("files: count.js; ran code 3 times (last run OK); count.js did not run cleanly", ledger.summary())
     }
 
     // --- the proof check ---
@@ -148,6 +149,9 @@ class HonestFinishUnitTest {
         ledger.record(exec("workspace.write", "path" to "count.js", "content" to "2"), 3)
         assertEquals(listOf("\"count.js\" changed after the code last ran; run it again."), ProofCheck.missing(code, "Done.", ledger, true, probe = present))
         ledger.record(exec("scripts.run_js", "code" to "1"), 4)
+        // Bench p10, run 2: inline code that worked is no proof of the saved count.js.
+        assertEquals(listOf(ProofCheck.notRunAsFile("count.js")), ProofCheck.missing(code, "Done.", ledger, true, probe = present))
+        ledger.record(exec("scripts.run_js", "file" to "count.js"), 5)
         assertEquals(emptyList(), ProofCheck.missing(code, "Done.", ledger, true, probe = present))
         assertEquals("its code was not run: this agent cannot run code.", ProofCheck.unrunCode(ledger, canRunCode = false))
     }

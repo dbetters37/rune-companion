@@ -63,6 +63,9 @@ internal object ProofCheck {
                 lastRun?.error == ChangeLedger.STILL_RUNNING -> "The last run had not ended: check the job until it has ended."
                 else -> "The last run failed${lastRun?.error?.let { ": $it" } ?: "."}".trimEnd('.') + "."
             }
+        } else if (canRunCode) {
+            // Bench p10, run 2: the code that worked ran inline; the saved program had failed and was never fixed.
+            ledger.unprovenProgram()?.let { problems += notRunAsFile(it) }
         }
         return problems.distinct().take(MAX_PROBLEMS)
     }
@@ -80,8 +83,12 @@ internal object ProofCheck {
         append("The app checked your work. Not done yet:\n")
         problems.forEach { append("- ").append(it).append('\n') }
         append("Do it now with your tools, then answer with the task's complete result.\n")
-        if (problems.any { p -> CODE_PROBLEMS.any { p.startsWith(it) } || "run it again" in p }) append(RUN_WHERE).append('\n')
+        if (problems.any { p -> CODE_PROBLEMS.any { p.startsWith(it) } || "run it again" in p || "run the file" in p }) append(RUN_WHERE).append('\n')
     }
+
+    /** A saved program with no clean run as a file ([ChangeLedger.unprovenProgram]): about 35 tokens, only in a follow-up. */
+    fun notRunAsFile(file: String): String =
+        "\"$file\" did not run cleanly as a file: the run that worked was code not saved in it. Save the code that worked as $file and run the file."
 
     /** Where code is run for the check (the app's own shell does not count). */
     const val RUN_WHERE = "Run code only with scripts_run_js or termux_run."
@@ -230,11 +237,13 @@ internal object DoneBlock {
         var worthTelling = false
         for (task in planned) {
             val title = "\"${DataBlock.cleanLabel(task.title.take(PlanParser.MAX_TITLE))}\""
-            val facts = ledgers(task)?.summary()?.takeIf { it.isNotEmpty() }
+            val ledger = ledgers(task)
+            // Bench p10, run 8: a task that only read files showed a bare title, as if something were missing.
+            val facts = ledger?.summary()?.ifEmpty { NOTHING_CHANGED }
             when {
                 task.status == TaskStatus.COMPLETED -> {
                     val unverified = ProofCheck.notVerified(task)
-                    if (facts != null || unverified != null) worthTelling = true
+                    if (facts != null && facts != NOTHING_CHANGED || unverified != null) worthTelling = true
                     done += "- $title" + (facts?.let { ": $it" } ?: "") + (unverified?.let { ". Not verified: $it" } ?: "")
                 }
                 replacedBy[task.id.value].orEmpty().isNotEmpty() -> {
@@ -258,6 +267,9 @@ internal object DoneBlock {
         }
         return lines.joinToString("\n") { StoredText.capChars(it, MAX_LINE_CHARS) }
     }
+
+    /** Said of a done task whose record holds no change and no code run. */
+    const val NOTHING_CHANGED = "no files changed"
 
     const val HEADER = "**Checked by the app** (facts from the task records, not the team's words)"
     const val SEPARATOR = "\n\n---\n\n"

@@ -23,9 +23,31 @@ object HeadTail {
      * [text] in at most [maxChars] characters: its start, [marker], its end. Text that fits is returned as it is.
      * With less room than the marker needs, only the end is kept (the end holds the error).
      */
-    fun cut(text: String, maxChars: Int, headShare: Double = HEAD_SHARE): String {
+    fun cut(text: String, maxChars: Int, headShare: Double = HEAD_SHARE): String = cut(text, maxChars, headShare) { marker(it.length) }
+
+    /**
+     * A document's head and tail ([cut]) with a marker that says a part of the FILE is left out and names the headings
+     * ("# ...", Markdown) that were in it: the tail is not what follows the head. Bench p10, run 6: with the command-output
+     * marker, a small model read Day 1's start and Day 2's end of plan.md as one day. The marker is at most about
+     * [FILE_MARKER_MAX] characters.
+     */
+    fun cutFile(text: String, maxChars: Int, headShare: Double): String = cut(text, maxChars, headShare, ::fileMarker)
+
+    /** What stands where the middle of a document was cut out ([cutFile]). */
+    fun fileMarker(middle: String): String {
+        val headings = middle.lineSequence().map { it.trim() }.filter { it.startsWith('#') }
+            .map { it.trimStart('#').trim() }.filter { it.isNotEmpty() }.joinToString(" | ").take(HEADINGS_CHARS)
+        return "\n… [middle of file left out: ${middle.length} characters" + (if (headings.isEmpty()) "" else "; headings in it: $headings") + "] …\n"
+    }
+
+    /** How many characters of left-out headings a document marker names. */
+    private const val HEADINGS_CHARS = 80
+    const val FILE_MARKER_MAX = 150
+
+    /** [cut] with [marker] made from the left-out middle; [marker] of the whole text must be at least as long as of any part. */
+    private fun cut(text: String, maxChars: Int, headShare: Double, marker: (String) -> String): String {
         if (text.length <= maxChars) return text
-        val room = maxChars - marker(text.length).length
+        val room = maxChars - marker(text).length
         if (room <= 0) return safeSuffix(text, maxChars.coerceAtLeast(0))
         var head = (room * headShare.coerceIn(0.0, 1.0)).toInt()
         var tailStart = text.length - (room - head)
@@ -35,7 +57,7 @@ object HeadTail {
         if (head > 0 && text[head - 1].isHighSurrogate()) head--
         if (tailStart < text.length && text[tailStart].isLowSurrogate()) tailStart++
         if (tailStart <= head) return text
-        return text.substring(0, head) + marker(tailStart - head) + text.substring(tailStart)
+        return text.substring(0, head) + marker(text.substring(head, tailStart)) + text.substring(tailStart)
     }
 
     private fun safeSuffix(text: String, chars: Int): String {

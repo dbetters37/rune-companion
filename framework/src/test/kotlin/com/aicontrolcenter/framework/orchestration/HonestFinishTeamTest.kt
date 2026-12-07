@@ -97,7 +97,7 @@ class HonestFinishTeamTest {
         assertEquals(2, team.script.seenBy(OrchestrationProtocol.TASK).size, "the work and ONE follow-up: no loop")
         val objectiveNow = team.objective(objective.id)
         assertEquals(TaskStatus.COMPLETED, objectiveNow.status)
-        assertTrue(objectiveNow.result!!.contains("- \"Save the packing list as packing.md\". Not verified: \"packing.md\" does not exist."), objectiveNow.result)
+        assertTrue(objectiveNow.result!!.contains("- \"Save the packing list as packing.md\": ${DoneBlock.NOTHING_CHANGED}. Not verified: \"packing.md\" does not exist."), objectiveNow.result)
     }
 
     @Test
@@ -241,7 +241,7 @@ class HonestFinishTeamTest {
         assertEquals(TaskStatus.COMPLETED, ended.status, "the stored status stays as it was")
         assertEquals("Partly done: 1 of 2 tasks completed.", ended.statusDetail)
         assertEquals(
-            DoneBlock.HEADER + "\nDone:\n- \"Compare apps\"\nNot done:\n- \"Find apps\" failed: Researcher returned an empty answer." + DoneBlock.SEPARATOR + "# Final\nAll done.",
+            DoneBlock.HEADER + "\nDone:\n- \"Compare apps\": ${DoneBlock.NOTHING_CHANGED}\nNot done:\n- \"Find apps\" failed: Researcher returned an empty answer." + DoneBlock.SEPARATOR + "# Final\nAll done.",
             ended.result,
         )
         val announced = team.messages(objective.id).last { it.body.startsWith("Final result ready") }

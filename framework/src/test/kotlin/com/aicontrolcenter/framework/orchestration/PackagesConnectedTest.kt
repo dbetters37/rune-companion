@@ -87,13 +87,13 @@ class PackagesConnectedTest {
         val review = team.script.seenBy(OrchestrationProtocol.REVIEW).first().brief
         assertTrue(BriefWriter.H_EVIDENCE in review && "--- count.js (" in review && "red green blue" in review, review)
         assertTrue(
-            "${ReviewEvidence.H_ACTIONS} wrote count.js; ran code 1 time; the last run (scripts.run_js) ended with exit code 0, after the last change to a code file" in review,
+            "${ReviewEvidence.H_ACTIONS} wrote count.js; ran code 1 time; the last run (scripts.run_js, file count.js) ended with exit code 0, after the last change to a code file; count.js ran cleanly with scripts.run_js" in review,
             review,
         )
 
         val result = team.objective(objective.id).result!!
         assertTrue(result.startsWith(DoneBlock.HEADER), result)
-        assertTrue("files: count.js; ran code 1 time (last run OK)" in result, result)
+        assertTrue("files: count.js; ran code 1 time (last run OK); count.js ran cleanly with scripts.run_js" in result, result)
         assertTrue(result.endsWith(DoneBlock.SEPARATOR + "# Final\nAll done."), result)
     }
 

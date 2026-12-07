@@ -102,7 +102,7 @@ class BenchP9bFixesTest {
         assertEquals(listOf("plan.md", "todo.txt", "count.js"), paths, "documents first, code last, no shared-folder file")
 
         val off = WrittenFiles.excerpts(f.workspace, paths, WrittenFiles.OFF_PHONE_CHARS)!!
-        assertTrue("line 1 of the plan" in off && "line 200 of the plan" in off && "characters cut from the middle" in off, off)
+        assertTrue("line 1 of the plan" in off && "line 200 of the plan" in off && "middle of file left out" in off, off)
         assertTrue("--- todo.txt (7 bytes) ---\n- a\n- b" in off && "console.log(1)" in off, off)
         val plan = off.substringAfter("--- plan.md").substringBefore("--- todo.txt")
         assertTrue(plan.length <= WrittenFiles.FILE_CHARS + 40, "one file takes at most about ${WrittenFiles.FILE_CHARS} characters: ${plan.length}")
@@ -110,7 +110,7 @@ class BenchP9bFixesTest {
 
         val on = WrittenFiles.excerpts(f.workspace, paths, WrittenFiles.ON_PHONE_CHARS)!!
         assertTrue(on.length <= WrittenFiles.ON_PHONE_CHARS && on.length < off.length, "${on.length} vs ${off.length}")
-        assertTrue("characters cut from the middle" in on, on)
+        assertTrue("middle of file left out" in on, on)
 
         for ((name, text) in listOf("off the phone" to off, "on the phone" to on)) {
             val framed = BriefWriter.H_WRITTEN_FILES + "\n" + DataBlock.frame(text, BriefWriter.WRITTEN_FILES_LABEL)
