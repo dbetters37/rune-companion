@@ -1242,6 +1242,19 @@ What was seen for the fixes:
   outside the tests.
 - On a real run: the fixes listed above as "NOT seen on a real run".
 
+## 0.6.0-preview13: output files only, script outputs recorded, agents cannot empty the trash
+
+What changed for you (fixes from the preview12 bench):
+- The app's check only asks for files the task was meant to produce. It no longer demands a source file you named ("count the items from groceries.txt").
+- Files that a program writes now show in "What the task changed" and in the final answer.
+- Agents can no longer empty the trash or delete for good. Only you can, from the Workspace screen. No new questions to you.
+- Writing a file with the text it already has says "Nothing changed" instead of "Replaced", and puts no copy in the trash.
+- Final answers no longer tell you to run saved programs with made-up commands such as "node x.js".
+- When only one file in the final answer is long, it can use the space the other files leave free (same total size).
+
+Checked: full test suite green (4,568 tests, 0 failed).
+NOT MEASURED: no real-model bench run for this release (stopped to ship sooner), phone, real Termux, Qwen4, real web, emulator screens.
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and
