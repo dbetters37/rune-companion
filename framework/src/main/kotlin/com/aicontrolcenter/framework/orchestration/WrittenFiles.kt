@@ -14,7 +14,8 @@ import com.aicontrolcenter.core.tasks.TaskRecord
  * words), workspace files only, text only, as the app reads them now; each gets its head and tail ([HeadTail]) within a
  * small budget ([ON_PHONE_CHARS] on a model on this phone, else [OFF_PHONE_CHARS]). Each file's share is two fifths of
  * it ([FILE_CHARS] off the phone); a file no longer than its share plus the cut marker goes whole, and the room a short
- * file leaves unused goes to the files that must be cut, within the same budget ([shares]).
+ * file leaves unused goes to the files that must be cut, within the same budget ([shares]); a single file to cut may use all
+ * the room the others leave.
  * Documents come before code files. After an app restart the ledgers are empty and nothing is added.
  *
  * Privacy: these are the files the team wrote, which a reviewer of the same work also reads ([ReviewEvidence]); files the
@@ -48,6 +49,19 @@ internal object WrittenFiles {
     fun programs(tasks: List<TaskRecord>, ledger: (TaskId) -> ChangeLedger?): String? =
         tasks.mapNotNull { ledger(it.id)?.programNote() }.distinct().take(MAX_FILES).takeIf { it.isNotEmpty() }?.joinToString("; ")
 
+    /**
+     * The saved programs of [tasks] that run in the app's JavaScript sandbox, by the app's [ledger]s: JavaScript files whose
+     * clean run as a file, if any, was not in Termux. A command line that runs one of them with Node is invented
+     * ([InventedRuns]); a program that ran in Termux is run there as its command says, and is left out.
+     */
+    fun sandboxPrograms(tasks: List<TaskRecord>, ledger: (TaskId) -> ChangeLedger?): List<String> =
+        tasks.flatMap { task ->
+            val l = ledger(task.id) ?: return@flatMap emptyList()
+            if (l.programRun()?.tool == "termux.run") emptyList() else l.savedPrograms().filter { it.substringAfterLast('.').lowercase() in JS }
+        }.distinct()
+
+    private val JS = setOf("js", "mjs", "cjs")
+
     /** The excerpts of [paths] (at most [MAX_FILES]) within [maxChars] in all; null when none could be read as text. */
     suspend fun excerpts(workspace: Workspace?, paths: List<String>, maxChars: Int): String? {
         if (workspace == null || paths.isEmpty()) return null
@@ -73,12 +87,15 @@ internal object WrittenFiles {
      * Each of [texts]' room within [room] in all (bench p11, P11-5). A file at most its share ([perFile]) plus the marker a
      * cut would add is passed whole: cutting it would leave out about as much as the marker takes (run 3: 114 characters of
      * summary.txt left out to save 8). The share a file does not use goes to the files that are cut, which may then have
-     * more than [perFile]; never more than [room] in all, nor more than [perFile] per file on average (plus the markers of
-     * the files passed whole), so the brief grows only by what the small files leave.
+     * more than [perFile]; never more than [room] in all, nor (with several files to cut) more than [perFile] per file on
+     * average (plus the markers of the files passed whole). A single file to cut gets all of [room] the others leave (bench
+     * p12, P11-5 remainder): the total budget is unchanged.
      */
     fun shares(texts: List<String>, room: Int, perFile: Int): List<Int> {
         val whole = texts.map { it.length <= perFile + HeadTail.fileMarker(it).length }
-        val pool = minOf(room, texts.indices.sumOf { if (whole[it]) maxOf(texts[it].length, perFile) else perFile })
+        // One file to cut (alone, or next to whole ones): it may use all the room the others leave (bench p12: run 5's lone
+        // budget.md lost its totals at 360 of 865 characters). Several to cut share as before.
+        val pool = if (whole.count { !it } == 1) room else minOf(room, texts.indices.sumOf { if (whole[it]) maxOf(texts[it].length, perFile) else perFile })
         val wholeChars = texts.indices.filter { whole[it] }.sumOf { texts[it].length }
         val cutCount = whole.count { !it }
         // Not room for every file passed whole and a minimum for each cut one: shared out as before.

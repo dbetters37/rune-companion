@@ -201,6 +201,8 @@ class ToolExecutor(
     ): Pair<ToolCallEnd, ToolOutcome> {
         val spec = tool.spec
         if (spec.id !in context.agent.toolIds) return ToolCallEnd.DENIED to ToolOutcome.failure(toolNotSwitchedOn(spec, context.agent))
+        // Bench p12, run 7: never an agent's, whatever its settings say ([OwnerOnlyTools]).
+        if (OwnerOnlyTools.isOwnerOnly(spec.id)) return ToolCallEnd.DENIED to ToolOutcome.failure(OwnerOnlyTools.REFUSAL)
         call.argumentsError?.let { reason ->
             if (EchoGuard.isRejection(reason)) {
                 // Said in words, not as a call: this answer is a tool result too, and a call written out in it would be refused as an echo.

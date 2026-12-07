@@ -271,7 +271,7 @@ class AgentEditorViewModelTest {
         assertEquals(com.aicontrolcenter.app.ui.tools.ToolFamily.entries.filter { it in families }, families, "families in catalogue order")
         val workspace = state.toolFamilies.first { it.first == com.aicontrolcenter.app.ui.tools.ToolFamily.WORKSPACE }.second
         assertEquals(13, workspace.size)
-        assertEquals("Deletes items in the workspace trash for good.", workspace.first { it.id.value == "workspace.empty_trash" }.description)
+        assertEquals("Deletes items in the workspace trash for good. Agents are never given it: only you empty the trash, on the Workspace screen.", workspace.first { it.id.value == "workspace.empty_trash" }.description)
         assertTrue(state.tools.first { it.id.value == "web.read_page" }.sendsDataOffDevice)
 
         viewModel.setTool(com.aicontrolcenter.core.ToolId("scripts.run_shell"), false)

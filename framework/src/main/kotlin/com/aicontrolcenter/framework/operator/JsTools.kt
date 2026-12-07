@@ -71,14 +71,18 @@ internal class ScriptsRunJs(private val d: OperatorToolDependencies, private val
             (if (file != null) "Run the JavaScript file ${q(file.value)} (${OperatorText.count(lines, "line")})" else "Run a JavaScript program (${OperatorText.count(lines, "line")})") +
                 " in the sealed sandbox; $accessText",
             prepared(check = { file?.let { f -> (load(f) as? Loaded.Code)?.text.let { if (it == code) null else "the file ${q(f.value)} changed" } } }) {
+                // The files this run wrote, for the task's record (bench p12, run 2: celsius.txt, written by the saved script,
+                // was missing from the Done line and from the final answer's files).
+                val written = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
                 val host = if (access == "none") null else WorkspaceJsHost(
                     d.workspace, canWrite = access == "write", d.limits.js.maxStringChars,
                     mayReplace = { p -> d.taskFiles.owns(scope, p) },
-                    wrote = { p -> d.taskFiles.wrote(scope, p) },
+                    wrote = { p -> d.taskFiles.wrote(scope, p); written += p.value },
                 )
                 val tests = JsTestHelpers.wanted(code)
                 val outcome = engine.run(if (tests) JsTestHelpers.PRELUDE + code else code, input, host, timeout)
-                answer(outcome, code, tests).let { if (ignored) it.copy(content = it.content + "\n" + CODE_NOT_RUN) else it }
+                val answer = answer(outcome, code, tests).let { if (ignored) it.copy(content = it.content + "\n" + CODE_NOT_RUN) else it }
+                ScriptTools.withWritten(answer, synchronized(written) { written.toList() })
             },
             // JSON delimits itself, so the input is shown as it is rather than in quotes.
             listOfNotNull(

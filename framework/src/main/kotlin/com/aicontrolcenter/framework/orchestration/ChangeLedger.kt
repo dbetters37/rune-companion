@@ -7,8 +7,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
-/** What one tool call did to the files (FOLDER: made a folder), or that it ran code. */
-internal enum class Change { WRITE, EDIT, MOVE, TRASH, FOLDER, RUN }
+/** What one tool call did to the files (FOLDER: made a folder; DELETE: deleted for good, no trash), or that it ran code. */
+internal enum class Change { WRITE, EDIT, MOVE, TRASH, DELETE, FOLDER, RUN }
 
 /**
  * One entry of a task's [ChangeLedger]: [tool] (its id), the file it is about ([path], with [to] for a move), whether it
@@ -27,6 +27,8 @@ internal data class LedgerEntry(
     val error: String? = null,
     /** A code run whose code was given inline ("code"), not a saved file: it proves nothing about a saved program. */
     val inline: Boolean = false,
+    /** A file a code run wrote ([Change.WRITE] by scripts.run_js or termux.run): the run's output, not a change to its code. */
+    val byRun: Boolean = false,
 )
 
 /**
@@ -49,7 +51,9 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         val ok = execution.outcome.ok
         val error = if (ok) null else firstLine(execution.outcome.content)
         val entries = when (id) {
-            in WRITES -> listOf(LedgerEntry(Change.WRITE, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
+            // A write of the text the file already had changed nothing (bench p12, run 1): not a new change to run code after.
+            in WRITES -> if (ok && unchanged(execution) && args.text("path")?.let(::wrote) == true) emptyList()
+            else listOf(LedgerEntry(Change.WRITE, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
             "folders.copy_from_workspace" -> listOf(LedgerEntry(Change.WRITE, id, args.text("to") ?: args.text("from"), ok, at, folder = args.text("folder"), error = error))
             "folders.copy_to_workspace" -> listOf(LedgerEntry(Change.WRITE, id, args.text("to") ?: args.text("path")?.substringAfterLast('/'), ok, at, error = error))
             in EDITS -> listOf(LedgerEntry(Change.EDIT, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
@@ -59,7 +63,10 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
                     to = args.text("new_name")?.let { name -> args.text("path")?.substringBeforeLast('/', "")?.let { if (it.isEmpty()) name else "$it/$name" } }),
             )
             "workspace.trash" -> trashedPaths(args).map { LedgerEntry(Change.TRASH, id, it, ok, at, error = error) }
-            "folders.delete" -> listOf(LedgerEntry(Change.TRASH, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
+            // Shared folders have no trash: deleted for good.
+            "folders.delete" -> listOf(LedgerEntry(Change.DELETE, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
+            // Agents are not offered it (OwnerOnlyTools); should any path run it, the record says what went for good (bench p12, run 7).
+            "workspace.empty_trash" -> if (ok) dataPaths(execution, DELETED_KEY).map { LedgerEntry(Change.DELETE, id, it, true, at) } else emptyList()
             in FOLDER_MAKERS -> listOf(LedgerEntry(Change.FOLDER, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
             // A command that ended with an exit code other than 0 did not run cleanly, whatever the call's outcome.
             // A background job that has not ended yet (started, or checked while running) has not run cleanly yet either.
@@ -68,7 +75,10 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             in CODE_RUNNERS -> {
                 val file = if (id == "termux.run") args.text("command")?.let { c -> ProofCheck.namedFiles(c).firstOrNull(::isCodeFile) } else args.text("file")
                 val inline = id == "scripts.run_js" && file == null
-                if (stillRunning(execution)) {
+                // The files the run wrote (a script's workspace.write, Termux's copies back), also when it failed later: they
+                // are there. Before the run itself, as they were written before it ended (bench p12, run 2: celsius.txt).
+                val outputs = dataPaths(execution, WRITTEN_KEY).map { LedgerEntry(Change.WRITE, id, it, true, at, byRun = true) }
+                outputs + if (stillRunning(execution)) {
                     listOf(LedgerEntry(Change.RUN, id, file, false, at, error = STILL_RUNNING, inline = inline))
                 } else exitCode(execution, ok).let { code ->
                     val clean = ok && (code == null || code == 0)
@@ -101,7 +111,7 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             when (e.kind) {
                 Change.WRITE, Change.EDIT -> alive += name
                 Change.MOVE -> if (alive.remove(name)) e.to?.let { alive += named(e.folder, clean(it)) } else movedOthers++
-                Change.TRASH -> alive.remove(name)
+                Change.TRASH, Change.DELETE -> alive.remove(name)
                 Change.FOLDER, Change.RUN -> Unit
             }
         }
@@ -117,7 +127,7 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         for (e in entries.filter { it.ok && it.folder == null }) {
             val path = e.path ?: continue
             when (e.kind) {
-                Change.TRASH, Change.MOVE -> gone += path
+                Change.TRASH, Change.MOVE, Change.DELETE -> gone += path
                 Change.WRITE, Change.EDIT -> gone -= path
                 Change.FOLDER, Change.RUN -> Unit
             }
@@ -142,7 +152,11 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
     }
 
     /** True when a working call wrote [path] into one of the owner's shared folders. */
-    fun wroteToFolder(path: String): Boolean = entries.any { it.ok && it.folder != null && it.kind != Change.RUN && it.kind != Change.TRASH && it.path == clean(path) }
+    fun wroteToFolder(path: String): Boolean =
+        entries.any { it.ok && it.folder != null && it.kind != Change.RUN && it.kind != Change.TRASH && it.kind != Change.DELETE && it.path == clean(path) }
+
+    /** What this task deleted for good (no trash to restore from), as "folder: path" for a shared folder's file, in order. */
+    fun deletedForGood(): List<String> = entries.filter { it.ok && it.kind == Change.DELETE }.mapNotNull { e -> e.path?.let { named(e.folder, it) } }.distinct()
 
     val runs: List<LedgerEntry> get() = entries.filter { it.kind == Change.RUN }
 
@@ -159,7 +173,8 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         return all.withIndex().any { (i, e) -> i > change && e.kind == Change.RUN && e.ok }
     }
 
-    private fun isCodeChange(e: LedgerEntry): Boolean = e.ok && (e.kind == Change.WRITE || e.kind == Change.EDIT) && isCodeFile(e.path)
+    /** A change to a code file's text by the task's own write or edit: a file a run wrote is its output, not a change to run code after. */
+    private fun isCodeChange(e: LedgerEntry): Boolean = e.ok && !e.byRun && (e.kind == Change.WRITE || e.kind == Change.EDIT) && isCodeFile(e.path)
 
     /**
      * One short line of facts: "files: a.txt, b.js; made 2 folders, moved 5 files; ran code 3 times (last run OK)". Moves
@@ -176,6 +191,10 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
             folders.takeIf { it > 0 }?.let { "made $it folder${if (it == 1) "" else "s"}" },
             moved.takeIf { it > 0 }?.let { "moved $it file${if (it == 1) "" else "s"}" },
         ).takeIf { it.isNotEmpty() }?.let { parts += it.joinToString(", ") }
+        // Said plainly to the owner: nothing of these is in the trash (bench p12, run 7).
+        deletedForGood().takeIf { it.isNotEmpty() }?.let { gone ->
+            parts += "deleted for good: " + gone.take(maxFiles).joinToString(", ") + if (gone.size > maxFiles) " and ${gone.size - maxFiles} more" else ""
+        }
         if (runs.isNotEmpty()) {
             val last = runs.last()
             parts += "ran code ${runs.size} time${if (runs.size == 1) "" else "s"} (last run ${if (last.ok) "OK" else if (last.error == STILL_RUNNING) "not ended" else "failed"})" +
@@ -212,8 +231,12 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         return "ran code ${runs.size} time${if (runs.size == 1) "" else "s"}; the last run ($what) $how$after" + (programNote()?.let { "; $it" } ?: "")
     }
 
-    /** The code files this task saved in the workspace and still has: its programs. */
-    fun savedPrograms(): List<String> = workspaceFiles().filter(::isCodeFile)
+    /** The code files this task saved in the workspace (with its own write or edit, not only by a run) and still has: its programs. */
+    fun savedPrograms(): List<String> {
+        val own = entries.filter { it.ok && !it.byRun && (it.kind == Change.WRITE || it.kind == Change.EDIT || it.kind == Change.MOVE) }
+            .mapNotNullTo(HashSet()) { if (it.kind == Change.MOVE) it.to?.let(::clean) else it.path }
+        return workspaceFiles().filter { isCodeFile(it) && it in own }
+    }
 
     /**
      * The clean run that proves this task's saved program works (bench p10, run 2: convert_temps.js failed its one run, an
@@ -274,6 +297,19 @@ internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcen
         /** The paths a workspace.trash call names ("paths", a list): shared by the ledger and the reviewer's change line. */
         fun trashedPaths(args: JsonObject): List<String> =
             (args["paths"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.let(::clean)?.takeIf { p -> p.isNotEmpty() } }
+
+        /** Data keys of a tool's answer: the files a code run wrote, the trash items deleted for good, a write that changed nothing. */
+        const val WRITTEN_KEY = "wrote"
+        const val DELETED_KEY = "deleted"
+        const val UNCHANGED_KEY = "unchanged"
+
+        /** The workspace paths [execution]'s answer lists under [key] in its data, cleaned. */
+        private fun dataPaths(execution: ToolExecution, key: String): List<String> =
+            ((execution.outcome.data as? JsonObject)?.get(key) as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.let(::clean)?.takeIf { p -> p.isNotEmpty() } }.distinct()
+
+        private fun unchanged(execution: ToolExecution): Boolean =
+            ((execution.outcome.data as? JsonObject)?.get(UNCHANGED_KEY) as? JsonPrimitive)?.content == "true"
 
         private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::clean)?.takeIf { it.isNotEmpty() }
 

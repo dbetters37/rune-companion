@@ -101,7 +101,8 @@ internal class SynthesisStep(
         rt.waitsSoFar.remove(started.id)
         if (!result.ok) return fail(rt, started, result.failure ?: "The final result could not be written.", limits.maxTaskAttempts, retry = true)
         // Bench p11, run 9: "Execution Command: `scripts_run_js --file primes.js`" despite the app's record; replaced, no model call.
-        val text = if (programs != null) InventedRuns.clean(result.text) else result.text
+        // Bench p12, run 2: "node temp_converter.js" for a program that runs in the app's sandbox: replaced too.
+        val text = if (programs != null) InventedRuns.clean(result.text, WrittenFiles.sandboxPrograms(workTasks, ledger)) else result.text
         val done = ctx.change(rt, synthesisId, setOf(TaskStatus.RUNNING)) {
             it.copy(status = TaskStatus.COMPLETED, result = text, error = null, finishedAt = ctx.clock.now(), statusDetail = "Written by ${ready.agent.name}.")
         } ?: return
@@ -138,7 +139,29 @@ internal class SynthesisStep(
 internal object InventedRuns {
     private val COMMAND = Regex("`?\\b(scripts[._]run_js|termux[._]run)\\b((?:[ \\t]+--?[\\w-]+(?:[ \\t=](?!-)[^\\s`]+)?)+)`?")
 
-    fun clean(text: String): String = COMMAND.replace(text) { m -> "run in the app with ${m.groupValues[1].replace('_', '.').replace("run.js", "run_js")}" }
+    /** Programs that run a script file outside the app: a command line naming a sandbox program with one is invented. */
+    private const val RUNNERS = "(?:node|nodejs|deno(?:[ \\t]+run)?|bun(?:[ \\t]+run)?|python3?|py)"
+
+    /** Said in place of an invented command for a program the app ran in its sandbox. */
+    const val IN_SANDBOX = "run in the app with scripts.run_js"
+
+    /**
+     * [text] with the invented commands replaced. [sandboxPrograms]: the saved programs that run in the app's JavaScript
+     * sandbox ([WrittenFiles.sandboxPrograms]); a "node x.js" (deno, bun, python) line, inline command or code block that
+     * only runs one of them is replaced as well (bench p12, run 2). Commands for other files are left as they are.
+     */
+    fun clean(text: String, sandboxPrograms: Collection<String> = emptyList()): String {
+        val cleaned = COMMAND.replace(text) { m -> "run in the app with ${m.groupValues[1].replace('_', '.').replace("run.js", "run_js")}" }
+        val names = sandboxPrograms.flatMap { listOf(it, it.substringAfterLast('/')) }.filter { it.isNotBlank() }.distinct()
+        if (names.isEmpty()) return cleaned
+        val name = names.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+        val command = "(?:\\$[ \\t]*)?$RUNNERS[ \\t]+(?:\\./)?(?:$name)"
+        // A code block holding nothing but such commands, then one in backticks (with its arguments), then a bare one.
+        val block = Regex("```[\\w-]*[ \\t]*\\n(?:[ \\t]*$command(?:[ \\t]+[^\\s`]+)*[ \\t]*\\n)+[ \\t]*```", RegexOption.IGNORE_CASE)
+        val quoted = Regex("`$command(?:[ \\t]+[^\\s`]+)*`", RegexOption.IGNORE_CASE)
+        val bare = Regex("(?<![\\w./$-])$command(?![\\w./-])", RegexOption.IGNORE_CASE)
+        return listOf(block, quoted, bare).fold(cleaned) { acc, r -> r.replace(acc, IN_SANDBOX) }
+    }
 }
 
 /**

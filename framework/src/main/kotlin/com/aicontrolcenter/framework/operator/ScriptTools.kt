@@ -16,6 +16,22 @@ import kotlinx.serialization.json.put
 internal object ScriptTools {
     fun create(d: OperatorToolDependencies, js: JsEngine): List<Tool> = listOf(ScriptsRunJs(d, js), ScriptsRunShell(d), TermuxRun(d))
 
+    /** The data key of a run's answer that lists the workspace files the run wrote (a script's workspace.write, Termux's copies back). */
+    const val WRITTEN = "wrote"
+
+    /**
+     * [answer] with [files] (workspace paths the run wrote) under [WRITTEN] in its data, for the task's record
+     * ([com.aicontrolcenter.framework.orchestration.ChangeLedger]); the model's text is unchanged (0 tokens). As it is when none.
+     */
+    fun withWritten(answer: ToolOutcome, files: List<String>): ToolOutcome {
+        if (files.isEmpty()) return answer
+        val data = buildJsonObject {
+            (answer.data as? kotlinx.serialization.json.JsonObject)?.forEach { (k, v) -> if (k != WRITTEN) put(k, v) }
+            put(WRITTEN, kotlinx.serialization.json.JsonArray(files.distinct().map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }
+        return answer.copy(data = data)
+    }
+
     /** A command's result for the model; ok only for exit code 0. */
     fun answer(outcome: CommandOutcome): ToolOutcome = when (outcome) {
         is CommandOutcome.Finished -> ToolOutcome(

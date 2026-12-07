@@ -53,7 +53,10 @@ internal object ReviewEvidence {
     data class Touched(val path: String, val changed: Boolean, val folder: Boolean)
 
     private val WORKSPACE_PREFIX = "workspace_"
-    private val CHANGING = setOf("workspace_write", "workspace_append", "workspace_replace_text", "workspace_edit", "workspace_move", "workspace_make_folder", "workspace_trash", "workspace_restore")
+    private val CHANGING = setOf(
+        "workspace_write", "workspace_append", "workspace_replace_text", "workspace_edit", "workspace_move", "workspace_make_folder", "workspace_trash",
+        "workspace_restore", "workspace_empty_trash",
+    )
     private val FILE_NAME = Regex(
         "(?<![\\w/.-])((?:[\\w-]+/)*[\\w][\\w-]*\\.(?:txt|md|markdown|csv|tsv|json|js|mjs|py|html?|xml|ya?ml|kt|java|sh|log|css|ts|ini|toml))\\b",
         RegexOption.IGNORE_CASE,
@@ -114,6 +117,9 @@ internal object ReviewEvidence {
                 // The tool takes "paths", a list (bench p10, run 7: a trashed duplicate was missing here, and the fact check doubted it).
                 "workspace_trash" -> ChangeLedger.trashedPaths(call.arguments).takeIf { it.isNotEmpty() }?.let { "moved ${it.joinToString(", ") { p -> p.take(120) }} to the trash" }
                 "workspace_restore" -> "restored an item from the trash"
+                // Bench p12, run 7: emptied right after trashing, and the review would have read "moved ... to the trash".
+                "workspace_empty_trash" -> (call.arguments["ids"] as? kotlinx.serialization.json.JsonArray)?.size?.takeIf { it > 0 }
+                    ?.let { "deleted ${if (it == 1) "1 trash item" else "$it trash items"} for good" } ?: "emptied the workspace trash: deleted for good"
                 else -> null
             }
         }

@@ -64,7 +64,7 @@ internal val PLAIN_WORDS: Map<String, String> = mapOf(
     "workspace.move" to "Moves or renames a workspace file or folder. A file it replaces goes to the workspace trash.",
     "workspace.trash" to "Moves workspace files to the workspace trash, from where they can be restored.",
     "workspace.restore" to "Puts an item from the workspace trash back where it was.",
-    "workspace.empty_trash" to "Deletes items in the workspace trash for good.",
+    "workspace.empty_trash" to "Deletes items in the workspace trash for good. Agents are never given it: only you empty the trash, on the Workspace screen.",
     "workspace.export" to "Opens the share screen for a workspace file. You pick the app; nothing is sent by itself. " +
         "The app gets the file, so local-only mode blocks it.",
     "folders.list" to "Lists the files in a folder you shared.",

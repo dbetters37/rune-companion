@@ -239,9 +239,13 @@ class AgentRunner(
     internal suspend fun estimateRenderedPromptTokens(request: AgentRunRequest): Int =
         estimatePromptTokens(request.copy(messages = references.forAgent(request.messages, request.agent)))
 
-    /** The agent's enabled tools that exist, in a fixed order so that the request prefix is the same on every call. */
+    /**
+     * The agent's enabled tools that exist, in a fixed order so that the request prefix is the same on every call. Never the
+     * owner's own ([com.aicontrolcenter.framework.tools.OwnerOnlyTools]: emptying the trash).
+     */
     private fun offeredTools(request: AgentRunRequest): List<ToolSpec> =
-        (request.agent.toolIds + request.extraToolIds).mapNotNull { tools.byId(it)?.spec }.sortedBy { it.functionName }
+        (request.agent.toolIds + request.extraToolIds).filterNot(com.aicontrolcenter.framework.tools.OwnerOnlyTools::isOwnerOnly)
+            .mapNotNull { tools.byId(it)?.spec }.sortedBy { it.functionName }
 
     /**
      * The menu of a run that offers [offered], with the families the conversation already used

@@ -89,7 +89,8 @@ class ToolMenuRunTest {
         val (first, second) = client.requests
         assertFalse("workspace_write" in namesIn(first), "not offered before the family is opened")
         assertEquals(listOf("clock_now", "memory_search", ToolMenu.FUNCTION_NAME), namesIn(first))
-        val workspace = AgentTemplates.operatorToolIds.filter { ToolMenu.familyOf(it) == "workspace" }
+        // Not workspace_empty_trash: no agent is offered it (OwnerOnlyTools, since preview13).
+        val workspace = AgentTemplates.operatorToolIds.filter { ToolMenu.familyOf(it) == "workspace" && !com.aicontrolcenter.framework.tools.OwnerOnlyTools.isOwnerOnly(it) }
             .map { world.toolRegistry.byId(it)!!.spec.functionName }.sorted()
         assertEquals(namesIn(first) + workspace, namesIn(second), "the family is appended after what was offered")
         val opened = resultOf(result.produced, "c1")

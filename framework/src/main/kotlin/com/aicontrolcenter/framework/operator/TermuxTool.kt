@@ -185,13 +185,13 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
                         val ran = report.jobElapsedMs?.let { " (for ${it / 1000} s; this check waited up to ${timeoutMs.coerceAtMost(TermuxProjects.MAX_JOB_WAIT_MS) / 1000} s for news)" }.orEmpty()
                         "The job ${q(id)} is still running$ran.\n--- output so far (the end) ---\n${log.ifEmpty { "(none)" }}"
                     }
-                    return ToolOutcome.success(text + copied(report), buildJsonObject { put("job", id); put("running", true) })
+                    return ScriptTools.withWritten(ToolOutcome.success(text + copied(report), buildJsonObject { put("job", id); put("running", true) }), report.pulled)
                 }
                 false -> Unit
                 null -> return ToolOutcome.failure(report.problem ?: "The job could not be looked at.")
             }
         }
-        val outcome = report.outcome ?: return ToolOutcome.failure((report.problem ?: "Nothing ran.") + copied(report))
+        val outcome = report.outcome ?: return ScriptTools.withWritten(ToolOutcome.failure((report.problem ?: "Nothing ran.") + copied(report)), report.pulled)
         val base = ScriptTools.deniedFirst(outcome, ScriptTools.answer(outcome))
         val stopped = if (outcome is CommandOutcome.Finished && outcome.exitCode == 124 && report.jobId == null) {
             "\nExit code 124: the command was stopped at its time limit of ${timeoutMs / 1000} s. For long work start it with \"background\": true."
@@ -199,7 +199,8 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
             ""
         }
         val text = base.content + stopped + "\n--- files ---\n" + listOfNotNull(where, report.problem).joinToString(" ") + copied(report)
-        return withHint(base.copy(content = text.trimEnd()), outcome, project = true)
+        // The files copied back into the workspace are this run's output: the task's record lists them (bench p12, P12-4).
+        return ScriptTools.withWritten(withHint(base.copy(content = text.trimEnd()), outcome, project = true), report.pulled)
     }
 
     private fun copied(report: TermuxProjects.Report): String = buildString {

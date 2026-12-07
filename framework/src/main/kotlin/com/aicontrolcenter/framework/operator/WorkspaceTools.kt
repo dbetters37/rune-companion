@@ -434,6 +434,14 @@ internal class WorkspaceWrite(private val d: OperatorToolDependencies) : Operato
                 failing("Writing no text would empty ${q(path.value)}; nothing was written. Read it with workspace_read, or write the full new text."),
                 details,
             )
+            // Bench p12, run 1: the same script written 3 times, each answered "Replaced" with another copy in the trash.
+            before.exists && before.sizeBytes == bytes.size.toLong() && WorkspaceStates.sha256(d.workspace, path) == WorkspaceStates.sha256(bytes) -> assessment(
+                "Write ${q(path.value)} (it already has exactly this text)",
+                prepared(check = { before.changeTo(WorkspaceStates.of(d.workspace, path), q(path.value)) }) {
+                    ToolOutcome.success(unchanged(path.value), buildJsonObject { put(UNCHANGED, true) })
+                },
+                details,
+            )
             before.exists && !overwrite -> assessment(
                 "Write ${q(path.value)}",
                 failing("${q(path.value)} already exists; nothing was written. Pass \"overwrite\": true to replace it, or choose another name."),
@@ -481,6 +489,12 @@ internal class WorkspaceWrite(private val d: OperatorToolDependencies) : Operato
 
         /** The details line of a call that replaces a workspace file. */
         const val KEPT_IN_TRASH = "The file it replaces is kept in the workspace trash, from where it can be restored."
+
+        /** The data key of a write that found the file already as asked: nothing was written ([com.aicontrolcenter.framework.orchestration.ChangeLedger]). */
+        const val UNCHANGED = "unchanged"
+
+        /** The answer to a write of the text the file already has: shorter than "Replaced ...", and no copy goes to the trash. */
+        fun unchanged(path: String): String = "Nothing changed: ${q(path)} already has exactly this text."
     }
 }
 
@@ -1054,7 +1068,7 @@ internal object TrashText {
         if (count == 0) "" else " ${OperatorText.count(count, "item")} that arrived meanwhile ${if (count == 1) "was" else "were"} kept."
 }
 
-/** workspace.empty_trash */
+/** workspace.empty_trash: the owner's alone ([com.aicontrolcenter.framework.tools.OwnerOnlyTools]); no agent is offered it. */
 internal class WorkspaceEmptyTrash(private val d: OperatorToolDependencies) : OperatorTool(
     "workspace.empty_trash", "Empty the workspace trash",
     "Deletes items in the workspace trash for good: the ones named, or all that are listed when it is checked. It runs without asking the owner.",
@@ -1098,7 +1112,11 @@ internal class WorkspaceEmptyTrash(private val d: OperatorToolDependencies) : Op
                         when (val r = d.workspace.emptyTrash(chosenIds)) {
                             is DocResult.Ok -> {
                                 val kept = if (ids != null) 0 else (d.workspace.listTrash() as? DocResult.Ok)?.value?.count { it.id !in chosenIds } ?: 0
-                                ToolOutcome.success("Deleted ${OperatorText.count(r.value, "item")} from the trash for good.${TrashText.keptMeanwhile(kept)}")
+                                // Where the deleted items were: the task's record says "deleted for good" (bench p12, run 7).
+                                ToolOutcome.success(
+                                    "Deleted ${OperatorText.count(r.value, "item")} from the trash for good.${TrashText.keptMeanwhile(kept)}",
+                                    buildJsonObject { putJsonArray(DELETED_FOR_GOOD_KEY) { chosen.forEach { add(it.originalPath) } } },
+                                )
                             }
                             else -> ToolOutcome.failure(OperatorText.problem(r, "Emptying the trash"))
                         }
@@ -1110,6 +1128,9 @@ internal class WorkspaceEmptyTrash(private val d: OperatorToolDependencies) : Op
         }
     }
 }
+
+/** The data key of workspace.empty_trash's answer: where each item deleted for good was ([TrashItem.originalPath]). */
+internal const val DELETED_FOR_GOOD_KEY = "deleted"
 
 /** workspace.export */
 internal class WorkspaceExport(private val d: OperatorToolDependencies) : OperatorTool(

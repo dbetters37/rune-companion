@@ -303,10 +303,11 @@ class BenchP11FixesTest {
         assertEquals(780, WrittenFiles.shares(listOf(packing, plan, food), 780, perFile).sum())
         val long = "$plan\n\n$packing"
         val shares = WrittenFiles.shares(listOf(long, food), 840, perFile)
-        assertEquals(listOf(2 * perFile - food.length, food.length), shares)
+        // Since preview13 (bench p12, P11-5 remainder) the one file to cut gets all the room food-cost.txt leaves.
+        assertEquals(listOf(840 - food.length, food.length), shares)
         assertTrue(shares[0] > perFile, "$shares")
-        // One large file alone gets no more than its share: the brief does not grow.
-        assertEquals(listOf(360), WrittenFiles.shares(listOf("x".repeat(5_000)), 800, 360))
+        // One large file alone gets the room, never more (BenchP12FixesTest).
+        assertEquals(listOf(800), WrittenFiles.shares(listOf("x".repeat(5_000)), 800, 360))
         // Old against new, measured: the same three files.
         val oldShares = ReviewEvidence.share(listOf(long, food).map { minOf(it.length, perFile) }, 840)
         println("P11-5 an 881-character file + food-cost.txt, shares old $oldShares (sum ${oldShares.sum()}) -> new $shares (sum ${shares.sum()}); run 3 files: ${TokenEstimator.tokens(three)} tokens in all, within ${WrittenFiles.ON_PHONE_CHARS} characters")

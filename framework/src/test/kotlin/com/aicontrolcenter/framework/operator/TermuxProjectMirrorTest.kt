@@ -61,6 +61,11 @@ class TermuxProjectMirrorTest {
         assertTrue("new value" in first.content, first.content)
         assertTrue("Copied to Termux: proj/data.txt, proj/run.sh." in first.content, first.content)
         assertTrue("Copied back to the workspace: proj/data.txt, proj/out/made.txt." in first.content, first.content)
+        // For the task's record (bench p12, P12-4): the files the run wrote, in the answer's data, not in the model's text.
+        assertEquals(
+            listOf("proj/data.txt", "proj/out/made.txt"),
+            ((first.data as kotlinx.serialization.json.JsonObject)[ScriptTools.WRITTEN] as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content },
+        )
         assertEquals("new value\n", f.file("proj/data.txt").readText())
         assertEquals("made\n", f.file("proj/out/made.txt").readText())
         assertTrue(File(folder, "proj/run.sh").isFile, "the copy lives in Termux's home, in the objective's folder")

@@ -40,11 +40,14 @@ internal object ProofCheck {
         val removed = ledger.removed()
         val criteria = task.completionCriteria.joinToString("\n")
         val required = LinkedHashMap<String, Boolean>() // name -> claimed by the result (true) or only named in the criteria (false)
-        criteria.split(SENTENCE).filter { MUST_EXIST.containsMatchIn(it) }.forEach { c -> namedFiles(c).forEach { required[it] = false } }
+        criteria.split(SENTENCE).filter { MUST_EXIST.containsMatchIn(it) }.forEach { c -> outputFiles(c).forEach { required[it] = false } }
         claimedFiles(result).forEach { required[it] = true }
+        // Bench p12, run 4: the owner's "groceries.txt" was grocery-list.txt; the worker said so, and was sent to look again.
+        val notThere = if (ledger.changedSomething()) saidNotThere(result) else emptySet()
         for ((name, claimed) in required) {
             if (name in removed || ledger.wroteToFolder(name)) continue
             val written = ledger.writtenAs(name)
+            if (!claimed && written == null && notThere.any { it.equals(name, ignoreCase = true) }) continue
             when (probe(written ?: name)) {
                 FileState.PRESENT -> Unit
                 FileState.EMPTY -> problems += "\"$name\" is empty."
@@ -118,6 +121,49 @@ internal object ProofCheck {
     fun namedFiles(text: String): Set<String> =
         FILE_NAME.findAll(text).map { ChangeLedger.clean(it.groupValues[1]) }.filter { !it.startsWith("http") && !notAFile(it) }.toCollection(LinkedHashSet())
 
+    /**
+     * The files a must-exist criterion asks to be there: its [namedFiles] without the ones it names as a source (bench p12,
+     * run 4: "count.txt exists and contains the integer count of items from groceries.txt" required groceries.txt). A source
+     * is a name right after "from", "of", "read", "using", "based on" (or "in" with no write verb before it: "the lines in
+     * notes.txt", not "saved in report.md"), and a name joined to a source by "and", "or" or a comma.
+     */
+    fun outputFiles(criterion: String): Set<String> {
+        val out = LinkedHashSet<String>()
+        var from = 0
+        var lastWasSource = false
+        for (m in FILE_NAME.findAll(criterion)) {
+            val name = ChangeLedger.clean(m.groupValues[1])
+            val before = criterion.substring(from, m.range.first)
+            from = m.range.last + 1
+            if (name.startsWith("http") || notAFile(name)) continue
+            val source = SOURCE_BEFORE.containsMatchIn(before) ||
+                (IN_BEFORE.containsMatchIn(before) && !WRITE_IN.containsMatchIn(before) && !BE_IN.containsMatchIn(before)) ||
+                (lastWasSource && JOINED.matches(before))
+            lastWasSource = source
+            if (!source) out += name
+        }
+        return out
+    }
+
+    /**
+     * File names [result] says are not there or were used under another name: a name followed, before the next name, by
+     * "does not exist", "was not found" and the like, or right after "could not find", "no file named", "not" or "instead
+     * of" ("named grocery-list.txt (not groceries.txt)").
+     */
+    fun saidNotThere(result: String): Set<String> {
+        val names = LinkedHashSet<String>()
+        result.split(SENTENCE).forEach { sentence ->
+            val found = FILE_NAME.findAll(sentence).toList()
+            found.forEachIndexed { i, m ->
+                val name = ChangeLedger.clean(m.groupValues[1])
+                val before = sentence.substring(if (i == 0) 0 else found[i - 1].range.last + 1, m.range.first)
+                val after = sentence.substring(m.range.last + 1, found.getOrNull(i + 1)?.range?.first ?: sentence.length)
+                if (NOT_THERE.containsMatchIn(after) || NOT_THERE_BEFORE.containsMatchIn(before) || NOT_NAME.containsMatchIn(before)) names += name
+            }
+        }
+        return names
+    }
+
     /** A name that looks like a file and is not one: a library ("Node.js") or a numbered part ("2.c"). */
     private fun notAFile(name: String): Boolean {
         if ('/' in name) return false
@@ -174,6 +220,42 @@ internal object ProofCheck {
 
     /** "Notes folder organized into 4 categories": files or folders, then the change verb. */
     private val FOLDER_CHANGED = Regex("\\b(files?|folders?)\\s+(organi[sz]ed|reorgani[sz]ed|sorted|cleaned up|tidied|merged|renamed|moved)\\b", RegexOption.IGNORE_CASE)
+
+    private const val QUOTE = "[`\"'(\\[*]*"
+
+    /** Right before a source file's name: "from", "of", "read", "using", "based on" (a word such as "the" or "file" between). */
+    private val SOURCE_BEFORE = Regex(
+        "\\b(from|of|read|reads|reading|using|uses|based on|out of|taken from)\\s+(?:(?:the|a|an|its|their|this|that)\\s+)?(?:[\\w-]+\\s+)?(?:file\\s+)?$QUOTE$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val IN_BEFORE = Regex("\\b(in|inside|within)\\s+(?:(?:the|a|an|its|their|this|that)\\s+)?(?:file\\s+)?$QUOTE$", RegexOption.IGNORE_CASE)
+    /** "saved in", "put the number in": a write verb, then at most four words (no "from" or "of": those name a source), then "in". */
+    private val WRITE_IN = Regex(
+        "\\b(save|saves|saved|saving|write|writes|written|wrote|writing|put|puts|store|stores|stored|record|records|recorded|create|creates|created|" +
+            "output|outputs|export|exports|exported|place|places|placed|log|logs|logged|appear|appears)\\b" +
+            "(?:\\s+(?!(?:from|of|using|reading)\\b)[\\w'-]+){0,4}?\\s+(?:in|inside|within)\\s+(?:(?:the|a|an|its|their|this|that)\\s+)?(?:file\\s+)?$QUOTE$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val JOINED = Regex("\\s*$QUOTE\\s*(,|and|or|,\\s*and|,\\s*or)\\s*$QUOTE\\s*", RegexOption.IGNORE_CASE)
+
+    /** A sentence of a result that says a file is not there. */
+    private val NOT_THERE = Regex(
+        "\\b(does not exist|doesn't exist|did not exist|didn't exist|do not exist|don't exist|not found|no such file|no file (?:named|called)|" +
+            "could not find|couldn't find|could not be found|couldn't be found|was not there|wasn't there|is not there|isn't there|is missing|was missing|nothing at)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Right before a name: "could not find", "no file named", "nothing at". */
+    private val NOT_THERE_BEFORE = Regex(
+        "\\b(could not find|couldn't find|cannot find|can't find|did not find|didn't find|no file (?:named|called)|no such file|nothing at|not found:?)\\s+(?:(?:the|a)\\s+)?(?:file\\s+)?$QUOTE$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** "(not groceries.txt", "instead of groceries.txt": the name after it was not the one used. */
+    private val NOT_NAME = Regex("\\b(?:not|instead of|rather than)\\s+(?:(?:the|a)\\s+)?(?:file\\s+)?$QUOTE$", RegexOption.IGNORE_CASE)
+
+    /** "are in todo.txt", "is all in": where an output is to be, not a source. */
+    private val BE_IN = Regex("\\b(is|are|be|been|was|were|go|goes|stay|stays|end up|ends up)\\s+(?:\\w+\\s+)?(?:in|inside|within)\\s+(?:(?:the|a|an)\\s+)?(?:file\\s+)?$QUOTE$", RegexOption.IGNORE_CASE)
 
     private val DENIAL = Regex("\\b(not|couldn't|could not|didn't|did not|doesn't|does not|no such|missing|unable|failed|cannot|can't|instead of)\\b", RegexOption.IGNORE_CASE)
 }
