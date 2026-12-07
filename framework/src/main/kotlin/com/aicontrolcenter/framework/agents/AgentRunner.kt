@@ -110,9 +110,15 @@ import kotlinx.coroutines.withContext
  *  - No run has a count of model or tool calls or a time limit of the framework's, for any model
  *    (the owner's decision of 5 December 2026). The stuck-loop guard ends a run whose model makes
  *    the same tool call, or the same short cycle of calls, with the same arguments and gets the same
- *    answers [Repeats.SAME_CALL_IN_A_ROW] times in a row ([RunEnd.STUCK]); the owner's Stop ends any run.
+ *    answers [Repeats.SAME_CALL_IN_A_ROW] times in a row ([RunEnd.STUCK]); the no-progress guard ([NoProgress]) ends one that
+ *    gets the same error again and again, or whose rounds of calls bring nothing new; the owner's Stop ends any run. Neither
+ *    guard counts work: calls that bring something new never add up to an ending.
+ *  - A request may name tool families to offer from the first call ([AgentRunRequest.preOpenFamilies], [ToolMenu.preOpen]).
+ *  - With [AgentRunRequest.followUpAnnouncements], a final reply that only announces work or writes a tool call as text gets
+ *    ONE follow-up turn telling the model to do it ([Announcements]); it is never taken as the answer the first time.
  *  - A model on this phone ([AgentRunRequest.onPhone]): what would not fit its window is cut in the copy it reads
- *    ([WindowFit]): oldest tool results first, each with a note; the stored transcript stays whole.
+ *    ([WindowFit]): out-of-date written file texts first, then the oldest tool results, each with a note; the stored
+ *    transcript stays whole. Command output that is cut keeps its start and its end ([com.aicontrolcenter.core.operator.HeadTail]).
  *  - A tool call the output limit cut short ([ToolCallRequest.wasCutOff]) is answered with what
  *    happened and how to make it fit; it is never run and never shown as text. Two such calls in a
  *    row end the run as cut off, with no text: what was written before the call is not an answer.
@@ -234,7 +240,10 @@ class AgentRunner(
      * open from the first call, or null when every tool is offered at once ([ToolMenu.of]).
      */
     private fun menuFor(request: AgentRunRequest, offered: List<ToolSpec>): ToolMenu? =
-        ToolMenu.of(offered, request.extraToolIds, tools, toolMenuThresholdTokens)?.also { it.openUsedIn(request.messages) }
+        ToolMenu.of(offered, request.extraToolIds, tools, toolMenuThresholdTokens)?.also {
+            it.openUsedIn(request.messages)
+            it.preOpen(request.preOpenFamilies)
+        }
 
     private fun definition(spec: ToolSpec) = ToolMenu.definition(spec)
 
@@ -304,6 +313,12 @@ class AgentRunner(
 
         /** The last tool calls with their results, newest last (the stuck-loop guard, [Repeats]). */
         private val recentCalls = ArrayDeque<String>()
+
+        /** The same error again and again, rounds that bring nothing new ([NoProgress]). */
+        private val noProgress = NoProgress()
+
+        /** The one follow-up turn after a reply that only announced work ([Announcements]) was given. */
+        private var followedUp = false
 
         /** One id for every call of this run, so a provider's prompt cache can serve the shared start ([ChatRequest.conversationKey]). */
         private val conversationKey = "run-" + java.util.UUID.randomUUID().toString()
@@ -383,7 +398,13 @@ class AgentRunner(
                     }
                     response.finishReason == FinishReason.LENGTH ->
                         return Ending(RunEnd.TRUNCATED, "The reply was cut off because it reached the model's output limit.")
-                    else -> return Ending(RunEnd.COMPLETED, null)
+                    else -> {
+                        // An announcement or a tool call written as text is not an answer: ONE turn to do the work.
+                        val followUp = if (request.followUpAnnouncements && !followedUp) Announcements.followUp(lastText, functionNames()) else null
+                        if (followUp == null) return Ending(RunEnd.COMPLETED, null)
+                        followedUp = true
+                        append(ChatMessage.user(followUp), null, null)
+                    }
                 }
             }
         }
@@ -511,6 +532,9 @@ class AgentRunner(
 
         /** Runs the calls in order. Returns an ending when the tool budget ran out, or the agent was stopped, before all of them ran. */
         private suspend fun runTools(calls: List<ToolCallRequest>): Ending? {
+            // This round's calls with their results, for the no-progress guard ([NoProgress.round]).
+            val roundKeys = ArrayList<String>(calls.size)
+            var excusedInRound = false
             for (call in calls) {
                 // Opening a family of the menu is not a tool call: it acts on nothing and counts against no tool limit.
                 val opening = menu?.answers(call) == true
@@ -559,14 +583,28 @@ class AgentRunner(
                 // same short cycle of calls, with the same arguments and answered the same way, again and again is a loop,
                 // and the run ends with it ([Repeats]).
                 // Reading again a result the app shortened is not going round: it is excused once per call ([cutReads]).
+                // The no-progress guard: the same error again and again, whatever changed in between ([NoProgress]).
+                if (!execution.outcome.ok) noProgress.failed(call.name, execution.outcome.content)?.let { return Ending(RunEnd.STUCK, it) }
                 val readKey = Repeats.readKey(call.name, call.arguments.toString())
-                if (cutReads.remove(readKey) && excusedReads.add(readKey)) continue
-                recentCalls.addLast(Repeats.key(call.name, call.arguments.toString(), execution.outcome.content))
+                if (cutReads.remove(readKey) && excusedReads.add(readKey)) {
+                    excusedInRound = true
+                    continue
+                }
+                val key = Repeats.key(call.name, call.arguments.toString(), execution.outcome.content)
+                roundKeys += key
+                recentCalls.addLast(key)
                 while (recentCalls.size > Repeats.WINDOW) recentCalls.removeFirst()
                 Repeats.cycle(recentCalls)?.let { length -> return Ending(RunEnd.STUCK, Repeats.notice(length)) }
             }
+            // A round that repeats an earlier one, with nothing new since, is no progress ([NoProgress.round]).
+            if (roundKeys.isNotEmpty() || excusedInRound) {
+                noProgress.round(lastText, roundKeys, excusedInRound)?.let { return Ending(RunEnd.STUCK, it) }
+            }
             return null
         }
+
+        /** The function names this run offers or can open, for telling a tool call written as text from prose ([Announcements]). */
+        private fun functionNames(): List<String> = offered.map { it.functionName }
 
         /**
          * Leaves the transcript in a state the next turn can build on: a reply that was still
@@ -715,7 +753,11 @@ class AgentRunner(
      * Older tool results, shortened in what a model off this phone reads (the token saver, 5 December 2026, narrowed after
      * its review): the results of the model's last [KEEP_ROUNDS] rounds of calls are always sent whole; older results are
      * shortened only once all the tool results of the request pass [ROOM] characters, the oldest first and only as many as
-     * it takes to get back under it. A shortened result keeps its first [KEPT] characters and a marker. The stored
+     * it takes to get back under it. A shortened result keeps its first [KEPT] characters and a marker; command and console
+     * output keeps [KEPT] characters from its start and its end instead ([com.aicontrolcenter.core.operator.HeadTail]): a
+     * traceback ends with the real error. Once the results and the written text of older calls together pass [ROOM], the
+     * written text of older calls that a later call to the same file replaced ([OlderWrites]) is put as a stub first: it
+     * is out of date. The stored
      * transcript, the task's record and what the owner sees keep every result whole. A result is shortened once and then
      * sent the same way on every later call, so only the newest part of the request changes and a provider's cache still
      * serves everything before it. The runner sends every result whole on the first call of a run and on its closing call.
@@ -741,12 +783,28 @@ class AgentRunner(
             val recentFrom = if (rounds.size <= KEEP_ROUNDS) 0 else rounds[rounds.size - KEEP_ROUNDS]
             val out = messages.map { copies[it] ?: it }.toMutableList()
             var size = out.sumOf { if (it.role == ChatRole.TOOL) it.toolResult?.content?.length ?: 0 else 0 }
+            val outdated = OlderWrites.superseded(out, recentFrom)
+            if (outdated.isNotEmpty()) {
+                val written = outdated.keys.sumOf { i -> out[i].toolCalls.sumOf { if (OlderWrites.isWrite(it)) it.arguments.toString().length else 0 } }
+                if (size + written > ROOM) {
+                    for ((index, ids) in outdated) {
+                        val copy = OlderWrites.stub(out[index], ids) ?: continue
+                        copies[messages[index]] = copy
+                        out[index] = copy
+                    }
+                }
+            }
             for (index in 0 until recentFrom) {
                 if (size <= ROOM) break
                 val message = messages[index]
                 val result = message.toolResult
                 if (message.role != ChatRole.TOOL || result == null || result.content.length <= LONG || message in copies) continue
-                val copy = message.copy(toolResult = result.copy(content = result.content.take(KEPT) + marker(result.content.length - KEPT)))
+                val kept = if (CommandOutput.looksLike(result.toolName, result.content)) {
+                    com.aicontrolcenter.core.operator.HeadTail.cut(result.content, KEPT)
+                } else {
+                    result.content.take(KEPT)
+                }
+                val copy = message.copy(toolResult = result.copy(content = kept + marker(result.content.length - kept.length)))
                 copies[message] = copy
                 out[index] = copy
                 size -= result.content.length - copy.toolResult!!.content.length

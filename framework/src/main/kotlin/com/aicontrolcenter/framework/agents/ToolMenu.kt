@@ -153,6 +153,24 @@ class ToolMenu private constructor(
         }
     }
 
+    /**
+     * Opens, before the first call, the families the task's own words clearly need ([familiesNeededBy], WP-B, design A9),
+     * so the first model call is not spent on `tools_open` (it was in 6 of 6 measured runs). Families the agent does not
+     * have are ignored; families already open stay where they are. They are opened in the order given for as long as the
+     * first call's definitions stay within twice the menu threshold: a family the task needs would be opened by the model's
+     * first call anyway, and every family not named stays behind `tools_open`. Like [openUsedIn] it runs before the first
+     * call, so the definitions still only grow from call to call.
+     */
+    internal fun preOpen(wanted: Collection<String>) {
+        for (asked in wanted) {
+            val family = familyNamed(asked) ?: continue
+            if (family in opened) continue
+            val added = families.getValue(family).map(::definition)
+            if (tokens(offered + added) > thresholdTokens * PRE_OPEN_FACTOR) continue
+            openFamily(family)
+        }
+    }
+
     /** [asked] as one of this agent's families: the family's name in any case, or the id or function name of one of its tools. */
     private fun familyNamed(asked: String): String? {
         val name = asked.lowercase()
@@ -181,6 +199,39 @@ class ToolMenu private constructor(
 
         /** Above this many estimated tokens of tool definitions a run offers a menu (rule 28). */
         const val THRESHOLD_TOKENS = 2_500
+
+        /** Pre-opened families ([preOpen]) may take the first call's definitions up to this many times the threshold. */
+        const val PRE_OPEN_FACTOR = 2
+
+        private val FILE_WORDS = Regex(
+            "\\b(files?|save[ds]?|saving|folders?|notes|workspace|todo list|spreadsheet)\\b|" +
+                "\\b[\\w-]+\\.(txt|md|csv|tsv|json|py|js|mjs|ts|kt|java|html?|css|xml|ya?ml|log|sh|sql|ini|toml)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val CODE_WORDS = Regex(
+            "\\b(scripts?|programs?|code|coding|javascript|python|function|algorithm|debug|bug|compile|run (it|the|this|that|a|my))\\b|" +
+                "\\b[\\w-]+\\.(py|js|mjs|sh)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val TERMUX_WORDS = Regex("\\b(termux|python3?|pip|bash|node(js)?|npm)\\b|\\b[\\w-]+\\.(py|sh)\\b", RegexOption.IGNORE_CASE)
+        private val WEB_WORDS = Regex(
+            "https?://|\\b(web|online|internet|websites?|web ?pages?|search for|look up|google|wikipedia|news)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * The tool families a task's own words ([text]: its title, instructions and criteria) clearly need, most needed
+         * first: `workspace` for files ("save it in todo.txt", "my notes"), `scripts` for code ("write a script", "main.js"),
+         * `termux` for Python and shell, `web` for the web. Code means files too: a program is saved. Anything else (the
+         * screen, apps, shared folders) stays behind `tools_open`.
+         */
+        fun familiesNeededBy(text: String): List<String> = buildList {
+            val code = CODE_WORDS.containsMatchIn(text)
+            if (code || FILE_WORDS.containsMatchIn(text)) add("workspace")
+            if (code) add("scripts")
+            if (TERMUX_WORDS.containsMatchIn(text)) add("termux")
+            if (WEB_WORDS.containsMatchIn(text)) add("web")
+        }
 
         /** Offered from the first call when the agent has them switched on, besides the run's extra tools. */
         val ALWAYS_ON: Set<ToolId> = setOf(MemoryTools.SEARCH_ID, ClockTool.ID)

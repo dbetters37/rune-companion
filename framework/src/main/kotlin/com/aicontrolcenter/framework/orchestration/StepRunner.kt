@@ -14,6 +14,7 @@ import com.aicontrolcenter.core.localbrain.OnPhoneModels
 import com.aicontrolcenter.core.registry.Locality
 import com.aicontrolcenter.core.registry.RegistryDirectory
 import com.aicontrolcenter.core.registry.effectiveLocality
+import com.aicontrolcenter.core.tasks.TaskKind
 import com.aicontrolcenter.core.tasks.TaskRecord
 import com.aicontrolcenter.core.tasks.TaskUsage
 import com.aicontrolcenter.core.llm.TokenUsage
@@ -184,6 +185,9 @@ internal class StepRunner(
     ): StepResult {
         conversationId?.let { transcripts.user(it, prompt) }
         val agent = offered(ready.agent, screens, tools, memorySave)
+        // A task's work: the tool families its own words clearly need are offered from the first call, and a reply that
+        // only announces the work gets one turn to do it (WP-B). Steps that only answer from their brief offer no tools.
+        val work = tools && task.kind == TaskKind.WORK
         val request = AgentRunRequest(
             agent = agent, modelId = ready.modelId, messages = history + ChatMessage.user(prompt),
             taskId = task.id, rootTaskId = task.rootId, purpose = purpose, conversationId = conversationId,
@@ -191,6 +195,7 @@ internal class StepRunner(
             // Only where the model supports it: the request asks, the briefs say it in words as well.
             jsonOutput = json && ready.jsonCapable, limits = limits, activityLabel = label, callBudget = callBudget,
             onPhone = ready.onPhone, contextWindow = ready.contextWindow, answerCap = ready.answerCap, handInEarly = handInEarly,
+            preOpenFamilies = if (work) neededFamilies(task) else emptyList(), followUpAnnouncements = work,
         )
         val recorder = conversationId?.let(transcripts::recorder)
         val listener = object : AgentRunListener {
@@ -297,6 +302,15 @@ internal class StepRunner(
     }
 
     companion object {
+        /**
+         * The tool families [task]'s own words (title, instructions, completion criteria) clearly need
+         * ([com.aicontrolcenter.framework.agents.ToolMenu.familiesNeededBy]): offered from a work run's first call.
+         */
+        fun neededFamilies(task: TaskRecord): List<String> =
+            com.aicontrolcenter.framework.agents.ToolMenu.familiesNeededBy(
+                listOf(task.title, task.instructions).plus(task.completionCriteria).joinToString("\n"),
+            )
+
         const val TRUNCATED_NOTE = "The answer was cut off at the model's output limit."
 
         /** Marks a result handed in after the run was stopped early; the reason follows. */
