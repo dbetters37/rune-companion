@@ -12,6 +12,8 @@ internal data class RosterEntry(
     val description: String,
     val skills: List<String>,
     val canRun: Boolean,
+    /** What its tools let it do, in a few words ([AgentSelector.abilities]): "files", "run code", "web", "phone". */
+    val abilities: List<String> = emptyList(),
 )
 
 /**
@@ -41,6 +43,8 @@ internal data class WorkBrief(
     val notes: List<BriefNote> = emptyList(),
     /** The owner allows agents' questions and the tool is offered (C1). */
     val canAskOwner: Boolean = false,
+    /** App-written lines on the files there are and what earlier tasks wrote ([FilesSection]); empty: no section. */
+    val files: List<String> = emptyList(),
 )
 
 /** Another task of the plan, as a review or a decision names it: its title and who does it. */
@@ -105,6 +109,8 @@ internal class BriefWriter {
         reviewResults: Boolean,
         budget: Int = UNLIMITED,
         notes: List<BriefNote> = emptyList(),
+        /** One line on which code can run here ([codeLine]); null: none. */
+        codeLine: String? = null,
     ): String =
         TextBudget.fit(budget, listOf(quoted(objective))) { texts ->
             buildString {
@@ -118,8 +124,9 @@ internal class BriefWriter {
                 for (agent in roster) {
                     val skills = agent.skills.sorted().joinToString(", ").ifEmpty { "none listed" }
                     val description = agent.description.ifBlank { "no description" }
-                    line("- ${agent.name} (${agent.role}): $description Skills: $skills. Can run now: ${if (agent.canRun) "yes" else "no"}.")
+                    line("- ${agent.name} (${agent.role}): $description Skills: $skills.${canLine(agent)} Can run now: ${if (agent.canRun) "yes" else "no"}.")
                 }
+                codeLine?.let { line(it) }
                 line()
                 line("## Rules")
                 val limited = ObjectiveLimits.isLimited(maxTasks)
@@ -132,6 +139,7 @@ internal class BriefWriter {
                 }
                 line("- $ONE_TASK_RULE")
                 line("- $NO_THINKING_TASKS_RULE")
+                line("- ${PlanTexts.OWNER_FACTS_RULE}")
                 line("- Every task needs a unique short \"key\", a \"title\", self-contained \"instructions\" and concrete \"completion_criteria\".")
                 line("- Give each task the \"skills\" it needs, using the team's skill words where they fit. Name an \"assignee\" only when one agent is clearly right; otherwise leave it out and the best fit is chosen.")
                 line("- Do not assign tasks to yourself. Use \"depends_on\" (a list of keys) when a task needs another task's result; dependencies must not form a cycle.")
@@ -163,6 +171,8 @@ internal class BriefWriter {
         reviewResults: Boolean,
         budget: Int = UNLIMITED,
         notes: List<BriefNote> = emptyList(),
+        /** One line on which code can run here ([codeLine]); null: none. */
+        codeLine: String? = null,
     ): String =
         TextBudget.fit(budget, listOf(quoted(objective))) { texts ->
             buildString {
@@ -175,13 +185,15 @@ internal class BriefWriter {
                 // Only who can work now: a small model also gives tasks to an agent marked "cannot run".
                 val team = roster.filter { it.canRun }
                 if (team.isEmpty()) line("- Nobody else on the team can work right now.")
-                for (agent in team) line("- ${agent.name} (${agent.role}): ${agent.description.ifBlank { "no description" }}")
+                for (agent in team) line("- ${agent.name} (${agent.role}): ${agent.description.ifBlank { "no description" }}${canLine(agent)}")
+                codeLine?.let { line(it) }
                 line()
                 line("## Rules")
                 val most = if (ObjectiveLimits.isLimited(maxPlanTasks)) ", at most $maxPlanTasks" else ""
                 line("- Plan as FEW tasks as possible$most. A task is real work by one agent: it writes, looks something up or does something on the phone.")
                 line("- $ONE_TASK_RULE")
                 line("- $NO_THINKING_TASKS_RULE")
+                line("- ${PlanTexts.OWNER_FACTS_RULE}")
                 line("- \"instructions\" must be complete: the agent sees only its own task and the results of the tasks in its \"depends_on\".")
                 line("- \"assignee\" is one name from the team list, never yours. \"depends_on\" lists the keys of the tasks whose result a task needs.")
                 if (reviewResults) line("- \"needs_review\": true only where a mistake would matter to the owner; otherwise false. A review is extra work.")
@@ -201,6 +213,55 @@ internal class BriefWriter {
         val count = if (ObjectiveLimits.isLimited(maxTasks)) "with 1 to $maxTasks tasks" else "with at least 1 task"
         line("Answer again with ONE corrected JSON object in the same shape, $count, and nothing else.")
     }
+
+    /**
+     * The Director's one recovery call after [failed] failed for good ([why], the app's words or a provider's): the same
+     * plan answer, with at most [PlanTexts.MAX_REPLACEMENTS] tasks that do its work another way, or none. [done]: the
+     * titles of the completed tasks.
+     */
+    fun recover(
+        objective: TaskRecord,
+        failed: TaskRecord,
+        why: String,
+        done: List<String>,
+        roster: List<RosterEntry>,
+        directorName: String,
+        codeLine: String? = null,
+        budget: Int = UNLIMITED,
+    ): String =
+        TextBudget.fit(budget, listOf(quoted(objective), TextBudget.Piece(assignment(failed)), TextBudget.Piece(why.trim()))) { texts ->
+            buildString {
+                line(OrchestrationProtocol.PLAN)
+                line("You are $directorName, the Director. ${PlanTexts.RECOVER_INTRO}")
+                objectiveSection(texts[0])
+                line()
+                line(PlanTexts.H_FAILED)
+                line(DataBlock.frame(texts[1], "The failed task"))
+                line(DataBlock.frame(texts[2], PlanTexts.FAILED_LABEL))
+                if (done.isNotEmpty()) {
+                    line()
+                    line(PlanTexts.H_DONE)
+                    done.forEach { line("- \"${DataBlock.cleanLabel(it.take(PlanParser.MAX_TITLE))}\"") }
+                }
+                line()
+                line(H_TEAM)
+                val team = roster.filter { it.canRun }
+                if (team.isEmpty()) line("- Nobody else on the team can work right now.")
+                for (agent in team) line("- ${agent.name} (${agent.role}): ${agent.description.ifBlank { "no description" }}${canLine(agent)}")
+                codeLine?.let { line(it) }
+                line()
+                line("## Rules")
+                line("- ${PlanTexts.RECOVER_RULE}")
+                line("- ${PlanTexts.OWNER_FACTS_RULE}")
+                line()
+                line(H_ANSWER)
+                line("Answer with ONE JSON object and nothing else, in exactly this shape, or {\"tasks\": []} when it cannot be done:")
+                line("""{"tasks": [{"key": "r1", "title": "…", "instructions": "…", "completion_criteria": ["…"], "assignee": "agent name", "depends_on": [], "needs_review": false}]}""")
+            }
+        }
+
+    /** " Can: files, run code." for an agent whose tools do any of that; nothing otherwise. */
+    private fun canLine(agent: RosterEntry): String = if (agent.abilities.isEmpty()) "" else " Can: ${agent.abilities.joinToString(", ")}."
 
     fun work(brief: WorkBrief, budget: Int = UNLIMITED): String {
         val task = brief.task
@@ -238,6 +299,12 @@ internal class BriefWriter {
                         // A result that went on with its reviewer's open points: they go with it, so they are not taken as settled.
                         if (source.unaddressed != null) line(DataBlock.frame(next.next(), "$CHECKERS_NOTE_LABEL \"${source.task.title}\""))
                     }
+                }
+                if (brief.files.isNotEmpty()) {
+                    line()
+                    line(PlanTexts.H_FILES)
+                    line(PlanTexts.FILES_INTRO)
+                    brief.files.forEach { line(it) }
                 }
                 feedback?.let {
                     line()

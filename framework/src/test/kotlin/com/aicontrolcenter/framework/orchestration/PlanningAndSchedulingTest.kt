@@ -145,8 +145,12 @@ class PlanningAndSchedulingTest {
         val failed = team.objective(objective.id)
         assertEquals(TaskStatus.FAILED, failed.status)
         assertEquals("No task produced a usable result.", failed.error)
-        assertEquals("# Final\nAll done.", failed.result, "the Director's document is kept")
+        // The Director's document is kept, after the app's own block of what was not done (and why).
+        assertEquals(DoneBlock.HEADER + "\nNot done:\n- \"Research the subject\" failed: Researcher returned an empty answer." + DoneBlock.SEPARATOR + "# Final\nAll done.", failed.result)
         assertTrue(team.work(objective.id).single().error!!.contains("empty answer"))
+        // One recovery was asked for (the scripted Director found no other way); it is recorded, never asked again.
+        assertEquals(1, team.script.recoveries().size)
+        assertTrue(team.messages(objective.id).any { it.id == PlanningStep.recoveryId(team.work(objective.id).single().id) })
     }
 
     @Test

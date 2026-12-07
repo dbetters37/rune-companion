@@ -67,6 +67,8 @@ internal object PlanParser {
          * made by a model on this phone. Reviews do not count against it; they take task places as before.
          */
         maxPlanned: Int = maxTasks,
+        /** A recovery may answer with no task: it cannot be done another way ([PlanTexts.RECOVER_INTRO]). */
+        allowEmpty: Boolean = false,
     ): PlanReading {
         val root = JsonReply.firstObject(text) ?: return PlanReading.Invalid(listOf("The answer contained no JSON object."))
         val body = (root.field("plan") as? JsonObject)?.takeIf { root.field("tasks") == null } ?: root
@@ -76,6 +78,7 @@ internal object PlanParser {
         val most = minOf(maxTasks, maxPlanned).coerceAtLeast(1)
         if (rawTasks.size > most) return PlanReading.Invalid(listOf("The plan has ${rawTasks.size} tasks; at most $most are allowed. Combine or drop tasks."))
         val problems = ArrayList<String>()
+        if (rawTasks.isEmpty() && allowEmpty) return PlanReading.Valid(ObjectivePlan("", emptyList(), DEFAULT_FINAL_INSTRUCTIONS))
         if (rawTasks.isEmpty()) problems += "The plan has no tasks; it needs at least one."
 
         val tasks = ArrayList<PlannedTask>()

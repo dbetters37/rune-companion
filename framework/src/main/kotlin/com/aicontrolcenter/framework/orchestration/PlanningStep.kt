@@ -108,9 +108,8 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         ctx.journal.taskChanged(planning, "Planning started")
 
         val snapshot = ctx.directory.snapshot()
-        val roster = snapshot.agents.filter { it.profile.id != directorId }.map {
-            RosterEntry(it.profile.name, it.profile.kind.label, it.profile.description, it.profile.skills.toList(), it.availability.isReady)
-        }
+        val roster = roster(snapshot.agents, directorId)
+        val codeLine = codeLine(snapshot.agents, directorId)
         val reviewOn = objective.options?.reviewResults ?: true
         val notes = ctx.ownerNotes(planning.id).map { it.id.value to it.body }
         // A Director on a model on this phone plans from the short brief, without tools. No count of tasks for any model
@@ -120,8 +119,8 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         val planCap = limits.maxTasks
         val timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)
         val budget = ctx.steps.briefBudget(ready, tools = tools)
-        var prompt = if (onPhone) ctx.briefs.planOnPhone(planning, roster, ready.agent.name, planCap, reviewOn, budget, notes)
-        else ctx.briefs.plan(planning, roster, ready.agent.name, limits.maxTasks, reviewOn, budget, notes)
+        var prompt = if (onPhone) ctx.briefs.planOnPhone(planning, roster, ready.agent.name, planCap, reviewOn, budget, notes, codeLine)
+        else ctx.briefs.plan(planning, roster, ready.agent.name, limits.maxTasks, reviewOn, budget, notes, codeLine)
         var history = emptyList<ChatMessage>()
         var problems = emptyList<String>()
         var answered = false
@@ -202,6 +201,7 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
                 com.aicontrolcenter.core.agents.UnavailableReason.BLOCKED_BY_LOCAL_ONLY_MODE
         }
         val load = ctx.runtimes.loads().toMutableMap()
+        val overrides = ArrayList<String>()
         val idsByKey = plan.tasks.associate { it.key to ctx.ids.taskId() }
         val base = ctx.clock.now()
         val director = TaskRequester.Agent(directorId)
@@ -216,6 +216,7 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
             when (val selection = ctx.selector.forWork(TaskNeeds(planned.title, planned.instructions, planned.skills, planned.assignee), team, load, models = snapshot.modelsById)) {
                 is Selection.Chosen -> {
                     load[selection.agent.id] = (load[selection.agent.id] ?: 0) + 1
+                    selection.overrode?.let { overrides += it }
                     record.copy(assignee = selection.agent.id, statusDetail = "Assigned to ${selection.agent.name}: ${selection.why}.")
                 }
                 // Local-only mode keeps the team's models off: the task waits, unassigned, and its turn pauses the objective
@@ -243,6 +244,8 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
             updated
         } ?: return false
         works.forEach { ctx.journal.taskChanged(it, if (it.status == TaskStatus.FAILED) "Task could not be assigned" else "Task planned", if (it.status == TaskStatus.FAILED) Severity.WARNING else Severity.INFO) }
+        // The Director named an agent without the tools the task needs: the log says who took it instead.
+        overrides.forEach { ctx.journal.warn(stored.rootId, stored, ASSIGNEE_CHANGED, it, directorId) }
         val names = team.associate { it.profile.id to it.profile.name }
         val summary = buildString {
             append("Plan: ").append(plan.interpretation.ifBlank { stored.title })
@@ -278,8 +281,175 @@ internal class PlanningStep(private val ctx: OrchestrationContext) {
         append(plan.finalInstructions.trim())
     }
 
+    /** The team as the Director's briefs show it: everyone but the Director, with what each one's tools let it do. */
+    private fun roster(agents: List<com.aicontrolcenter.core.registry.AgentEntry>, directorId: AgentId): List<RosterEntry> =
+        agents.filter { it.profile.id != directorId }.map {
+            RosterEntry(it.profile.name, it.profile.kind.label, it.profile.description, it.profile.skills.toList(), it.availability.isReady, AgentSelector.abilities(registered(it.profile)))
+        }
+
+    /** [agent] with only the tools that are registered here (an id the app no longer has does nothing). */
+    private fun registered(agent: com.aicontrolcenter.core.agents.AgentProfile) =
+        agent.copy(toolIds = agent.toolIds.filterTo(LinkedHashSet()) { ctx.tools.byId(it) != null })
+
+    /**
+     * The planning brief's one line on which code can run here: JavaScript when an agent that can run now has the sandbox,
+     * Python/Node/shell when one has Termux and Termux says it is set up ([com.aicontrolcenter.framework.tools.ToolReadiness]).
+     */
+    private suspend fun codeLine(agents: List<com.aicontrolcenter.core.registry.AgentEntry>, directorId: AgentId): String {
+        val workers = agents.filter { it.profile.id != directorId && it.availability.isReady }.map { registered(it.profile) }
+        val jsTool = ctx.tools.byId(JS_ID)
+        val termuxTool = ctx.tools.byId(TERMUX_ID)
+        val js = jsTool != null && workers.any { JS_ID in it.toolIds }
+        val termux = termuxTool != null && workers.any { TERMUX_ID in it.toolIds } &&
+            ((termuxTool as? com.aicontrolcenter.framework.tools.ToolReadiness)?.readyHere() ?: true)
+        return PlanTexts.codeLine(js, termux, jsTool?.spec?.functionName ?: "scripts_run_js", termuxTool?.spec?.functionName ?: "termux_run")
+    }
+
+    /**
+     * The one recovery of [failed], a planned task that failed for good (rule: no recovery of a replacement that failed
+     * the same way, which the driver checks): the Director plans 0 to [PlanTexts.MAX_REPLACEMENTS] tasks in the plan's
+     * answer shape, which are stored in its place, and the tasks that waited for it wait for them instead. Its record (a
+     * message with an id of its own, [recoveryId]) is stored either way, so it is never asked twice; a daily limit pauses
+     * the objective instead, and it is asked again on resume.
+     */
+    suspend fun recover(rt: ObjectiveRuntime, failed: TaskRecord) {
+        val objective = ctx.tasks.get(rt.rootId)?.takeIf { it.status == TaskStatus.RUNNING } ?: return
+        val directorId = objective.assignee
+        val why = FinalDocument.whyNot(failed)
+        val ready = directorId?.let { ctx.prepareChecked(it) } as? Readiness.Ready
+        if (ready == null) return gaveUp(objective, failed, "the Director cannot plan now")
+        val settings = ctx.settings.get()
+        val limits = ctx.limits(objective, settings)
+        val reviewOn = objective.options?.reviewResults ?: true
+        val snapshot = ctx.directory.snapshot()
+        val tree = ctx.tasks.getTree(rt.rootId)
+        val done = SynthesisStep.plannedWork(tree).filter { it.status == TaskStatus.COMPLETED }.map { it.title }
+        val tools = StepRunner.offersTools(ready)
+        val prompt = ctx.briefs.recover(
+            objective, failed, failed.error ?: why, done, roster(snapshot.agents, ready.agent.id), ready.agent.name,
+            codeLine(snapshot.agents, ready.agent.id), ctx.steps.briefBudget(ready, tools = tools),
+        )
+        ctx.runtimes.started(ready.agent.id, objective.id)
+        val result = try {
+            ctx.steps.run(
+                ready, objective, objective.conversationId, prompt, json = true, limits = RunLimits(timeoutMs = ctx.taskTimeoutMs(ready, limits, settings)),
+                label = "Task: Recovery · ${failed.title}", purpose = "a failed task and the team roster",
+                screens = objective.options?.screenActionsAllowed ?: true, tools = tools,
+            )
+        } finally {
+            ctx.runtimes.ended(ready.agent.id, objective.id)
+        }
+        ctx.account(rt, objective.id) { it.copy(usage = it.usage + result.usage) }
+        val trouble = Trouble.of(result)
+        if (trouble is Trouble.DailyLimit) {
+            ctx.pauseForDailyLimit(rt, trouble.sentence)
+            return
+        }
+        if (!result.ok) return gaveUp(objective, failed, "the Director could not plan it: ${(result.failure ?: "no answer").trimEnd('.')}")
+        val plan = when (val reading = PlanParser.read(result.text, limits.maxTasks, reviewOn, maxPlanned = PlanTexts.MAX_REPLACEMENTS, allowEmpty = true)) {
+            is PlanReading.Valid -> reading.plan
+            is PlanReading.Invalid -> return gaveUp(objective, failed, "the Director's answer could not be used")
+        }
+        if (plan.tasks.isEmpty()) return gaveUp(objective, failed, "the Director found no other way")
+        storeReplacements(rt, failed, plan, reviewOn)
+    }
+
+    /** Stores [plan]'s tasks in [failed]'s place (ids [replacementId]), re-points the tasks that waited for it, and records it. */
+    private suspend fun storeReplacements(rt: ObjectiveRuntime, failed: TaskRecord, plan: ObjectivePlan, reviewOn: Boolean) {
+        val snapshot = ctx.directory.snapshot()
+        val load = ctx.runtimes.loads().toMutableMap()
+        val idsByKey = plan.tasks.mapIndexed { i, task -> task.key to replacementId(failed.id, i + 1) }.toMap()
+        val base = ctx.clock.now()
+        val replacements = plan.tasks.mapIndexed { index, planned ->
+            val at = base + index
+            val record = TaskRecord(
+                id = idsByKey.getValue(planned.key), rootId = failed.rootId, parentId = failed.rootId, kind = TaskKind.WORK,
+                title = planned.title, instructions = planned.instructions, completionCriteria = planned.completionCriteria,
+                requestedBy = failed.requestedBy, status = TaskStatus.QUEUED,
+                dependsOn = failed.dependsOn + planned.dependsOn.map { idsByKey.getValue(it) }, order = failed.order,
+                needsReview = planned.needsReview && reviewOn, createdAt = at, updatedAt = at,
+            )
+            when (val selection = ctx.selector.forWork(TaskNeeds(planned.title, planned.instructions, planned.skills, planned.assignee), snapshot.agents, load, models = snapshot.modelsById)) {
+                is Selection.Chosen -> {
+                    load[selection.agent.id] = (load[selection.agent.id] ?: 0) + 1
+                    record.copy(assignee = selection.agent.id, statusDetail = "Replaces \"${failed.title}\". Assigned to ${selection.agent.name}: ${selection.why}.")
+                }
+                is Selection.NoneSuitable -> record.copy(
+                    status = TaskStatus.FAILED, error = "No suitable agent: ${selection.reason}.", statusDetail = "No suitable agent: ${selection.reason}.", finishedAt = at,
+                )
+            }
+        }
+        val ids = replacements.map { it.id }
+        val names = snapshot.agents.associate { it.profile.id to it.profile.name }
+        val stored = rt.lock.withLockNonCancellable {
+            val objective = ctx.tasks.get(failed.rootId)?.takeIf { it.status == TaskStatus.RUNNING } ?: return@withLockNonCancellable null
+            // The tasks that waited for the failed one wait for its replacements instead.
+            val repointed = ctx.tasks.getTree(failed.rootId).filter { failed.id in it.dependsOn && !it.status.isFinished }
+                .map { t -> t.copy(dependsOn = t.dependsOn.flatMap { if (it == failed.id) ids else listOf(it) }.distinct(), updatedAt = base) }
+            ctx.tasks.upsertAll(replacements + repointed)
+            objective
+        } ?: return
+        replacements.forEach { ctx.journal.taskChanged(it, if (it.status == TaskStatus.FAILED) "Task could not be assigned" else "Task planned", if (it.status == TaskStatus.FAILED) Severity.WARNING else Severity.INFO) }
+        val body = buildString {
+            append("\"").append(failed.title).append("\" ").append(FinalDocument.whyNot(failed).trimEnd('.')).append(". Done another way instead:")
+            replacements.forEachIndexed { i, t -> append("\n${i + 1}. ${t.title} → ").append(t.assignee?.let { names[it] } ?: "nobody (${t.error})") }
+        }
+        record(stored, failed, body)
+    }
+
+    /** Records, with no model call, that [failed] (a replacement) is not tried another way: it failed the same way as the task it replaced. */
+    suspend fun notAgain(objective: TaskRecord, failed: TaskRecord) = gaveUp(objective, failed, "it failed the same way as the task it replaced")
+
+    /** Records that [failed] is not done another way, and [why]. */
+    private suspend fun gaveUp(objective: TaskRecord, failed: TaskRecord, why: String) =
+        record(objective, failed, "\"${failed.title}\" ${FinalDocument.whyNot(failed).trimEnd('.')}. Not tried another way: $why.")
+
+    private suspend fun record(objective: TaskRecord, failed: TaskRecord, body: String) {
+        val from = objective.assignee?.let { Participant.Agent(it) } ?: Participant.System
+        ctx.journal.send(objective.rootId, objective, from, Participant.Owner, MessageType.STATUS, StoredText.capChars(body, StoredText.MAX_REASON_CHARS), id = recoveryId(failed.id))
+        ctx.journal.taskChanged(failed, RECOVERY_ENTRY)
+    }
+
     companion object {
         const val PLANNING_ROUNDS = 2
+
+        /** Logged when the plan named an agent without the tools its task needs. */
+        const val ASSIGNEE_CHANGED = "Assignee changed"
+
+        /** Logged on a failed task once its recovery is decided. */
+        const val RECOVERY_ENTRY = "Recovery decided"
+
+        private val JS_ID = com.aicontrolcenter.core.ToolId("scripts.run_js")
+        private val TERMUX_ID = com.aicontrolcenter.core.ToolId("termux.run")
+
+        /** The record of [failed]'s recovery: one per failed task, which the message store keeps once. */
+        fun recoveryId(failed: com.aicontrolcenter.core.TaskId) = com.aicontrolcenter.core.MessageId("${failed.value}_recovery")
+
+        /** The [n]th replacement of [failed]: its id names the task it replaces ([replaced]). */
+        fun replacementId(failed: com.aicontrolcenter.core.TaskId, n: Int) = com.aicontrolcenter.core.TaskId("${failed.value}_r$n")
+
+        /** The task [id] replaces, when it is a replacement. */
+        fun replaced(id: com.aicontrolcenter.core.TaskId): com.aicontrolcenter.core.TaskId? =
+            REPLACEMENT.matchEntire(id.value)?.groupValues?.get(1)?.let { com.aicontrolcenter.core.TaskId(it) }
+
+        private val REPLACEMENT = Regex("^(.+)_r\\d+$")
+
+        /**
+         * Whether [failed] may be done another way: it failed at the work itself (an empty or cut-off answer, a run that
+         * went round in circles, the same failure again and again). Not when it ran out of time, the Director already
+         * decided against it, its model or provider could not answer (a replacement on the same team would meet the
+         * same), the owner stopped it, nobody could take it, or an error inside the app stopped it.
+         */
+        fun recoverable(failed: TaskRecord): Boolean {
+            if (failed.status != TaskStatus.FAILED) return false
+            val error = failed.error ?: return false
+            return NOT_RECOVERABLE.none { error.contains(it, ignoreCase = true) }
+        }
+
+        private val NOT_RECOVERABLE = listOf(
+            "The Director decided", " could not work: ", "An error inside the app", "No agent could take", "No suitable agent",
+            "The run was stopped", "stopped by the owner", "reached its limit", "ran out of time",
+        )
 
         /** The log entry of an objective done as one task because its on-phone Director wrote no usable plan. */
         const val ONE_TASK_PLAN = "Done as one task"

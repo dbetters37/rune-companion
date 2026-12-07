@@ -348,7 +348,7 @@ class KnowledgeRoundsTest {
         val orchestrator = team.orchestrator(backgroundScope, tasks = WorkingNotes(team.tasks, team.world.memory))
         val objective = orchestrator.startObjective("Research note apps", ObjectiveOptions(saveKnowledge = true))
         team.settle()
-        assertEquals("Completed: 1 of 2 tasks produced results.", team.objective(objective.id).statusDetail)
+        assertEquals("Partly done: 1 of 2 tasks completed.", team.objective(objective.id).statusDetail)
         val first = team.summaries().single()
         assertTrue(first.content.endsWith("# Final v1"), first.content)
         assertEquals(2, team.promoted().size)
@@ -462,7 +462,7 @@ class KnowledgeRoundsTest {
         val orchestrator = team.orchestrator(backgroundScope, tasks = WorkingNotes(team.tasks, team.world.memory), memory = HangingUpdate(team.world.memory))
         val objective = orchestrator.startObjective("Research note apps", ObjectiveOptions(saveKnowledge = true))
         team.alive(1)
-        assertEquals("Completed: 1 of 2 tasks produced results.", team.objective(objective.id).statusDetail)
+        assertEquals("Partly done: 1 of 2 tasks completed.", team.objective(objective.id).statusDetail)
         allow()
         orchestrator.retryTask(team.byTitle(objective.id, "Write notes").id)
         team.alive(20)
@@ -493,7 +493,7 @@ class KnowledgeRoundsTest {
         val orchestrator = team.orchestrator(backgroundScope, memory = memory)
         val objective = orchestrator.startObjective("Research note apps", ObjectiveOptions(saveKnowledge = true))
         team.alive(20)
-        assertEquals("Completed: 1 of 2 tasks produced results. Knowledge was not saved: saving it reached its time limit.", team.objective(objective.id).statusDetail)
+        assertEquals("Partly done: 1 of 2 tasks completed. Knowledge was not saved: saving it reached its time limit.", team.objective(objective.id).statusDetail)
         allow()
         orchestrator.retryTask(team.byTitle(objective.id, "Write notes").id)
         team.alive(20)
@@ -625,7 +625,7 @@ class KnowledgeRoundsTest {
         val first = orchestrator(app)
         val objective = first.startObjective("Research note apps")
         team.settle()
-        assertEquals("Completed: 1 of 2 tasks produced results.", team.objective(objective.id).statusDetail)
+        assertEquals("Partly done: 1 of 2 tasks completed.", team.objective(objective.id).statusDetail)
         assertEquals(1, team.ends(objective.id))
         allow()
         app.launch { first.retryTask(team.byTitle(objective.id, "Write notes").id) }
@@ -745,7 +745,7 @@ class KnowledgeRoundsTest {
         var app = app()
         val objective = orchestrator(app).startObjective("Research note apps", ObjectiveOptions(saveKnowledge = true))
         team.alive(1)
-        assertEquals("Completed: 1 of 2 tasks produced results.", team.objective(objective.id).statusDetail)
+        assertEquals("Partly done: 1 of 2 tasks completed.", team.objective(objective.id).statusDetail)
         app.cancel()
         app = app()
         val second = orchestrator(app)
@@ -842,7 +842,7 @@ class KnowledgeRoundsTest {
         team.alive(20)
         val id = team.summaryId()
         assertEquals(
-            "Completed: 1 of 2 tasks produced results. ${ObjectiveDriver.PARTLY_SAVED}: the team's task memories were kept, but the summary in the Director's own memory " +
+            "Partly done: 1 of 2 tasks completed. ${ObjectiveDriver.PARTLY_SAVED}: the team's task memories were kept, but the summary in the Director's own memory " +
                 "(memory $id) was not updated to this result: saving it reached its time limit.",
             team.objective(objective.id).statusDetail,
         )
