@@ -1,0 +1,224 @@
+package com.aicontrolcenter.framework.orchestration
+
+import com.aicontrolcenter.core.TaskId
+import com.aicontrolcenter.core.ToolId
+import com.aicontrolcenter.core.agents.AgentKind
+import com.aicontrolcenter.core.llm.ToolCallRequest
+import com.aicontrolcenter.core.tasks.TaskKind
+import com.aicontrolcenter.core.tasks.TaskRecord
+import com.aicontrolcenter.core.tasks.TaskRequester
+import com.aicontrolcenter.core.tasks.TaskStatus
+import com.aicontrolcenter.core.tools.ToolOutcome
+import com.aicontrolcenter.framework.operator.OperatorFixture
+import com.aicontrolcenter.framework.tools.ToolCallEnd
+import com.aicontrolcenter.framework.tools.ToolExecution
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * "Objectives that finish honestly", the parts with no model: the change ledger, the proof check's reading of names and
+ * claims, the app's Done / Not done block, which tasks get a recovery, the tool-aware selection and the plan texts.
+ */
+class HonestFinishUnitTest {
+    private val ops = OperatorFixture()
+
+    private fun exec(tool: String, vararg args: Pair<String, Any>, ok: Boolean = true, data: JsonObject? = null, end: ToolCallEnd = if (ok) ToolCallEnd.OK else ToolCallEnd.FAILED) =
+        ToolExecution(
+            ToolCallRequest("c", tool.replace('.', '_'), JsonObject(args.associate { (k, v) -> k to if (v is List<*>) JsonArray(v.map { JsonPrimitive(it as String) }) else JsonPrimitive(v as String) })),
+            ops.tools.getValue(tool).spec, ToolOutcome(ok, if (ok) "Done." else "Error: no such file\nmore", data), end, 1,
+        )
+
+    private fun task(title: String, criteria: List<String> = emptyList(), status: TaskStatus = TaskStatus.RUNNING, error: String? = null, result: String? = null, instructions: String = "Do: $title") =
+        TaskRecord(
+            id = TaskId("tsk_" + title.hashCode().toUInt()), rootId = TaskId("obj"), parentId = TaskId("obj"), kind = TaskKind.WORK, title = title,
+            instructions = instructions, completionCriteria = criteria, requestedBy = TaskRequester.Owner, status = status, error = error, result = result,
+            createdAt = 1, updatedAt = 1,
+        )
+
+    // --- the change ledger ---
+
+    @Test
+    fun `the ledger records writes, edits, moves, trashes and runs from the tool calls, and nothing a refused call did`() {
+        val ledger = ChangeLedger("t")
+        ledger.record(exec("workspace.write", "path" to "./notes.md", "content" to "x"), 1)
+        ledger.record(exec("workspace.write", "path" to "draft.md", "content" to "x"), 2)
+        ledger.record(exec("workspace.move", "from" to "draft.md", "to" to "final.md"), 3)
+        ledger.record(exec("workspace.write", "path" to "old.txt", "content" to "x"), 4)
+        ledger.record(exec("workspace.trash", "paths" to listOf("old.txt")), 5)
+        ledger.record(exec("workspace.write", "path" to "denied.md", "content" to "x", ok = false, end = ToolCallEnd.DENIED), 6)
+        ledger.record(exec("workspace.list"), 7)
+        assertEquals(listOf("notes.md", "final.md"), ledger.changedFiles())
+        assertEquals(setOf("draft.md", "old.txt"), ledger.removed())
+        assertTrue(ledger.wrote("notes.md") && !ledger.wrote("denied.md"))
+        assertEquals(5, ledger.entries.size, "the listing and the refused call are not recorded")
+        assertEquals("files: notes.md, final.md", ledger.summary())
+    }
+
+    @Test
+    fun `a code run counts only when it worked and came after the last change to a code file`() {
+        val ledger = ChangeLedger("t")
+        assertFalse(ledger.ranAfterLastChange())
+        ledger.record(exec("workspace.write", "path" to "count.js", "content" to "1"), 1)
+        ledger.record(exec("scripts.run_js", "code" to "1"), 2)
+        assertTrue(ledger.ranAfterLastChange())
+        ledger.record(exec("workspace.replace_text", "path" to "count.js", "find" to "1", "replace" to "2"), 3)
+        assertFalse(ledger.ranAfterLastChange(), "changed after it ran")
+        ledger.record(exec("termux.run", "command" to "python x.py", data = JsonObject(mapOf("exitCode" to JsonPrimitive(1)))), 4)
+        assertFalse(ledger.ranAfterLastChange(), "an exit code other than 0 is not a clean run")
+        assertEquals("exit code 1", ledger.runs.last().error)
+        ledger.record(exec("termux.run", "command" to "python x.py", data = JsonObject(mapOf("exitCode" to JsonPrimitive(0)))), 5)
+        assertTrue(ledger.ranAfterLastChange())
+        assertEquals("files: count.js; ran code 3 times (last run OK)", ledger.summary())
+    }
+
+    // --- the proof check ---
+
+    @Test
+    fun `the proof check reads file names from the criteria and from what the result says it saved, not from denials`() {
+        assertEquals(setOf("notes/todo.md", "plan.txt"), ProofCheck.namedFiles("Save notes/todo.md and plan.txt; see https://x.org/a.html"))
+        assertEquals(setOf("list.md"), ProofCheck.claimedFiles("I saved the list as list.md. I could not create other.md. I read input.csv."))
+        assertTrue(WorkNeeds.files("Save the list") && WorkNeeds.files("Put it in a.md") && !WorkNeeds.files("Compare the apps"))
+        assertTrue(WorkNeeds.code("Write a Python script that counts words") && WorkNeeds.code("Fix count.py") && !WorkNeeds.code("Write a poem"))
+    }
+
+    @Test
+    fun `a named or claimed file that is missing or empty is a problem, one this task trashed is not`() = runBlocking {
+        val ledger = ChangeLedger("t")
+        ledger.record(exec("workspace.trash", "paths" to listOf("gone.md")), 1)
+        val states = mapOf("here.md" to FileState.PRESENT, "empty.md" to FileState.EMPTY)
+        val t = task("Files", criteria = listOf("here.md, empty.md and absent.md exist", "gone.md is removed"))
+        val problems = ProofCheck.missing(t, "Saved here.md.", ledger, canRunCode = false) { states[it] ?: FileState.MISSING }
+        assertEquals(listOf("\"empty.md\" is empty.", "\"absent.md\" does not exist."), problems)
+        // When the app cannot look, a claimed file must be in the task's own record.
+        val blind = ProofCheck.missing(task("Blind"), "I saved report.md.", ledger, canRunCode = false) { FileState.UNKNOWN }
+        assertEquals(listOf("\"report.md\" was not saved by this task."), blind)
+    }
+
+    @Test
+    fun `code work by an agent that can run code must have run cleanly after its last change`() = runBlocking {
+        val code = task("Write a script that counts words", instructions = "Write count.js and run it.")
+        val ledger = ChangeLedger("t")
+        val present: suspend (String) -> FileState = { FileState.PRESENT }
+        assertEquals(listOf("No code was run."), ProofCheck.missing(code, "Done.", ledger, canRunCode = true, probe = present))
+        assertEquals(emptyList(), ProofCheck.missing(code, "Done.", ledger, canRunCode = false, probe = present), "no follow-up an agent cannot act on")
+        ledger.record(exec("workspace.write", "path" to "count.js", "content" to "1"), 1)
+        ledger.record(exec("scripts.run_js", "code" to "1"), 2)
+        ledger.record(exec("workspace.write", "path" to "count.js", "content" to "2"), 3)
+        assertEquals(listOf("\"count.js\" changed after the code last ran; run it again."), ProofCheck.missing(code, "Done.", ledger, true, present))
+        ledger.record(exec("scripts.run_js", "code" to "1"), 4)
+        assertEquals(emptyList(), ProofCheck.missing(code, "Done.", ledger, true, present))
+        assertEquals("its code was not run: this agent cannot run code.", ProofCheck.unrunCode(ledger, canRunCode = false))
+    }
+
+    @Test
+    fun `the follow-up says what is missing once, and a result used unverified says so where the app can read it back`() {
+        val brief = ProofCheck.followUp(listOf("\"a.md\" does not exist."))
+        assertEquals(OrchestrationProtocol.TASK, OrchestrationProtocol.markerIn(brief))
+        assertTrue("- \"a.md\" does not exist." in brief && "Do it now with your tools" in brief, brief)
+        val marked = ProofCheck.marked("Saved a.md.", listOf("\"a.md\" does not exist."))
+        assertEquals("Saved a.md.\n\n[${ProofCheck.NOT_VERIFIED} \"a.md\" does not exist.]", marked)
+        assertEquals("\"a.md\" does not exist.", ProofCheck.notVerified(task("x", result = marked, status = TaskStatus.COMPLETED)))
+        assertNull(ProofCheck.notVerified(task("x", result = "Fine.", status = TaskStatus.COMPLETED)))
+    }
+
+    // --- the Done / Not done block ---
+
+    @Test
+    fun `the app's block lists what was done with its facts and what was not with why, and is empty when all went well`() {
+        val ledger = ChangeLedger("Save")
+        ledger.record(exec("workspace.write", "path" to "list.md", "content" to "x"), 1)
+        val saved = task("Save the list", status = TaskStatus.COMPLETED, result = "Saved.")
+        val unverified = task("Write the plan", status = TaskStatus.COMPLETED, result = ProofCheck.marked("Wrote plan.md.", listOf("\"plan.md\" does not exist.")))
+        val failed = task("Find apps", status = TaskStatus.FAILED, error = "Researcher returned an empty answer.")
+        val again = task("Find apps another way", status = TaskStatus.COMPLETED, result = "Found.")
+        val block = DoneBlock.render(listOf(saved, unverified, failed, again), { if (it.id == saved.id) ledger else null }, mapOf(failed.id.value to listOf(again)))
+        assertEquals(
+            listOf(
+                DoneBlock.HEADER,
+                "Done:",
+                "- \"Save the list\": files: list.md",
+                "- \"Write the plan\". Not verified: \"plan.md\" does not exist.",
+                "- \"Find apps another way\"",
+                "Not done:",
+                "- \"Find apps\" failed: Researcher returned an empty answer; replaced by \"Find apps another way\".",
+            ),
+            block.lines(),
+        )
+        assertEquals("", DoneBlock.render(listOf(task("a", status = TaskStatus.COMPLETED, result = "ok")), { null }, emptyMap()))
+    }
+
+    // --- recovery ---
+
+    @Test
+    fun `only a task that failed at the work itself is done another way`() {
+        assertTrue(PlanningStep.recoverable(task("a", status = TaskStatus.FAILED, error = "Researcher returned an empty answer.")))
+        assertTrue(PlanningStep.recoverable(task("a", status = TaskStatus.FAILED, error = "The answer was cut off.")))
+        for (error in listOf(
+            "The Director decided not to use it: wrong.", "Writer could not work: refused.", "An error inside the app stopped this task (X).",
+            "No agent could take this task: none.", "The run was stopped.",
+        )) assertFalse(PlanningStep.recoverable(task("a", status = TaskStatus.FAILED, error = error)), error)
+        assertFalse(PlanningStep.recoverable(task("a", status = TaskStatus.TIMED_OUT, error = "The task ran out of time.")))
+        assertFalse(PlanningStep.recoverable(task("a", status = TaskStatus.CANCELLED, error = "Cancelled by the owner.")))
+        assertEquals(TaskId("t1"), PlanningStep.replaced(PlanningStep.replacementId(TaskId("t1"), 2)))
+        assertNull(PlanningStep.replaced(TaskId("t1")))
+    }
+
+    @Test
+    fun `a recovery answer may plan no task, a plan may not`() {
+        val empty = """{"tasks": []}"""
+        assertIs<PlanReading.Invalid>(PlanParser.read(empty, 10, true))
+        val valid = assertIs<PlanReading.Valid>(PlanParser.read(empty, 10, true, maxPlanned = PlanTexts.MAX_REPLACEMENTS, allowEmpty = true))
+        assertTrue(valid.plan.tasks.isEmpty())
+    }
+
+    // --- tool-aware selection and the plan texts ---
+
+    private fun withTools(name: String, vararg tools: String) =
+        TaskSamples.entry(name, skills = setOf("writing", "research")).let { it.copy(profile = it.profile.copy(toolIds = tools.map(::ToolId).toSet())) }
+
+    @Test
+    fun `file work goes only to an agent with file tools, code work only to one that runs code, and the plan's pick is overridden with a reason`() {
+        val selector = AgentSelector()
+        val writer = withTools("Writer")
+        val filer = withTools("Filer", "workspace.write", "workspace.list")
+        val coder = withTools("Coder", "workspace.write", "scripts.run_js")
+        val shell = withTools("Sheller", "workspace.write", "scripts.run_shell")
+        val team = listOf(TaskSamples.entry("Director", AgentKind.DIRECTOR, director = true), writer, filer, coder, shell)
+
+        val file = assertIs<Selection.Chosen>(selector.forWork(TaskNeeds("Save the list as list.md", "Write it and save it.", named = "Writer"), team, emptyMap()))
+        assertTrue(file.agent.name in setOf("Filer", "Coder", "Sheller"), file.agent.name)
+        assertTrue(file.overrode!!.startsWith("The plan named Writer for \"Save the list as list.md\""), file.overrode)
+        assertTrue(file.why.endsWith("it can save files"), file.why)
+
+        val code = assertIs<Selection.Chosen>(selector.forWork(TaskNeeds("Write a script that counts words", "Write count.py, run it, save it."), team, emptyMap()))
+        assertEquals("Coder", code.agent.name, "the app's own shell is not a place for agent code")
+
+        val plain = assertIs<Selection.Chosen>(selector.forWork(TaskNeeds("Write a poem", "Four lines.", named = "Writer"), team, emptyMap()))
+        assertEquals("Writer", plain.agent.name)
+        assertNull(plain.overrode)
+
+        // Nobody can save files: the work still goes to someone, as before.
+        val nobody = assertIs<Selection.Chosen>(selector.forWork(TaskNeeds("Save the list", "Save it."), listOf(writer), emptyMap()))
+        assertEquals("Writer", nobody.agent.name)
+
+        assertEquals(listOf("files", "run code"), AgentSelector.abilities(coder.profile))
+        assertEquals(emptyList(), AgentSelector.abilities(shell.profile).filter { it == "run code" })
+    }
+
+    @Test
+    fun `the code line says which code can run, from what is set up`() {
+        assertEquals("Nobody on the team can run code.", PlanTexts.codeLine(js = false, termux = false))
+        val js = PlanTexts.codeLine(js = true, termux = false)
+        assertTrue(js.startsWith("Code runs only as JavaScript (scripts_run_js), not Python, Node or shell."), js)
+        assertTrue("Termux" in PlanTexts.codeLine(js = true, termux = true) && "Python" in PlanTexts.codeLine(js = false, termux = true))
+        assertTrue("\"4 friends\" stays \"4 friends\"" in PlanTexts.OWNER_FACTS_RULE)
+    }
+}

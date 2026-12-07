@@ -19,8 +19,11 @@ internal data class TaskNeeds(
 )
 
 internal sealed interface Selection {
-    /** [modelId]: the model the agent would run on now. */
-    data class Chosen(val agent: AgentProfile, val why: String, val modelId: ModelId? = null) : Selection
+    /**
+     * [modelId]: the model the agent would run on now. [overrode]: the plan named another agent, which lacks the tools the
+     * task needs; a sentence for the log.
+     */
+    data class Chosen(val agent: AgentProfile, val why: String, val modelId: ModelId? = null, val overrode: String? = null) : Selection
 
     /** [reason] is a sentence the Director's synthesis can repeat. */
     data class NoneSuitable(val reason: String) : Selection
@@ -49,6 +52,9 @@ internal sealed interface Selection {
  *    parts) are left out unless nobody else can run; a later round keeps the earlier round's
  *    reviewer when it can run; a reviewer on another model than the author's gets 1.0 more.
  *  - Ties go to the name in alphabetical order, then the id.
+ *  - Tools first (bench runs 1, 2, 5): work with files goes only to an agent that can write files, code work only to one
+ *    that can run code apart from this app's data ([WorkNeeds], [ChangeLedger.CODE_RUNNERS]), when the team has one. A
+ *    named assignee without those tools is passed over, and [Selection.Chosen.overrode] says so for the log.
  */
 internal class AgentSelector {
 
@@ -60,19 +66,25 @@ internal class AgentSelector {
         exclude: Set<AgentId> = emptySet(),
         models: Map<ModelId, ModelDescriptor> = emptyMap(),
     ): Selection {
+        val text = "${needs.title}\n${needs.instructions}"
+        val tooled = toolFilter(text, team.filter { it.availability is AgentAvailability.Ready && it.profile.id !in exclude })
         needs.named?.let { name ->
             val waiting = team.firstOrNull {
                 it.profile.id !in exclude && !it.isDirector() && it.profile.name.trim().equals(name.trim(), ignoreCase = true) &&
-                    (it.availability as? AgentAvailability.Unavailable)?.reason?.isTransient == true
+                    (it.availability as? AgentAvailability.Unavailable)?.reason?.isTransient == true && tooled.fits(it)
             }
             if (waiting != null) return Selection.Chosen(waiting.profile, "the plan named ${waiting.profile.name}, which waits for its provider")
         }
-        val ready = team.filter { it.availability is AgentAvailability.Ready && it.profile.id !in exclude }
-        if (ready.isEmpty()) return Selection.NoneSuitable(noOneCanRun(team))
+        val all = team.filter { it.availability is AgentAvailability.Ready && it.profile.id !in exclude }
+        if (all.isEmpty()) return Selection.NoneSuitable(noOneCanRun(team))
+        val ready = all.filter { tooled.fits(it) }
         val nonDirector = ready.filter { !it.isDirector() }
+        var overrode: String? = null
         needs.named?.let { name ->
-            val named = ready.firstOrNull { it.profile.name.trim().equals(name.trim(), ignoreCase = true) }
-            if (named != null && (!named.isDirector() || nonDirector.isEmpty())) {
+            val named = all.firstOrNull { it.profile.name.trim().equals(name.trim(), ignoreCase = true) }
+            if (named != null && !tooled.fits(named)) {
+                overrode = "The plan named ${named.profile.name} for \"${needs.title}\", which ${tooled.lacks}; another agent takes it."
+            } else if (named != null && (!named.isDirector() || nonDirector.isEmpty())) {
                 return Selection.Chosen(named.profile, "the plan named ${named.profile.name}", named.modelId())
             }
         }
@@ -81,7 +93,47 @@ internal class AgentSelector {
             nonDirector.filter { it.profile.kind == AgentKind.REVIEWER },
             ready.filter { it.isDirector() },
         )
-        return choose(tiers, needs, load, models)
+        val chosen = choose(tiers, needs, load, models)
+        return if (chosen is Selection.Chosen && tooled.wanted != null) {
+            chosen.copy(why = "${chosen.why}; it ${tooled.wanted}", overrode = overrode)
+        } else chosen
+    }
+
+    /**
+     * Which agents have the tools [text] calls for: file tools for work with files, a code runner for code work. When
+     * nobody on the team ([ready]) has them, every agent fits (the proof check then says what could not be done).
+     */
+    private fun toolFilter(text: String, ready: List<AgentEntry>): ToolFit {
+        val files = WorkNeeds.files(text)
+        val code = WorkNeeds.code(text)
+        // The strictest need someone on the team can meet: both, else code alone, else files alone, else none.
+        return listOf(ToolFit(files, code), ToolFit(false, code), ToolFit(files, false))
+            .firstOrNull { fit -> fit.wanted != null && ready.any { fit.fits(it) } } ?: ToolFit.ANY
+    }
+
+    /** What a task needs of its agent's tools: [files] to write files, [code] to run code. */
+    private class ToolFit(val files: Boolean, val code: Boolean) {
+        fun fits(entry: AgentEntry) = (!files || canWriteFiles(entry.profile)) && (!code || canRunCode(entry.profile))
+
+        val lacks: String
+            get() = when {
+                files && code -> "cannot save files and run code"
+                code -> "cannot run code"
+                else -> "cannot save files"
+            }
+
+        /** What the chosen agent can do that the task needs; null when it needs nothing in particular. */
+        val wanted: String?
+            get() = when {
+                files && code -> "can save files and run code"
+                code -> "can run code"
+                files -> "can save files"
+                else -> null
+            }
+
+        companion object {
+            val ANY = ToolFit(false, false)
+        }
     }
 
     /**
@@ -173,6 +225,20 @@ internal class AgentSelector {
         if (team.isEmpty()) "there are no agents on the team" else "no agent on the team can run right now"
 
     internal companion object {
+        /** The agent can create or change files: in the workspace or in the owner's shared folders. */
+        fun canWriteFiles(agent: AgentProfile): Boolean = agent.toolIds.any { it.value in ChangeLedger.FILE_WRITERS }
+
+        /** The agent can run code apart from this app's private data ([ChangeLedger.CODE_RUNNERS]); never the app's own shell. */
+        fun canRunCode(agent: AgentProfile): Boolean = agent.toolIds.any { it.value in ChangeLedger.CODE_RUNNERS }
+
+        /** What an agent's tools let it do, in a few words for the Director's team list ("files, run code, web, phone"); empty: none of these. */
+        fun abilities(agent: AgentProfile): List<String> = buildList {
+            if (canWriteFiles(agent)) add("files")
+            if (canRunCode(agent)) add("run code")
+            if (agent.toolIds.any { it.value.startsWith("web.") }) add("web")
+            if (agent.toolIds.any { it.value.startsWith("screen.") || (it.value.startsWith("apps.") && it.value != "apps.list") }) add("phone")
+        }
+
         const val SKILL_WEIGHT = 3.0
         const val LOAD_PENALTY = 0.75
 

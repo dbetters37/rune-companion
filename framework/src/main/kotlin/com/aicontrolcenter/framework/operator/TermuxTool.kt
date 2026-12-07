@@ -22,7 +22,10 @@ internal class TermuxRun(private val d: OperatorToolDependencies) : OperatorTool
         stringProp("command", "The command, e.g. \"python3 --version\".")
         intProp("timeout_ms", "How long to wait for the result. Default 30000.", 1_000, 55_000)
     },
-) {
+), com.aicontrolcenter.framework.tools.ToolReadiness {
+    /** Termux is installed and this app may run commands in it (read by the planning brief). */
+    override suspend fun readyHere(): Boolean = d.termux.availability() == TermuxAvailability.READY
+
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
         val args = Args(arguments)
         val command = args.text("command", 8_000)!!

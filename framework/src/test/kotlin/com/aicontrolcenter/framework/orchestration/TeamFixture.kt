@@ -60,6 +60,8 @@ class TeamScript {
     var lookup: suspend (Seen) -> ScriptStep = { ScriptStep.Reply("""{"checks": []}""") }
     /** The reviewer's fact-check pass over a result that states facts; by default it finds no error. */
     var factCheck: suspend (Seen) -> ScriptStep = { ScriptStep.Reply(verdict("approved", "No factual error found.")) }
+    /** The Director's recovery of a task that failed for good (a plan-shaped answer); by default it finds no other way. */
+    var recover: suspend (Seen) -> ScriptStep = { ScriptStep.Reply("""{"tasks": []}""") }
     private var planAttempts = 0
 
     val client = ScriptedLlmClient { request, _ ->
@@ -69,7 +71,7 @@ class TeamScript {
         val s = Seen(agent, OrchestrationProtocol.markerIn(brief), brief, request)
         seen += s
         when (s.marker) {
-            OrchestrationProtocol.PLAN -> plan(s, planAttempts++)
+            OrchestrationProtocol.PLAN -> if (isRecovery(s)) recover(s) else plan(s, planAttempts++)
             OrchestrationProtocol.TASK -> work(s)
             OrchestrationProtocol.REVIEW -> review(s)
             OrchestrationProtocol.ARBITRATE -> arbitrate(s)
@@ -82,7 +84,12 @@ class TeamScript {
         }
     }
 
-    fun seenBy(marker: String) = seen.filter { it.marker == marker }
+    fun seenBy(marker: String) = seen.filter { it.marker == marker && (marker != OrchestrationProtocol.PLAN || !isRecovery(it)) }
+
+    /** The recovery briefs the Director received. */
+    fun recoveries() = seen.filter { isRecovery(it) }
+
+    private fun isRecovery(s: Seen) = s.marker == OrchestrationProtocol.PLAN && PlanTexts.RECOVER_INTRO in s.brief
 
     /** The request came back with tool results: the agent's earlier call has been answered. */
     fun afterTools(s: Seen) = s.request.messages.lastOrNull()?.role == ChatRole.TOOL

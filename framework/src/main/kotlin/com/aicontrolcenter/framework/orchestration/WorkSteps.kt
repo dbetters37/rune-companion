@@ -92,6 +92,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         }
 
         val tools = teamTools(agent, settings)
+        val ledger = ledgerFor(task)
         // A run of this task that did not finish (an error, the money limit, a provider that did not answer) is gone on from,
         // not started over, when the same agent works on the same model again.
         val carry = rt.carried.remove(task.id)?.takeIf { it.agentId == agent.id && it.modelId == ready.modelId }
@@ -104,6 +105,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
                 previousFailure = task.error, feedback = feedback(task),
                 canAsk = TeamTools.ASK_ID in tools, canDelegate = TeamTools.DELEGATE_ID in tools,
                 notes = notesFor(task), canAskOwner = TeamTools.ASK_OWNER_ID in tools,
+                files = filesSection(ready, task, objective),
             ),
             ctx.steps.briefBudget(ready, tools),
         )
@@ -111,18 +113,22 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         // Shared with the teammates' answers to this run's questions, which count against its limits.
         val budget = TaskCallBudget().also { rt.callBudgets[task.id] = it }
         ctx.runtimes.started(agent.id, task.id)
+        val onTool: suspend (com.aicontrolcenter.framework.tools.ToolExecution) -> Unit = { execution ->
+            // The app's own record of what the run did to files and which code it ran: what the proof check reads.
+            ledger.record(execution, ctx.clock.now())
+            if (execution.spec?.id == MemoryTools.SHARE_ID && execution.outcome.ok) {
+                // Shared into a knowledge space: every agent the owner lets read it can use it from now on.
+                val space = ((execution.outcome.data as? JsonObject)?.get("spaceId") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val to = space?.let { Participant.Space(SpaceId(it)) } ?: Participant.System
+                ctx.journal.send(task.rootId, task, Participant.Agent(agent.id), to, MessageType.MEMORY_SHARE, execution.outcome.content)
+            }
+        }
+        val runLimits = RunLimits(timeoutMs = timeoutMs)
+        val screens = objective.options?.screenActionsAllowed ?: true
         val result = try {
             ctx.steps.run(
                 ready, task, conversationId, brief, history = history, extraTools = tools, callBudget = budget,
-                limits = RunLimits(timeoutMs = timeoutMs), screens = objective.options?.screenActionsAllowed ?: true, memorySave = saveKnowledge,
-                onTool = { execution ->
-                    if (execution.spec?.id == MemoryTools.SHARE_ID && execution.outcome.ok) {
-                        // Shared into a knowledge space: every agent the owner lets read it can use it from now on.
-                        val space = ((execution.outcome.data as? JsonObject)?.get("spaceId") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                        val to = space?.let { Participant.Space(SpaceId(it)) } ?: Participant.System
-                        ctx.journal.send(task.rootId, task, Participant.Agent(agent.id), to, MessageType.MEMORY_SHARE, execution.outcome.content)
-                    }
-                },
+                limits = runLimits, screens = screens, memorySave = saveKnowledge, onTool = onTool,
             )
         } finally {
             rt.callBudgets.remove(task.id, budget)
@@ -144,9 +150,138 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
                 }
             null -> {
                 ctx.providerAnswered(rt, task.id, ready.provider)
-                if (result.ok) finished(rt, task, ready, result.text, limits.maxTasks) else failed(rt, task, agent, result, limits.maxTaskAttempts)
+                if (result.ok) {
+                    val conversation = history + com.aicontrolcenter.core.llm.ChatMessage.user(brief) + result.produced
+                    val checked = proved(rt, task, ready, ledger, conversationId, conversation, result.text) { prompt, past ->
+                        ctx.runtimes.started(agent.id, task.id)
+                        try {
+                            ctx.steps.run(
+                                ready, task, conversationId, prompt, history = past, extraTools = tools, callBudget = budget,
+                                limits = runLimits, screens = screens, memorySave = saveKnowledge, onTool = onTool,
+                            )
+                        } finally {
+                            ctx.runtimes.ended(agent.id, task.id)
+                        }
+                    }
+                    finished(rt, task, ready, checked.first, limits.maxTasks, checked.second)
+                } else {
+                    failed(rt, task, agent, result, limits.maxTaskAttempts)
+                }
             }
         }
+    }
+
+    /** [taskId]'s record of file changes and code runs in this process, or null when it has none. */
+    fun ledger(taskId: TaskId): ChangeLedger? = ledgers[taskId]
+
+    /** Forgets the records of an objective's tasks once it has ended. */
+    fun forget(rootId: TaskId) {
+        ledgers.entries.removeIf { it.value.rootId == rootId }
+    }
+
+    private val ledgers = java.util.concurrent.ConcurrentHashMap<TaskId, ChangeLedger>()
+
+    private fun ledgerFor(task: TaskRecord): ChangeLedger = ledgers.computeIfAbsent(task.id) { ChangeLedger(task.title, task.rootId) }
+
+    /**
+     * The proof check ([ProofCheck]) of [text], [task]'s result: what is missing gets ONE follow-up run ([followUp], in the
+     * same conversation, [conversation]); what is still missing after it is said on the result, which is then used as
+     * [ProofCheck.NOT_VERIFIED] (at once when the agent has no tool to fix it). Returns the result to store and the note for its status line (null: all checked).
+     */
+    private suspend fun proved(
+        rt: ObjectiveRuntime,
+        task: TaskRecord,
+        ready: Readiness.Ready,
+        ledger: ChangeLedger,
+        conversationId: com.aicontrolcenter.core.ConversationId,
+        conversation: List<com.aicontrolcenter.core.llm.ChatMessage>,
+        text: String,
+        followUp: suspend (String, List<com.aicontrolcenter.core.llm.ChatMessage>) -> StepResult,
+    ): Pair<String, String?> {
+        val current = ctx.tasks.get(task.id) ?: task
+        val canRun = AgentSelector.canRunCode(ready.agent)
+        val problems = ProofCheck.missing(current, text, ledger, canRun, probe(ready, current))
+        if (problems.isEmpty()) {
+            val unrun = ProofCheck.unrunCode(ledger, canRun) ?: return text to null
+            return ProofCheck.marked(text, listOf(unrun)) to unrun
+        }
+        // An agent that can neither save files nor run code cannot do it now either: no follow-up, said at once.
+        if (!canRun && !AgentSelector.canWriteFiles(ready.agent)) return ProofCheck.marked(text, problems) to "not verified: ${problems.joinToString(" ")}"
+        ctx.change(rt, task.id, WORKING) { it.copy(statusDetail = "${ready.agent.name} is finishing it: ${problems.joinToString(" ")}") }
+            ?.let { ctx.journal.taskChanged(it, PROOF_MISSED) }
+        val more = followUp(ProofCheck.followUp(problems), conversation)
+        ctx.account(rt, task.id) { it.copy(usage = it.usage + more.usage) }
+        val answer = if (more.ok) more.text else text
+        val left = ProofCheck.missing(current, answer, ledger, canRun, probe(ready, current))
+        if (left.isEmpty()) return answer to null
+        return ProofCheck.marked(answer, left) to "not verified: ${left.joinToString(" ")}"
+    }
+
+    /** Reads a workspace file's state for the proof check, through the agent's own `workspace_list` (UNKNOWN without it). */
+    private fun probe(ready: Readiness.Ready, task: TaskRecord): suspend (String) -> FileState {
+        val listed = HashMap<String, List<Pair<String, Long?>>?>()
+        return { name ->
+            val parent = name.substringBeforeLast('/', "")
+            val entries = if (parent in listed) listed[parent] else listing(ready, task, parent).also { listed[parent] = it }
+            when {
+                entries == null -> if (parent.isEmpty()) FileState.UNKNOWN else FileState.MISSING
+                else -> entries.firstOrNull { it.first == name }?.let { (_, size) -> if (size == 0L) FileState.EMPTY else FileState.PRESENT } ?: FileState.MISSING
+            }
+        }
+    }
+
+    /**
+     * The entries of workspace folder [path] (path, size; null size for a folder), read by the app with the agent's own
+     * `workspace_list`; null when it cannot look (no such tool, refused) or the folder does not exist.
+     */
+    private suspend fun listing(ready: Readiness.Ready, task: TaskRecord, path: String): List<Pair<String, Long?>>? {
+        if (LIST_ID !in ready.agent.toolIds) return null
+        val spec = ctx.tools.byId(LIST_ID)?.spec ?: return null
+        val call = com.aicontrolcenter.core.llm.ToolCallRequest(
+            "app-list", spec.functionName,
+            kotlinx.serialization.json.buildJsonObject { if (path.isNotEmpty()) put("path", JsonPrimitive(path)) },
+        )
+        val execution = ctx.steps.frameworkCall(ready, task, null, call)
+        if (!execution.outcome.ok) return null
+        val array = execution.outcome.data as? kotlinx.serialization.json.JsonArray ?: return null
+        return array.mapNotNull { item ->
+            val o = item as? JsonObject ?: return@mapNotNull null
+            val entryPath = (o["path"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            val folder = (o["folder"] as? JsonPrimitive)?.content == "true"
+            entryPath to if (folder) null else ((o["size"] as? JsonPrimitive)?.content?.toLongOrNull() ?: -1L)
+        }
+    }
+
+    /**
+     * The work brief's "## Files" lines ([PlanTexts.MAX_FILE_LINES] at most): what this objective's other tasks wrote,
+     * then the workspace's top level. Only for an agent that can list files, and only where files matter: earlier tasks
+     * wrote some, or the objective or task speaks of files. Read by the app, never by a model call.
+     */
+    private suspend fun filesSection(ready: Readiness.Ready, task: TaskRecord, objective: TaskRecord): List<String> {
+        if (LIST_ID !in ready.agent.toolIds) return emptyList()
+        val written = LinkedHashMap<String, String>()
+        ctx.tasks.getTree(task.rootId).filter { it.id != task.id && it.kind == TaskKind.WORK }.sortedBy { it.order }.forEach { t ->
+            ledgers[t.id]?.changedFiles()?.forEach { written[it] = t.title }
+        }
+        val words = "${objective.instructions}\n${task.title}\n${task.instructions}\n${task.completionCriteria.joinToString("\n")}"
+        if (written.isEmpty() && !WorkNeeds.files(words)) return emptyList()
+        val top = listing(ready, task, "").orEmpty()
+        val lines = ArrayList<String>()
+        for ((path, by) in written) lines += "- \"${DataBlock.cleanLabel(path)}\": written by \"${DataBlock.cleanLabel(by.take(PlanParser.MAX_TITLE))}\""
+        for ((path, size) in top) {
+            if (path in written) continue
+            lines += if (size == null) "- \"${DataBlock.cleanLabel(path)}/\" (folder)" else "- \"${DataBlock.cleanLabel(path)}\" (${sizeText(size)})"
+        }
+        if (lines.isEmpty()) return listOf("- The workspace is empty.")
+        val max = PlanTexts.MAX_FILE_LINES
+        return if (lines.size <= max) lines else lines.take(max - 1) + "- and ${lines.size - (max - 1)} more"
+    }
+
+    private fun sizeText(bytes: Long): String = when {
+        bytes < 0 -> "size unknown"
+        bytes < 1024 -> "$bytes bytes"
+        bytes < 1024 * 1024 -> "${(bytes + 512) / 1024} KB"
+        else -> "${(bytes + 512 * 1024) / (1024 * 1024)} MB"
     }
 
     /**
@@ -182,8 +317,9 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
         return ctx.ownerNotes(task.rootId).filter { it.taskId == null || it.taskId in about }.map { it.id.value to it.body }
     }
 
-    private suspend fun finished(rt: ObjectiveRuntime, task: TaskRecord, ready: Readiness.Ready, text: String, maxTasks: Int) {
+    private suspend fun finished(rt: ObjectiveRuntime, task: TaskRecord, ready: Readiness.Ready, text: String, maxTasks: Int, note: String? = null) {
         val agent = ready.agent
+        val noted = note?.let { "; ${it.trimEnd('.')}" }.orEmpty()
         rt.waitsSoFar.remove(task.id)
         val objective = ctx.tasks.get(task.rootId) ?: return
         val reviewOn = objective.options?.reviewResults ?: true
@@ -196,7 +332,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
             val current = ctx.tasks.get(task.id)?.takeIf { it.status in WORKING } ?: return@withLockNonCancellable null
             val now = ctx.clock.now()
             val withResult = current.copy(result = text, error = null, updatedAt = now)
-            if (!wantsReview) return@withLockNonCancellable completed(withResult, "Completed by ${agent.name}.").also { ctx.tasks.upsert(it) }
+            if (!wantsReview) return@withLockNonCancellable completed(withResult, "Completed by ${agent.name}$noted.").also { ctx.tasks.upsert(it) }
             val tree = ctx.tasks.getTree(task.rootId)
             val needs = TaskNeeds(current.title, current.instructions)
             // The plan kept a place for this task's first review; later rounds need a free one.
@@ -216,7 +352,7 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
                 inReview
             } else {
                 unreviewed = limitProblem ?: (selection as Selection.NoneSuitable).reason
-                completed(withResult, "Completed by ${agent.name}; not reviewed: $unreviewed.").also { ctx.tasks.upsert(it) }
+                completed(withResult, "Completed by ${agent.name}$noted; not reviewed: $unreviewed.").also { ctx.tasks.upsert(it) }
             }
         } ?: return
         val to = ctx.assigner(stored)
@@ -348,6 +484,11 @@ internal class WorkSteps(private val ctx: OrchestrationContext) {
 
         /** C4: said of a review when the reviewer works on the same model as the author. */
         const val SAME_MODEL = " (same model as the author)"
+
+        /** Logged when the proof check found something not done and the worker gets its one follow-up. */
+        const val PROOF_MISSED = "Checked by the app: not done yet"
+
+        private val LIST_ID = ToolId("workspace.list")
     }
 
     /** Builds a REVIEW task: a review by [reviewer], or the Director's arbitration. */

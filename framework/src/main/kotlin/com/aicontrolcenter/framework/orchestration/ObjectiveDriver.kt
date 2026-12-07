@@ -242,12 +242,16 @@ internal class ObjectiveDriver(
         }
         val now = ctx.clock.now()
 
+        // A planned task that failed for good gets one recovery (the Director plans its work another way); what waits for
+        // it waits for that too, instead of being cancelled now.
+        val recovering = recoveries(rt, scope, byId)
+
         // Tasks whose dependency finally did not complete can never start: cancel them, transitively.
         var cascading = true
         while (cascading) {
             cascading = false
             for (task in byId.values.filter { it.isScheduled() && it.status == TaskStatus.QUEUED }) {
-                val blocker = task.dependsOn.mapNotNull { byId[it] }.firstOrNull { it.status.isFinished && it.status != TaskStatus.COMPLETED } ?: continue
+                val blocker = task.dependsOn.mapNotNull { byId[it] }.firstOrNull { it.status.isFinished && it.status != TaskStatus.COMPLETED && it.id !in recovering } ?: continue
                 put(task.copy(status = TaskStatus.CANCELLED, error = "$DEPENDENCY_PREFIX\"${blocker.title}\", which did not complete.", statusDetail = "Not started.", finishedAt = now, updatedAt = now))
                 cascading = true
             }
@@ -312,6 +316,72 @@ internal class ObjectiveDriver(
         }
         return true
     }
+
+    /**
+     * The failed planned tasks whose recovery is pending: started here when it is due ([PlanningStep.recover]), as a job of
+     * the objective like a task's, so the scheduler waits for it. A task gets one recovery, recorded by a message
+     * ([PlanningStep.recoveryId]); a replacement that failed the same way as a task it replaces gets none (a no-progress
+     * guard, not a count), which is recorded the same way, with no model call.
+     */
+    private suspend fun recoveries(rt: ObjectiveRuntime, scope: CoroutineScope, byId: Map<TaskId, TaskRecord>): Set<TaskId> {
+        val failed = byId.values.filter {
+            it.kind == TaskKind.WORK && it.isScheduled() && it.status == TaskStatus.FAILED && it.id !in decided && PlanningStep.recoverable(it)
+        }
+        if (failed.isEmpty()) return emptySet()
+        val recorded = ctx.messages.list(rt.rootId).mapTo(HashSet()) { it.id }
+        val pending = HashSet<TaskId>()
+        for (task in failed.sortedBy { it.order }) {
+            when {
+                PlanningStep.recoveryId(task.id) in recorded -> decided += task.id
+                task.id in recoveringNow -> pending += task.id
+                sameAsReplaced(task, byId) -> {
+                    decided += task.id
+                    byId[rt.rootId]?.let { planning.notAgain(it, task) }
+                }
+                else -> {
+                    pending += task.id
+                    launchRecovery(rt, scope, task)
+                }
+            }
+        }
+        return pending
+    }
+
+    /** [task] replaces a task (or a chain of them) and failed the same way as one of them. */
+    private fun sameAsReplaced(task: TaskRecord, byId: Map<TaskId, TaskRecord>): Boolean {
+        val reason = task.error ?: return false
+        var original = PlanningStep.replaced(task.id)?.let { byId[it] }
+        while (original != null) {
+            if (original.error?.let { TeamGuards.similar(it, reason) } == true) return true
+            original = PlanningStep.replaced(original.id)?.let { byId[it] }
+        }
+        return false
+    }
+
+    private fun launchRecovery(rt: ObjectiveRuntime, scope: CoroutineScope, task: TaskRecord) {
+        recoveringNow += task.id
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                planning.recover(rt, task)
+            } catch (e: Exception) {
+                rethrowIfCancelled(e)
+                // An error inside the app: no second try, the tasks that waited for it are cancelled as before.
+                decided += task.id
+            } finally {
+                recoveringNow -= task.id
+            }
+        }
+        rt.taskJobs[task.id] = job
+        job.invokeOnCompletion {
+            rt.taskJobs.remove(task.id, job)
+            rt.poke()
+        }
+        job.start()
+    }
+
+    /** Failed tasks whose recovery is decided (recorded, or not to be tried), and those being recovered now. */
+    private val decided: MutableSet<TaskId> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val recoveringNow: MutableSet<TaskId> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     private fun launchTask(rt: ObjectiveRuntime, scope: CoroutineScope, task: TaskRecord) {
         val job = scope.launch(start = CoroutineStart.LAZY) { execute(rt, task) }
@@ -475,6 +545,7 @@ internal class ObjectiveDriver(
             ended(current, outcome, note).also { announce(it) }.takeIf { storeEnding(it) }
         }
         if (atStartUp && ended != null) ctx.journal.taskChanged(ended, FINISHED_AT_START_UP)
+        if (ended != null) work.forget(rt.rootId)
         return !again
     }
 
@@ -725,8 +796,14 @@ internal class ObjectiveDriver(
      * it, and the knowledge round: the objective's run, once its synthesis has ended (it ends at
      * most once in a run: only a task run again, which starts a new run, queues it again).
      */
-    private class Outcome(val planned: List<TaskRecord>, val document: String, val written: Boolean, val round: Int?) {
-        val completed = planned.count { it.status == TaskStatus.COMPLETED }
+    private class Outcome(val planned: List<TaskRecord>, val document: String, val written: Boolean, val round: Int?, val checked: String = "") {
+        /** The plan's work that counts: a failed task done another way counts as its replacements. */
+        private val counted = planned.filter { task -> planned.none { PlanningStep.replaced(it.id) == task.id } }
+        val completed = counted.count { it.status == TaskStatus.COMPLETED }
+        val total = counted.size
+
+        /** What the owner reads: the app's "Done / Not done" block ([DoneBlock]), then the document. */
+        val result: String get() = if (checked.isEmpty()) document else checked + DoneBlock.SEPARATOR + document
     }
 
     private suspend fun outcomeOf(objective: TaskRecord, tree: List<TaskRecord>): Outcome {
@@ -735,21 +812,25 @@ internal class ObjectiveDriver(
         val written = synthesisTask?.takeIf { it.status == TaskStatus.COMPLETED && !it.result.isNullOrBlank() }
         val names = ctx.agents.getAll().associate { it.id to it.name }
         val document = written?.result ?: FinalDocument.assemble(objective, planned, names, synthesisTask?.let { FinalDocument.whyNot(it).trimEnd('.') } ?: "there was no synthesis task")
-        return Outcome(planned, document, written != null, synthesisTask?.takeIf { it.status.isFinished }?.let { objective.attempt })
+        val replacedBy = planned.mapNotNull { t -> PlanningStep.replaced(t.id)?.let { it.value to t } }.groupBy({ it.first }, { it.second })
+        val checked = if (planned.isEmpty()) "" else DoneBlock.render(planned, { work.ledger(it.id) }, replacedBy)
+        return Outcome(planned, document, written != null, synthesisTask?.takeIf { it.status.isFinished }?.let { objective.attempt }, checked)
     }
 
     /** [current] ended with [outcome]; [note] (on knowledge, or why it ended early) follows its status sentence. */
     private fun ended(current: TaskRecord, outcome: Outcome, note: String?): TaskRecord {
         val now = ctx.clock.now()
         val tail = note?.let { " $it" }.orEmpty()
+        // Not every task completed: the status says so ("Partly done"); the stored status stays COMPLETED (the backup format).
         return if (outcome.completed > 0) {
             current.copy(
-                status = TaskStatus.COMPLETED, result = outcome.document, error = null, finishedAt = now, updatedAt = now,
-                statusDetail = "Completed: ${outcome.completed} of ${outcome.planned.size} tasks produced results.$tail",
+                status = TaskStatus.COMPLETED, result = outcome.result, error = null, finishedAt = now, updatedAt = now,
+                statusDetail = if (outcome.completed < outcome.total) "$PARTLY_DONE: ${outcome.completed} of ${outcome.total} tasks completed.$tail"
+                else "Completed: ${outcome.completed} of ${outcome.total} tasks produced results.$tail",
             )
         } else {
             current.copy(
-                status = TaskStatus.FAILED, result = outcome.document, error = "No task produced a usable result.", finishedAt = now, updatedAt = now,
+                status = TaskStatus.FAILED, result = outcome.result, error = "No task produced a usable result.", finishedAt = now, updatedAt = now,
                 statusDetail = "Failed: no task produced a usable result.$tail",
             )
         }
@@ -774,7 +855,9 @@ internal class ObjectiveDriver(
             val once = EventId(id.value)
             if (done.status == TaskStatus.COMPLETED) {
                 ctx.journal.taskChanged(done, "Objective completed", once = once)
-                ctx.journal.send(done.rootId, done, director, Participant.Owner, MessageType.COMPLETION, "Final result ready: ${done.title}", id = id)
+                val partly = done.statusDetail?.takeIf { it.startsWith(PARTLY_DONE) }?.substringBefore(" tasks completed.")?.substringAfter(": ")
+                val ready = if (partly != null) "Final result ready (partly done, $partly tasks)" else "Final result ready"
+                ctx.journal.send(done.rootId, done, director, Participant.Owner, MessageType.COMPLETION, "$ready: ${done.title}", id = id)
             } else {
                 ctx.journal.taskChanged(done, "Objective failed", Severity.WARNING, once = once)
                 ctx.journal.send(done.rootId, done, director, Participant.Owner, MessageType.FAILURE, "${done.title}: ${done.error}", id = id)
@@ -819,6 +902,9 @@ internal class ObjectiveDriver(
 
         /** How often a running objective stores that it is still running. */
         const val HEARTBEAT_MS = 60_000L
+
+        /** Opens the status of an objective where not every planned task completed (its stored status stays COMPLETED). */
+        const val PARTLY_DONE = "Partly done"
 
         /** Why an objective failed when its time ran out before the Director made a plan. */
         const val NO_PLAN_IN_TIME = "The objective reached its time limit before the Director could make a plan."

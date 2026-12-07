@@ -1,0 +1,167 @@
+package com.aicontrolcenter.framework.orchestration
+
+import com.aicontrolcenter.framework.tools.ToolCallEnd
+import com.aicontrolcenter.framework.tools.ToolExecution
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+
+/** What one tool call did to the files, or that it ran code. */
+internal enum class Change { WRITE, EDIT, MOVE, TRASH, RUN }
+
+/**
+ * One entry of a task's [ChangeLedger]: [tool] (its id), the file it is about ([path], with [to] for a move), whether it
+ * worked, a command's exit code when there is one, and the app's clock at the time. [folder]: the owner's shared folder it
+ * is in; null for the workspace. [error]: the first line of a failed call's answer, cut.
+ */
+internal data class LedgerEntry(
+    val kind: Change,
+    val tool: String,
+    val path: String?,
+    val ok: Boolean,
+    val at: Long,
+    val exitCode: Int? = null,
+    val folder: String? = null,
+    val to: String? = null,
+    val error: String? = null,
+)
+
+/**
+ * Per task, what its runs did to files and which code they ran, recorded by the app from the tool calls as they end
+ * ([record], called from the run's tool callback): every file write, edit, move and trash, and every code run, with
+ * whether it worked. Facts, never the model's words: the proof check, the work brief's "## Files" section and the
+ * objective's "Done / Not done" block are written from it. Kept in memory for the objective's life in this process.
+ */
+internal class ChangeLedger(val title: String = "", val rootId: com.aicontrolcenter.core.TaskId? = null) {
+    private val list = ArrayList<LedgerEntry>()
+
+    val entries: List<LedgerEntry> get() = synchronized(list) { list.toList() }
+
+    /** Records [execution] when it is a file change or a code run; other calls are not recorded. */
+    fun record(execution: ToolExecution, at: Long) {
+        val id = execution.spec?.id?.value ?: return
+        // A call the app refused before running it changed nothing and ran nothing.
+        if (execution.end == ToolCallEnd.DENIED || execution.end == ToolCallEnd.REJECTED) return
+        val args = execution.call.arguments
+        val ok = execution.outcome.ok
+        val error = if (ok) null else firstLine(execution.outcome.content)
+        val entries = when (id) {
+            in WRITES -> listOf(LedgerEntry(Change.WRITE, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
+            "folders.copy_from_workspace" -> listOf(LedgerEntry(Change.WRITE, id, args.text("to") ?: args.text("from"), ok, at, folder = args.text("folder"), error = error))
+            "folders.copy_to_workspace" -> listOf(LedgerEntry(Change.WRITE, id, args.text("to") ?: args.text("path")?.substringAfterLast('/'), ok, at, error = error))
+            in EDITS -> listOf(LedgerEntry(Change.EDIT, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
+            "workspace.move" -> listOf(LedgerEntry(Change.MOVE, id, args.text("from"), ok, at, to = args.text("to"), error = error))
+            "folders.rename" -> listOf(
+                LedgerEntry(Change.MOVE, id, args.text("path"), ok, at, folder = args.text("folder"), error = error,
+                    to = args.text("new_name")?.let { name -> args.text("path")?.substringBeforeLast('/', "")?.let { if (it.isEmpty()) name else "$it/$name" } }),
+            )
+            "workspace.trash" -> (args["paths"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.let(::clean) }
+                .map { LedgerEntry(Change.TRASH, id, it, ok, at, error = error) }
+            "folders.delete" -> listOf(LedgerEntry(Change.TRASH, id, args.text("path"), ok, at, folder = args.text("folder"), error = error))
+            // A command that ended with an exit code other than 0 did not run cleanly, whatever the call's outcome.
+            in RUNNERS -> exitCode(execution, ok).let { code ->
+                val clean = ok && (code == null || code == 0)
+                listOf(LedgerEntry(Change.RUN, id, null, clean, at, exitCode = code, error = error ?: if (clean) null else "exit code $code"))
+            }
+            else -> emptyList()
+        }
+        if (entries.isNotEmpty()) synchronized(list) { list += entries }
+    }
+
+    /**
+     * The workspace files this task wrote or edited and did not move away or trash afterwards, in the order first
+     * written; shared-folder files are named "folder: path".
+     */
+    fun changedFiles(): List<String> {
+        val alive = LinkedHashSet<String>()
+        for (e in entries.filter { it.ok }) {
+            val name = e.path?.let { named(e.folder, it) } ?: continue
+            when (e.kind) {
+                Change.WRITE, Change.EDIT -> alive += name
+                Change.MOVE -> if (alive.remove(name)) e.to?.let { alive += named(e.folder, clean(it)) }
+                Change.TRASH -> alive.remove(name)
+                Change.RUN -> Unit
+            }
+        }
+        return alive.toList()
+    }
+
+    /** Workspace paths this task trashed or moved away (last thing done to them): a file named in the criteria need not exist then. */
+    fun removed(): Set<String> {
+        val gone = LinkedHashSet<String>()
+        for (e in entries.filter { it.ok && it.folder == null }) {
+            val path = e.path ?: continue
+            when (e.kind) {
+                Change.TRASH, Change.MOVE -> gone += path
+                Change.WRITE, Change.EDIT -> gone -= path
+                Change.RUN -> Unit
+            }
+            if (e.kind == Change.MOVE) e.to?.let { gone -= clean(it) }
+        }
+        return gone
+    }
+
+    /** True when this task wrote a workspace or shared-folder file at [path] and the call worked. */
+    fun wrote(path: String): Boolean = entries.any { it.ok && (it.kind == Change.WRITE || it.kind == Change.EDIT) && it.path == clean(path) }
+
+    /** True when a working call wrote [path] into one of the owner's shared folders. */
+    fun wroteToFolder(path: String): Boolean = entries.any { it.ok && it.folder != null && it.kind != Change.RUN && it.kind != Change.TRASH && it.path == clean(path) }
+
+    val runs: List<LedgerEntry> get() = entries.filter { it.kind == Change.RUN }
+
+    /** The last change this task made to a code file ([isCodeFile]), or null. */
+    fun lastCodeChange(): LedgerEntry? = entries.lastOrNull { it.ok && it.kind != Change.RUN && it.kind != Change.TRASH && (isCodeFile(it.path) || isCodeFile(it.to)) }
+
+    /** Code ran without an error after the last change to a code file (or, with no code file, at all). */
+    fun ranAfterLastChange(): Boolean {
+        val all = entries
+        val change = all.indexOfLast { it.ok && it.kind != Change.RUN && it.kind != Change.TRASH && (isCodeFile(it.path) || isCodeFile(it.to)) }
+        return all.withIndex().any { (i, e) -> i > change && e.kind == Change.RUN && e.ok }
+    }
+
+    /** One short line of facts: "wrote a.txt, b.js; ran code 3 times (last run OK)". Empty when nothing was recorded. */
+    fun summary(maxFiles: Int = 6): String {
+        val files = changedFiles()
+        val runs = runs
+        val parts = ArrayList<String>()
+        if (files.isNotEmpty()) parts += "files: " + files.take(maxFiles).joinToString(", ") + if (files.size > maxFiles) " and ${files.size - maxFiles} more" else ""
+        if (runs.isNotEmpty()) {
+            val last = runs.last()
+            parts += "ran code ${runs.size} time${if (runs.size == 1) "" else "s"} (last run ${if (last.ok) "OK" else "failed"})"
+        }
+        return parts.joinToString("; ")
+    }
+
+    companion object {
+        val WRITES = setOf("workspace.write", "workspace.append", "folders.write")
+        val EDITS = setOf("workspace.replace_text", "workspace.edit")
+
+        /** The tools that run code. Only [CODE_RUNNERS] run it apart from this app's own data; the shell runs as the app. */
+        val RUNNERS = setOf("scripts.run_js", "termux.run", "scripts.run_shell")
+
+        /** Run code where it cannot reach this app's private data: the sealed JavaScript sandbox, and Termux (another app). */
+        val CODE_RUNNERS = setOf("scripts.run_js", "termux.run")
+
+        /** Tools that create or change files the owner can open. */
+        val FILE_WRITERS = setOf("workspace.write", "folders.write")
+
+        val CODE_EXTENSIONS = setOf("js", "mjs", "cjs", "py", "sh", "bash", "ts", "rb", "pl", "php", "lua", "kt", "kts", "java", "c", "cc", "cpp", "h", "go", "rs", "r", "swift")
+
+        fun isCodeFile(path: String?): Boolean = path?.substringAfterLast('/')?.substringAfterLast('.', "")?.lowercase() in CODE_EXTENSIONS
+
+        /** A path as a tool takes it, without "./" or a leading slash. */
+        fun clean(path: String): String = path.trim().removePrefix("./").trimStart('/')
+
+        private fun named(folder: String?, path: String) = if (folder == null) clean(path) else "$folder: ${clean(path)}"
+
+        private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::clean)?.takeIf { it.isNotEmpty() }
+
+        private fun exitCode(execution: ToolExecution, ok: Boolean): Int? =
+            ((execution.outcome.data as? JsonObject)?.get("exitCode") as? JsonPrimitive)?.intOrNull ?: if (ok) 0 else null
+
+        private fun firstLine(text: String): String = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().take(ERROR_CHARS)
+
+        private const val ERROR_CHARS = 160
+    }
+}
