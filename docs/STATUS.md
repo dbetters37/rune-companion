@@ -713,6 +713,126 @@ The debug and the signed release builds succeeded.
 - The acceptance runs used the engine through its multi-model mode on the build machine, not
   one engine process per model as on the phone.
 
+## 0.6.0-preview9: tasks that finish honestly, and a Coder
+
+The aim of this release: you put an objective in and the team does it without you watching,
+including writing and running small programs. Nothing of it has run on a real phone yet.
+
+### What changed for you
+
+- **Done / Not done, checked by the app.** Before a task's result is accepted, the app looks
+  for itself: files the task had to save must exist and not be empty, and code work must have
+  run cleanly after the last change to the code. If something is missing, the agent gets one
+  more turn to do it ("Not done yet: ..."); if it is still missing, the result is used but
+  marked "Not verified by the app". The final answer starts with a short "Checked by the app"
+  block (files written, code run and whether the last run was OK, what was not done), written
+  by the app, not by a model. An objective where some tasks failed says "Partly done: N of M
+  tasks completed." instead of looking finished. A result that says files or folders were
+  changed when no task changed any is flagged.
+- **Review loops end.** The reviewer now reads the files the task wrote (short excerpts) and the
+  app's record of what changed, so it no longer asks for file contents or proof. If a reviewer
+  raises the same concern again, or nothing changed since its last "revise", the result is used
+  with the reviewer's concerns attached instead of going round again. No count of rounds: it
+  ends when nothing moves.
+- **The fact check never searches the web with your private notes.** Work that read your files
+  (including file edits) skips the web look-up; the activity log says "Facts were not looked up:
+  this work used your private files." The fact check runs only for results with sums, money,
+  units or public facts, and a "revise" from it counts only when it names a different value.
+- **Recovery after a failed task.** When a task fails at the work itself (empty or cut-off
+  answer, stuck, the same failure again), the Director is asked once for replacement tasks;
+  later tasks then wait for the replacements. A replacement that fails the same way is not
+  retried. A Director whose model is only not answering is waited for.
+- **Loop guard that looks at progress, not counts.** A run stops only when it keeps getting the
+  same error (4 times in its last 8 failed calls, counted once per turn, so several calls in
+  one turn count once) or keeps repeating the same turn with nothing new happening. It then
+  hands in what it has. A run that keeps making progress is never stopped. An answer that only
+  announces work ("I will now...") gets one "Do it now with your tools" turn.
+- **A Coder in the team.** The starter team now has a Coder (existing installs get one once,
+  on the Operator's model; if you delete it, it does not come back). It writes a program, runs
+  it, reads the error, fixes it and runs it again, and does not say it works unless the last run
+  shows it. Plans now say which code can run (JavaScript in the sealed sandbox; Python, Node or
+  shell only when Termux is set up), and code work goes to agents that can run code.
+- **File edits.** New "workspace.edit": exact find-and-replace in a file, all changes or none,
+  with the old version in the trash; a failed edit says which line is closest. Files can be read
+  by line numbers. An agent may replace a file this objective wrote without asking for
+  "overwrite"; your own files are never written empty. The Writer can now read files as well as
+  save them.
+- **Run files and tests.** "scripts.run_js" can run a saved .js file from the workspace (the
+  exact text that was checked), pass it arguments, and run built-in test/assert checks; a failed
+  test makes the run fail. Node habits (require, fs, process) get a hint on how to read and
+  write files in the sandbox. Code written by agents still runs only in the sealed sandbox
+  process or in Termux, never with access to this app's own data.
+- **Termux project mirror.** "termux.run" with a project folder copies only this objective's
+  own files into Termux's home, runs the command there (with a time limit for each command,
+  no input), and copies new or changed text files back (your existing files are never replaced;
+  the replaced version of the objective's own files goes to the trash). Background jobs can be
+  checked and are stopped when you pause or stop the objective. A Termux program that sends a
+  text or email asks you first, as always. Termux is used only through its official
+  RUN_COMMAND intent and is not offered to agents until it is set up. Tools > All tools has a
+  "Check Termux" button (once Termux's permission is allowed) that says what works and what
+  to install.
+- **What asks you is unchanged:** texts, calls, email, buying or paying, and the dangerous
+  Settings pages. No new questions and no work limits were added.
+
+### Before and after, on real models (build machine, not a phone)
+
+Nine objectives (coding, note clean-up, a wrong file name, a budget, a trip plan, a vague folder
+request, ordered steps, prime numbers), worker Qwen3.5 4B, checker Gemma 4 E4B, review on, the
+owner never answering, 25-minute cap, Termux not installed, no real web. One run per objective
+per build, so single numbers are partly chance.
+
+| | preview8 | preview9 first run | preview9 after the bench fixes |
+|---|---|---|---|
+| Objectives 1-8 finished | 5 of 8 (3 stuck in review loops) | 6 of 8 (2 stuck) | 8 of 8 |
+| Finished and correct (files recomputed) | 4 of 8 | 5 of 8 | 8 of 8 |
+| New coding objective (primes) | - | done and correct, 6.8 min | not run again |
+| Time, objectives 1-8 | 143.3 min | 126.1 min | 98.0 min |
+| Model calls, objectives 1-8 | 109 | 103 | 87 |
+| Tokens in / out, objectives 1-8 | 407,057 / 33,384 | 374,444 / 28,819 | 317,729 / 24,446 |
+| Web searches of private notes by the fact check | 13 | 0 | 0 (no review was planned) |
+
+The last column mixes two builds: only the three objectives that were stuck or wrong (note
+clean-up, trip plan, vague folder) were run again on the final code; the other five are the
+first preview9 run. A plan request is about 109 tokens bigger (measured), and every Writer
+request about 490 tokens bigger now that it can read files (measured); the note clean-up that
+this fixed went from 25 minutes stuck to 6.2 minutes and 5 calls.
+
+### Known problems in this release
+
+- When an agent hands in "created todo.txt" without the text, the final answer can show
+  placeholder bullets instead of the file's lines (the files themselves are right).
+- A work brief can say "The workspace is empty." when the app skipped the listing; small models
+  read the named file anyway in every bench run, but it is wrong.
+- Work that only makes folders and moves files gets no "Checked by the app" block.
+- "With 4 friends" was read as 4 people in two of three trip runs; the plan keeps your words
+  now, but the model's reading is not fixed.
+- The app's record of what each task changed is kept in memory only: after a restart the check
+  uses the workspace listing alone. Files written by a program are not in the record one by one.
+- Files copied into Termux can be read by anything else you run in Termux. The reviewer's file
+  excerpts go to the reviewer's model, which may be a different cloud provider than the author's.
+
+### How it was checked (build machine only)
+
+| Check | Result |
+|---|---|
+| Unit and screen tests, every module run again from scratch | 4,531 pass, 0 fail (1 skipped): core 219, framework 1,311, memory 107, provider modules 263 and 90, testkit 185, data 497, device 400, brain 94, app 1,365 |
+| Real-model bench, build machine | see the table above |
+| Debug and signed release builds | both succeeded |
+
+### Not checked
+
+- **Nothing ran on a real phone,** and nothing ran with real Termux (its scripts ran only under
+  bash on the build machine): copying into Termux, background jobs, stopping jobs, and the
+  Check Termux button on a device are unknown.
+- **Qwen4** was not used in any preview9 run.
+- **Real web search:** the bench had no internet for the agents.
+- How often the loop guard, the "do it now" turn, the follow-up check, recovery and the review
+  exits fire on real runs: most of them showed up once or not at all in the bench.
+- Five of the nine bench objectives were not run again on the final code.
+- **The emulator:** this build was not started on the emulator; the software-emulated Android 14
+  image did not finish starting within 20 minutes, so the Agents list with the Coder and the
+  Termux row were not looked at on a screen (only in tests on the build machine).
+
 ## Next: Phase 6
 
 Advanced autonomy and polish: longer background runs, performance monitoring, recovery and
