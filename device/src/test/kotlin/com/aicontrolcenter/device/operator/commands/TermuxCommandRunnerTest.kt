@@ -124,7 +124,8 @@ class TermuxCommandRunnerTest {
             putInt("exitCode", 0)
         })
         val cut = assertIs<CommandOutcome.Finished>(call.await())
-        assertEquals(100, cut.stdout.length)
+        assertTrue(cut.stdout.length in 90..100, cut.stdout)
+        assertTrue("characters cut from the middle" in cut.stdout && cut.stdout.endsWith("y\n"), "the start and the end are kept: ${cut.stdout}")
         assertTrue(cut.truncated)
 
         val (second, again) = started("big")

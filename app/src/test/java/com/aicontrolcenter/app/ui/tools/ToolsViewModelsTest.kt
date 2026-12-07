@@ -12,6 +12,7 @@ import com.aicontrolcenter.core.GrantId
 import com.aicontrolcenter.core.RequestId
 import com.aicontrolcenter.core.TaskId
 import com.aicontrolcenter.core.ToolId
+import com.aicontrolcenter.core.operator.CommandOutcome
 import com.aicontrolcenter.core.operator.DeviceAccess
 import com.aicontrolcenter.core.operator.DeviceAccessState
 import com.aicontrolcenter.core.operator.GrantScope
@@ -21,8 +22,10 @@ import com.aicontrolcenter.core.operator.OwnerRequestKind
 import com.aicontrolcenter.core.operator.PermissionGrant
 import com.aicontrolcenter.core.operator.ScreenActionPolicy
 import com.aicontrolcenter.core.operator.ScreenServiceState
+import com.aicontrolcenter.core.operator.TermuxAvailability
 import com.aicontrolcenter.core.registry.InstalledAppInfo
 import com.aicontrolcenter.core.tools.CapabilityConstraint
+import com.aicontrolcenter.testkit.FakeTermuxRunner
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
@@ -74,7 +77,7 @@ class ToolsViewModelsTest {
         assertEquals("Change the workspace", write.permission)
         // Owner decision of 5 December 2026: agents have every permission their tools need.
         assertEquals("Allowed for every agent", write.permissionNote)
-        assertEquals(listOf("Operator"), write.agents.map { it.name }, "only the Operator has the phone tools switched on")
+        assertEquals(listOf("Coder", "Operator", "Writer"), write.agents.map { it.name }, "the Operator, the Coder and the Writer (who saves its own files) write files")
         assertEquals("Allowed for every agent", workspace.tools.first { it.id == ToolId("workspace.read") }.permissionNote)
 
         val web = state.families.first { it.family == ToolFamily.WEB }.tools.first { it.id == ToolId("web.read_page") }
@@ -96,7 +99,7 @@ class ToolsViewModelsTest {
             DeviceAccess.INSTALL_UNKNOWN_APPS to DeviceAccessState.NOT_ALLOWED,
             DeviceAccess.TERMUX_RUN_COMMAND to DeviceAccessState.NOT_INSTALLED,
         )
-        val vm = ToolsCatalogViewModel(app.graph.registryDirectory, app.graph.toolRegistry.all().map { it.spec }, app.graph.capabilities::info) { states.getValue(it) }
+        val vm = ToolsCatalogViewModel(app.graph.registryDirectory, app.graph.toolRegistry.all().map { it.spec }, app.graph.capabilities::info, accessState = { states.getValue(it) })
             .also { it.uiState.activeIn(backgroundScope) }
         fun access(family: ToolFamily) = vm.uiState.value.families.first { it.family == family }.access
 
@@ -124,6 +127,38 @@ class ToolsViewModelsTest {
         assertTrue("App info" in vm.uiState.value.message!!.text)
         vm.messageShown()
         assertNull(vm.uiState.value.message)
+    }
+
+    @Test
+    fun `Check Termux shows when Termux is allowed, and says what works in plain words`() = runTest(mainRule.dispatcher) {
+        val app = started()
+        val termux = FakeTermuxRunner(respond = { CommandOutcome.Finished(0, "aicc-ok\nhave python3\n", "", false, 5) })
+        var state = DeviceAccessState.NOT_ALLOWED
+        val vm = ToolsCatalogViewModel(
+            app.graph.registryDirectory, app.graph.toolRegistry.all().map { it.spec }, app.graph.capabilities::info,
+            accessState = { if (it == DeviceAccess.TERMUX_RUN_COMMAND) state else DeviceAccessState.NOT_ALLOWED },
+            checkTermux = { ToolsCatalogViewModel.termuxCheck(termux) },
+        ).also { it.uiState.activeIn(backgroundScope) }
+        fun row() = vm.uiState.value.families.first { it.family == ToolFamily.SCRIPTS }.access.single()
+
+        assertNull(row().checkLabel, "nothing to check before Termux is allowed")
+        state = DeviceAccessState.ALLOWED
+        vm.refreshAccess()
+        assertEquals("Check Termux", row().checkLabel)
+        vm.checkTermux()
+        testScheduler.advanceUntilIdle()
+        assertEquals(
+            "Termux works. Installed there: python3. Not installed: node, git; in Termux, run: pkg install nodejs git",
+            vm.uiState.value.message!!.text,
+        )
+        assertEquals("Check Termux", row().checkLabel)
+
+        termux.respond = { CommandOutcome.TimedOut("", "", 20_000) }
+        assertTrue("allow-external-apps=true" in ToolsCatalogViewModel.termuxCheck(termux))
+        termux.availability = TermuxAvailability.NOT_INSTALLED
+        assertTrue(ToolsCatalogViewModel.termuxCheck(termux).startsWith("Termux is not installed"))
+        termux.availability = TermuxAvailability.PERMISSION_MISSING
+        assertTrue("Allow Termux commands" in ToolsCatalogViewModel.termuxCheck(termux))
     }
 
     @Test

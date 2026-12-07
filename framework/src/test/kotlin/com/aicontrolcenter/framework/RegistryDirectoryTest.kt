@@ -42,7 +42,7 @@ class RegistryDirectoryTest {
         assertEquals(team.map { it.name }, snapshot.agents.map { it.profile.name })
         assertEquals(1, snapshot.readyAgents)
         assertEquals(1, snapshot.disabledAgents)
-        assertEquals(4, snapshot.unavailableAgents)
+        assertEquals(5, snapshot.unavailableAgents)
         assertEquals(1, snapshot.installedApps)
         assertEquals(AgentKind.DIRECTOR, snapshot.director?.profile?.kind)
         val entry = snapshot.agentsById.getValue(researcher.id)

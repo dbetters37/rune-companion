@@ -44,14 +44,14 @@ class DashboardViewModelTest {
 
         assertFalse(state.isLoading)
         val quickStart = assertNotNull(state.quickStart, "agents without a model get one-tap help")
-        assertEquals(6, quickStart.agentsWithoutModel.size)
+        assertEquals(7, quickStart.agentsWithoutModel.size)
         assertFalse(quickStart.hasRealModels)
         assertFalse(quickStart.simulatorAvailable, "the simulator is registered at start, which this test skipped")
         assertEquals(emptyList(), state.attention)
         with(state.summary) {
-            assertEquals(6, agentCount)
+            assertEquals(7, agentCount)
             assertEquals(0, readyAgents)
-            assertEquals(6, agentsWithoutModel)
+            assertEquals(7, agentsWithoutModel)
             assertEquals(0, unavailableAgents)
             assertEquals(0, disabledAgents)
             assertEquals(0, modelCount)
@@ -87,14 +87,14 @@ class DashboardViewModelTest {
 
         val state = dashboard(app).uiState.value
         assertEquals(
-            listOf("The Director has no model", "Home server rejected its key", "Analyst cannot run", "4 agents have no model"),
+            listOf("The Director has no model", "Home server rejected its key", "Analyst cannot run", "5 agents have no model"),
             state.attention.map { it.title },
         )
         assertEquals(
             listOf(StatusTone.ATTENTION, StatusTone.UNAVAILABLE, StatusTone.UNAVAILABLE, StatusTone.ATTENTION),
             state.attention.map { it.tone },
         )
-        assertEquals("Researcher, Writer and 2 others cannot run until each has a model.", state.attention.last().detail)
+        assertEquals("Researcher, Writer and 3 others cannot run until each has a model.", state.attention.last().detail)
     }
 
     @Test
@@ -109,7 +109,7 @@ class DashboardViewModelTest {
         assertEquals(
             listOf(
                 "The Director has no model" to AttentionTarget.Agent(director.id),
-                "5 agents have no model" to AttentionTarget.UnavailableAgents,
+                "6 agents have no model" to AttentionTarget.UnavailableAgents,
             ),
             state.attention.map { it.title to it.target },
         )
@@ -127,7 +127,7 @@ class DashboardViewModelTest {
 
         val state = viewModel.uiState.value
         assertEquals(emptyList(), state.attention)
-        assertEquals(6, state.summary.readyAgents)
+        assertEquals(7, state.summary.readyAgents)
         assertTrue(assertNotNull(state.summary.director).canRun)
         assertEquals("Can run", state.summary.director?.runLabel)
         assertTrue(state.network.edges.all { it.live })
@@ -149,7 +149,7 @@ class DashboardViewModelTest {
         assertEquals(StatusTone.UNAVAILABLE, item.tone)
         assertEquals("The Director cannot run", state.attention.first().title)
         assertEquals("Cannot run: provider offline", state.summary.director?.runLabel)
-        assertEquals(6, state.summary.unavailableAgents)
+        assertEquals(7, state.summary.unavailableAgents)
         assertEquals(0, state.summary.agentsWithoutModel)
     }
 
@@ -226,8 +226,8 @@ class DashboardViewModelTest {
         val director = app.director().profile
 
         assertEquals(director.id.value, network.hub?.id)
-        assertEquals(6, network.nodes.size)
-        assertEquals(5, network.edges.size)
+        assertEquals(7, network.nodes.size)
+        assertEquals(6, network.edges.size)
         assertTrue(network.edges.all { it.toId == director.id.value && !it.live })
         assertEquals(emptyList(), network.pulses)
 
@@ -287,7 +287,7 @@ class DashboardViewModelTest {
         val quickStart = assertNotNull(viewModel.uiState.value.quickStart)
         assertTrue(quickStart.simulatorAvailable)
         assertTrue(quickStart.hasRealModels)
-        assertEquals(5, quickStart.agentsWithoutModel.size)
+        assertEquals(6, quickStart.agentsWithoutModel.size)
 
         viewModel.trySimulator()
         assertNull(viewModel.uiState.value.quickStart, "every agent has a model now")

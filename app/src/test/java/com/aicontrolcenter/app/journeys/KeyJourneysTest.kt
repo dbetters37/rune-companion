@@ -42,10 +42,10 @@ class KeyJourneysTest {
 
     @Test
     fun `the dashboard offers one-tap help for agents without a model and lists no errors`() {
-        robot.assertShown("6 agents have no model")
+        robot.assertShown("7 agents have no model")
             .assertShown("Connect a model provider")
             .assertShown("Try with the simulator")
-            .assertShown("0 of 6 agents ready to run")
+            .assertShown("0 of 7 agents ready to run")
             .assertShown("Your agents, models and apps need nothing from you.")
             .assertShown("Designated Director")
     }
@@ -55,8 +55,8 @@ class KeyJourneysTest {
         robot.openSection("Agents")
             .tapIcon("New agent")
             .assertShown("Choose a starting point.")
-            .scrollListTo("Writes, explains and debugs")
-            .tapItemContaining("Writes, explains and debugs")
+            .scrollListTo("Writes programs and scripts in the workspace")
+            .tapItemContaining("Writes programs and scripts in the workspace")
             .assertShown("No model assigned. The agent cannot run without one.")
             .type("Name", "Build Engineer")
             .tap("Create agent")
@@ -81,7 +81,7 @@ class KeyJourneysTest {
             .type("Name", "Researcher")
             .assertShown("Another agent is already called \"Researcher\".")
             .tap("Create agent")
-        assertEquals(6, runBlocking { app.agents.getAll() }.size)
+        assertEquals(7, runBlocking { app.agents.getAll() }.size)
 
         // Leaving with unsaved changes asks first.
         robot.back().assertShown("Discard changes?").tapInDialog("Discard").assertShown("Blank agent")
@@ -97,7 +97,7 @@ class KeyJourneysTest {
             .assertShown("Designate another Director first, then this one can be deleted.")
             .tapInDialog("OK")
         assertNotNull(runBlocking { app.director() })
-        assertEquals(6, runBlocking { app.agents.getAll() }.size)
+        assertEquals(7, runBlocking { app.agents.getAll() }.size)
     }
 
     @Test
@@ -198,6 +198,7 @@ class KeyJourneysTest {
             .tap("Left the device")
             .assertShown("No recorded event matches these filters.")
             .tap("Clear filters")
+            .scrollListTo("Starter team created")
             .tapItemContaining("Starter team created")
             .assertShown("Event id")
     }
@@ -209,7 +210,7 @@ class KeyJourneysTest {
         for (section in listOf("Agents", "Models", "Tasks", "Memory", "Tools", "Activity", "Settings", "Dashboard")) {
             robot.openSection(section)
         }
-        robot.assertShown("0 of 6 agents ready to run")
+        robot.assertShown("0 of 7 agents ready to run")
         robot.openSection("Models").assertShown("Simulator: not a real model")
     }
 

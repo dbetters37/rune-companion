@@ -71,10 +71,10 @@ class AgentEditorViewModelTest {
         assertEquals(1, saved.responsibilities.count { it.equals("Keep the build green", ignoreCase = true) })
         assertNull(saved.modelId)
         assertFalse(viewModel.uiState.value.isDirty)
-        assertEquals(7, app.agents.getAll().size)
+        assertEquals(8, app.agents.getAll().size)
 
         viewModel.save()
-        assertEquals(7, app.agents.getAll().size, "a second tap on Save creates nothing more")
+        assertEquals(8, app.agents.getAll().size, "a second tap on Save creates nothing more")
         assertNull(viewModel.uiState.value.message)
 
         viewModel.savedHandled()
@@ -103,7 +103,7 @@ class AgentEditorViewModelTest {
         assertNull(state.savedAgentId)
         assertFalse(state.isSaving)
         assertEquals("Fix the marked fields, then save again.", state.message?.text)
-        assertEquals(6, app.agents.getAll().size, "nothing was created")
+        assertEquals(7, app.agents.getAll().size, "nothing was created")
 
         viewModel.setName("Analyst Two")
         viewModel.setTemperature(0.74)
@@ -136,7 +136,7 @@ class AgentEditorViewModelTest {
         assertEquals(4096, saved.generation.maxOutputTokens)
         assertEquals(writer.createdAt, saved.createdAt)
         assertEquals(9, app.agents.getStats(writer.id).tasksCompleted)
-        assertEquals(6, app.agents.getAll().size)
+        assertEquals(7, app.agents.getAll().size)
     }
 
     @Test
@@ -270,7 +270,7 @@ class AgentEditorViewModelTest {
         val families = state.toolFamilies.map { it.first }
         assertEquals(com.aicontrolcenter.app.ui.tools.ToolFamily.entries.filter { it in families }, families, "families in catalogue order")
         val workspace = state.toolFamilies.first { it.first == com.aicontrolcenter.app.ui.tools.ToolFamily.WORKSPACE }.second
-        assertEquals(12, workspace.size)
+        assertEquals(13, workspace.size)
         assertEquals("Deletes items in the workspace trash for good.", workspace.first { it.id.value == "workspace.empty_trash" }.description)
         assertTrue(state.tools.first { it.id.value == "web.read_page" }.sendsDataOffDevice)
 

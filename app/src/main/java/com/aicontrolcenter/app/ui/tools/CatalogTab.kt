@@ -58,6 +58,8 @@ class DeviceAccessActions(
     val onRequest: (DeviceAccess) -> Unit = {},
     /** Opens Android's settings page for it. */
     val onOpenSettings: (DeviceAccess) -> Unit = {},
+    /** Tries it for real and says what it found ("Check Termux"). */
+    val onCheck: (DeviceAccess) -> Unit = {},
 )
 
 /**
@@ -219,6 +221,9 @@ private fun AccessRow(item: DeviceAccessUi, actions: DeviceAccessActions) {
             }
             item.settingsLabel?.let { label ->
                 OutlinedButton(onClick = { actions.onOpenSettings(item.access) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(label) }
+            }
+            item.checkLabel?.let { label ->
+                OutlinedButton(onClick = { actions.onCheck(item.access) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(label) }
             }
         }
     }

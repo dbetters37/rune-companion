@@ -42,7 +42,7 @@ class SpacesViewModelTest {
         assertEquals(listOf("Researcher"), research.writers)
         val team = rows[1]
         assertEquals(4, team.memoryCount)
-        assertEquals(6, team.readers.size, "the whole starter team reads it")
+        assertEquals(7, team.readers.size, "the whole starter team reads it")
         assertEquals(listOf(app.director().profile.name), team.writers, "only the Director adds to it")
     }
 

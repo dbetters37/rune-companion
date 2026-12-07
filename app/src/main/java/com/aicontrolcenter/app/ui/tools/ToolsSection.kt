@@ -114,7 +114,10 @@ fun ToolsSectionRoute(initialTab: ToolsTab, initialAgent: AgentId?, navigation: 
     val body: @Composable () -> Unit = when (tab) {
         ToolsTab.TOOLS -> {
             val viewModel = viewModel {
-                ToolsCatalogViewModel(graph.registryDirectory, graph.toolRegistry.all().map { it.spec }, graph.capabilities::info, graph.systemScreens::accessState)
+                ToolsCatalogViewModel(
+                    graph.registryDirectory, graph.toolRegistry.all().map { it.spec }, graph.capabilities::info, graph.systemScreens::accessState,
+                    checkTermux = { ToolsCatalogViewModel.termuxCheck(graph.ports.operator.termux) },
+                )
             }
             // Coming back from Android's settings: read every access again.
             LifecycleResumeEffect(viewModel) {
@@ -141,6 +144,7 @@ fun ToolsSectionRoute(initialTab: ToolsTab, initialAgent: AgentId?, navigation: 
                                 permissions.launch(wanted.toTypedArray())
                             }
                         },
+                        onCheck = { viewModel.checkTermux() },
                         onOpenSettings = { access ->
                             val intent = graph.systemScreens.accessSettings(access)
                             try {

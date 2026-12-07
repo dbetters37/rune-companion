@@ -37,7 +37,7 @@ class AgentManagerTest {
     fun `first run seeds the starter team and designates the director exactly once`() = runTest {
         manager.ensureDefaults()
         val team = world.agents.getAll()
-        assertEquals(listOf("Director", "Researcher", "Analyst", "Writer", "Reviewer", "Operator"), team.map { it.name })
+        assertEquals(listOf("Director", "Researcher", "Analyst", "Writer", "Coder", "Reviewer", "Operator"), team.map { it.name })
         val director = team.single { it.kind == AgentKind.DIRECTOR }
         assertEquals(director.id, world.settings.get().directorAgentId)
         assertEquals(DefaultAgentManager.SEED_VERSION, world.settings.get().seedVersion)
@@ -45,14 +45,14 @@ class AgentManagerTest {
 
         manager.delete(team.first { it.name == "Writer" }.id)
         manager.ensureDefaults()
-        assertEquals(5, world.agents.getAll().size, "seeding must not run again or resurrect deleted agents")
+        assertEquals(6, world.agents.getAll().size, "seeding must not run again or resurrect deleted agents")
     }
 
     @Test
     fun `an install upgraded from the first version gets the information and memory tools but not its deleted agents back`() = runTest {
         // What a version-1 install looks like: the starter team without tools, one agent deleted,
         // one agent given tools by its owner, one created by hand.
-        for (templateId in AgentTemplates.starterTeam) {
+        for (templateId in AgentTemplates.starterTeam - AgentTemplates.CODER) {
             if (templateId == AgentTemplates.WRITER) continue
             val draft = AgentTemplates.byId(templateId)!!.draft
             manager.create(draft.copy(toolIds = emptySet()))
@@ -70,14 +70,16 @@ class AgentManagerTest {
         assertEquals(templateTools, after.single { it.name == "Researcher" }.toolIds)
         assertTrue(templateTools.containsAll(MemoryTools.defaultToolIds))
         assertEquals(
-            setOf(ToolId("team.list_agents")) + MemoryTools.defaultToolIds + AgentTemplates.askToolIds, after.single { it.id == chosen.id }.toolIds,
-            "the owner's choice is kept, and only the memory tools and asking for a permission are added to it",
+            setOf(ToolId("team.list_agents")) + MemoryTools.defaultToolIds + AgentTemplates.coderToolIds,
+            after.single { it.id == chosen.id }.toolIds,
+            "the owner's choice is kept, and only the memory tools and the coding tools are added to it (the Coder asks for no permission)",
         )
         assertTrue(after.single { it.id == handMade.id }.toolIds.isEmpty(), "an agent not made from a template is left alone")
         assertEquals(DefaultAgentManager.SEED_VERSION, world.settings.get().seedVersion)
         val information = world.log.all.single { it.title == "Information tools switched on" }
         assertTrue("5 agents" in information.detail, information.detail)
         assertTrue("only read information" in information.detail, "the information step gives only the read-only tools")
+        assertEquals(1, after.count { it.templateId == AgentTemplates.CODER }, "the owner's Coder is kept, and no second one is added")
         val memory = world.log.all.single { it.title == "Memory tools switched on" }
         assertTrue("6 agents" in memory.detail, "every template agent gets the memory tools, in their own step: ${memory.detail}")
 
@@ -296,7 +298,7 @@ class AgentManagerTest {
         assertEquals(0, world.settings.get().seedVersion, "a failed first run must not be marked as done")
 
         manager.ensureDefaults()
-        assertEquals(listOf("Director", "Researcher", "Analyst", "Writer", "Reviewer", "Operator"), world.agents.getAll().map { it.name })
+        assertEquals(listOf("Director", "Researcher", "Analyst", "Writer", "Coder", "Reviewer", "Operator"), world.agents.getAll().map { it.name })
         assertEquals(1, world.agents.getAll().count { it.kind == AgentKind.DIRECTOR })
     }
 

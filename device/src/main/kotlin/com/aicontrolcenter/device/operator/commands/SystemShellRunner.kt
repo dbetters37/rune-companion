@@ -52,7 +52,8 @@ import java.util.concurrent.TimeUnit
  *    the same short time whatever was left ([foldersFor]). What was put aside is deleted
  *    afterwards, off the command's path and a few seconds at a time ([clearPutAside]).
  *  - Standard input is closed at once; nothing can be typed into the command.
- *  - stdout and stderr are each kept up to [CommandLimits.maxOutputChars] (decoded as UTF-8);
+ *  - stdout and stderr are each kept up to [CommandLimits.maxOutputChars] (decoded as UTF-8): a longer stream keeps its
+ *    start and its end, with a marker in the middle ([com.aicontrolcenter.core.operator.HeadTail]);
  *    the rest is read and dropped so the command never blocks on a full pipe.
  *  - Everything the command starts is stopped when it ends, at [CommandLimits.timeoutMs] and when
  *    the caller is cancelled. First its process group is killed: the shell is started through
@@ -259,11 +260,15 @@ internal class SystemShellRunner(
     private fun elapsedMs(startedNanos: Long): Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
 
     /**
-     * Reads one stream on its own thread, keeping the first [limit] characters. With [header],
-     * the first line is the wrapper's report of the process group and is kept apart.
+     * Reads one stream on its own thread, keeping at most [limit] characters: all of it when it fits, else its start and
+     * its end ([com.aicontrolcenter.core.operator.HeadTail]), since the end is where an error names what went wrong.
+     * With [header], the first line is the wrapper's report of the process group and is kept apart.
      */
     private class OutputCollector(private val input: InputStream, private val limit: Int, name: String, header: Boolean) {
         private val kept = StringBuilder()
+        /** The last [limit] characters or more, once the stream is longer than [limit]. */
+        private val recent = StringBuilder()
+        private var seen = 0L
         private val headerLine = StringBuilder()
         private val headerDone = java.util.concurrent.CountDownLatch(if (header) 1 else 0)
         @Volatile private var inHeader = header
@@ -305,6 +310,7 @@ internal class SystemShellRunner(
         private fun keep(buffer: CharArray, from: Int, count: Int) {
             if (count <= 0) return
             synchronized(kept) {
+                seen += count
                 val room = limit - kept.length
                 if (room >= count) {
                     kept.appendRange(buffer, from, from + count)
@@ -312,6 +318,8 @@ internal class SystemShellRunner(
                     if (room > 0) kept.appendRange(buffer, from, from + room)
                     truncated = true
                 }
+                recent.appendRange(buffer, from, from + count)
+                if (recent.length > 2 * limit) recent.delete(0, recent.length - limit)
             }
         }
 
@@ -324,7 +332,18 @@ internal class SystemShellRunner(
         /** Waits briefly for the stream to end. */
         fun await() = thread.join(GRACE_MS)
 
-        fun text(): String = synchronized(kept) { kept.toString() }
+        fun text(): String = synchronized(kept) {
+            if (!truncated) return@synchronized kept.toString()
+            val omittedGuess = seen.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val room = limit - com.aicontrolcenter.core.operator.HeadTail.marker(omittedGuess).length
+            if (room <= 0) return@synchronized recent.takeLast(limit).toString()
+            var head = (room * com.aicontrolcenter.core.operator.HeadTail.HEAD_SHARE).toInt()
+            if (head > 0 && kept[head - 1].isHighSurrogate()) head--
+            var tail = recent.takeLast(room - head).toString()
+            if (tail.isNotEmpty() && tail[0].isLowSurrogate()) tail = tail.substring(1)
+            val omitted = (seen - head - tail.length).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+            kept.substring(0, head) + com.aicontrolcenter.core.operator.HeadTail.marker(omitted) + tail
+        }
     }
 
     /** The shell, the stripped environment and limits. */

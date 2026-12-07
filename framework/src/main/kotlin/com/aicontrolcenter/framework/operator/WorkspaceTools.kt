@@ -14,12 +14,16 @@ import com.aicontrolcenter.core.tools.ToolContext
 import com.aicontrolcenter.core.tools.ToolOutcome
 import com.aicontrolcenter.framework.operator.OperatorText.q
 import com.aicontrolcenter.framework.operator.OperatorText.size
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import java.security.MessageDigest
 import java.time.Instant
 
@@ -27,7 +31,7 @@ import java.time.Instant
 internal object WorkspaceTools {
     fun create(d: OperatorToolDependencies): List<Tool> = listOf(
         WorkspaceList(d), WorkspaceRead(d), WorkspaceSearch(d), WorkspaceWrite(d), WorkspaceAppend(d), WorkspaceReplaceText(d),
-        WorkspaceMakeFolder(d), WorkspaceMove(d), WorkspaceTrash(d), WorkspaceRestore(d), WorkspaceEmptyTrash(d), WorkspaceExport(d),
+        WorkspaceEdit(d), WorkspaceMakeFolder(d), WorkspaceMove(d), WorkspaceTrash(d), WorkspaceRestore(d), WorkspaceEmptyTrash(d), WorkspaceExport(d),
     )
 
     const val WORKSPACE = "the workspace"
@@ -179,17 +183,27 @@ internal class WorkspaceList(private val d: OperatorToolDependencies) : Operator
 internal class WorkspaceRead(private val d: OperatorToolDependencies) : OperatorTool(
     "workspace.read", "Read a workspace file",
     "Reads a text file of the workspace (txt, md, csv, json, html and other UTF-8 text). HTML is returned as readable text. " +
-        "Long files are read in parts: pass the \"next_offset\" from the answer as \"offset\" to continue.",
+        "Long files are read in parts: pass the \"next_offset\" from the answer as \"offset\" to continue. " +
+        "\"from_line\"/\"to_line\" return numbered lines, for code.",
     objectSchema("path") {
         stringProp("path", "The file, e.g. \"notes/plan.md\".")
         intProp("offset", "Byte offset to start at. Default 0.", 0, Long.MAX_VALUE)
         intProp("max_bytes", "How many bytes to read at most. Default 32000.", 1, 200_000)
         boolProp("raw_html", "True to get HTML files as written instead of as text. Default false.")
+        intProp("from_line", "First line. Default 1.", 1, 10_000_000)
+        intProp("to_line", "Last line. Default: the end.", 1, 10_000_000)
     },
 ) {
     override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
         val args = Args(arguments)
         val path = args.entryPath("path")
+        val fromLine = args.optionalInt("from_line", 1..10_000_000)
+        val toLine = args.optionalInt("to_line", 1..10_000_000)
+        if (fromLine != null || toLine != null) {
+            val from = fromLine ?: 1
+            if (toLine != null && toLine < from) throw ToolCallRejected("\"to_line\" is before \"from_line\".")
+            return assessment("Read lines of ${q(path.value)}", prepared { lines(path, from, toLine) })
+        }
         val offset = args.long("offset", 0, 0..Long.MAX_VALUE)
         val max = args.int("max_bytes", d.limits.readBytes, 1..d.limits.maxReadBytes)
         val raw = args.bool("raw_html", false)
@@ -199,9 +213,114 @@ internal class WorkspaceRead(private val d: OperatorToolDependencies) : Operator
     private suspend fun read(path: RelativePath, offset: Long, max: Int, raw: Boolean): ToolOutcome {
         val content = when (val r = d.workspace.read(path, offset, max.toLong())) {
             is DocResult.Ok -> r.value
-            else -> return ToolOutcome.failure(OperatorText.problem(r, "Reading ${q(path.value)}"))
+            else -> return ToolOutcome.failure(OperatorText.problem(r, "Reading ${q(path.value)}") + WorkspaceHints.similarNames(d.workspace, path, r))
         }
         return TextReads.answer(path.value, content.bytes, offset, content.totalBytes, content.truncated, raw)
+    }
+
+    /** Lines [from] to [to] (the end when null), numbered, within the usual read size. */
+    private suspend fun lines(path: RelativePath, from: Int, to: Int?): ToolOutcome {
+        val content = when (val r = d.workspace.read(path, 0, d.limits.maxEditBytes)) {
+            is DocResult.Ok -> r.value
+            else -> return ToolOutcome.failure(OperatorText.problem(r, "Reading ${q(path.value)}") + WorkspaceHints.similarNames(d.workspace, path, r))
+        }
+        val text = OperatorText.decodeText(content.bytes, cutAtEnd = content.truncated)
+            ?: return ToolOutcome.failure("${q(path.value)} is not text (${size(content.totalBytes)}); it cannot be read as text.")
+        val all = NumberedLines.split(text)
+        val total = all.size
+        if (total == 0) return ToolOutcome.success("${q(path.value)} is empty.", buildJsonObject { put("path", path.value); put("lines", 0) })
+        if (from > total) return ToolOutcome.failure("${q(path.value)} has only ${OperatorText.count(total, "line")}.")
+        val last = minOf(to ?: total, total)
+        val shown = StringBuilder()
+        var end = from - 1
+        for (n in from..last) {
+            val line = "$n| ${all[n - 1]}\n"
+            if (shown.isNotEmpty() && shown.length + line.length > d.limits.readBytes) break
+            shown.append(line)
+            end = n
+        }
+        val cut = content.truncated && last == total
+        val footer = when {
+            end < last -> "[More: read again with from_line ${end + 1}.]"
+            cut -> "[The file is larger than ${size(d.limits.maxEditBytes)}; only that much was read.]"
+            else -> ""
+        }
+        return ToolOutcome.success(
+            "${q(path.value)} (${OperatorText.count(total, "line")}), lines $from-$end:\n$shown$footer".trimEnd(),
+            buildJsonObject {
+                put("path", path.value)
+                put("from_line", from)
+                put("to_line", end)
+                put("lines", total)
+            },
+        )
+    }
+}
+
+/** Text split into lines as editors number them: "\n" ends a line, a "\r" before it is dropped, no empty last line after a final break. */
+internal object NumberedLines {
+    fun split(text: String): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val lines = text.split('\n').map { it.removeSuffix("\r") }
+        return if (text.endsWith('\n')) lines.dropLast(1) else lines
+    }
+
+    /** The 1-based line of character [index] in [text]. */
+    fun lineAt(text: String, index: Int): Int {
+        var line = 1
+        for (i in 0 until minOf(index, text.length)) if (text[i] == '\n') line++
+        return line
+    }
+}
+
+/** Hints for a model that named a file that is not there: similar names in the same folder. */
+internal object WorkspaceHints {
+    /** " Similar names there: ..." for a [result] that found nothing at [path]; empty otherwise or when nothing is similar. */
+    suspend fun similarNames(workspace: com.aicontrolcenter.core.operator.Workspace, path: RelativePath, result: DocResult<*>): String {
+        if (result !is DocResult.NotFound) return ""
+        val entries = (workspace.list(path.parent ?: RelativePath.ROOT) as? DocResult.Ok)?.value ?: return ""
+        val names = similar(path.name, entries.filter { it.name != com.aicontrolcenter.core.operator.Workspace.TRASH_FOLDER }.map { if (it.isFolder) it.name + "/" else it.name })
+        if (names.isEmpty()) return ""
+        val where = path.parent?.takeUnless { it.isRoot }?.let { "in ${q(it.value)}" } ?: "at the top level"
+        return " Similar names $where: " + names.joinToString(", ") { q(it) } + "."
+    }
+
+    /** Up to [max] of [names] close to [wanted]: same name ignoring case, one contains the other, or a few letters apart. */
+    fun similar(wanted: String, names: List<String>, max: Int = 5): List<String> {
+        val w = wanted.lowercase()
+        val stem = w.substringBeforeLast('.')
+        return names.map { it to score(w, stem, it.removeSuffix("/").lowercase()) }
+            .filter { it.second <= 3 }
+            .sortedBy { it.second }
+            .take(max)
+            .map { it.first }
+    }
+
+    private fun score(w: String, stem: String, name: String): Int {
+        if (name == w) return 0
+        val nameStem = name.substringBeforeLast('.')
+        if (stem.length >= 3 && (nameStem.contains(stem) || stem.contains(nameStem) && nameStem.length >= 3)) return 1
+        return EditDistance.of(w, name, 4)
+    }
+}
+
+/** Levenshtein distance, bounded: anything over [cap] is reported as [cap] + 1. */
+internal object EditDistance {
+    fun of(a: String, b: String, cap: Int): Int {
+        if (kotlin.math.abs(a.length - b.length) > cap) return cap + 1
+        var prev = IntArray(b.length + 1) { it }
+        var cur = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            cur[0] = i
+            var best = cur[0]
+            for (j in 1..b.length) {
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+                if (cur[j] < best) best = cur[j]
+            }
+            if (best > cap) return cap + 1
+            val t = prev; prev = cur; cur = t
+        }
+        return minOf(prev[b.length], cap + 1)
     }
 }
 
@@ -315,6 +434,7 @@ internal class WorkspaceWrite(private val d: OperatorToolDependencies) : Operato
                             is DocResult.Ok -> {
                                 // What the task wrote itself: a later edit of exactly this version does not keep it again.
                                 d.ownVersions.wrote(OwnVersions.author(ctx), path, WorkspaceStates.sha256(bytes), r.value.sizeBytes, r.value.modifiedAt, d.clock.now())
+                                d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
                                 ToolOutcome.success(
                                     if (before.exists) "Replaced ${q(path.value)} (${size(r.value.sizeBytes)}); the previous version is in the workspace trash (workspace_restore lists it)."
                                     else "Created ${q(path.value)} (${size(r.value.sizeBytes)}).",
@@ -364,9 +484,12 @@ internal class WorkspaceAppend(private val d: OperatorToolDependencies) : Operat
         return assessment(
             if (before.exists) "Add ${size(bytes.size.toLong())} of text to the end of the workspace file ${q(path.value)}"
             else "Create the workspace file ${q(path.value)} with ${size(bytes.size.toLong())} of text",
-            prepared(check = { before.changeTo(WorkspaceStates.of(d.workspace, path), q(path.value)) }) {
+            prepared(check = { before.changeTo(WorkspaceStates.of(d.workspace, path), q(path.value)) }) { ctx ->
                 when (val r = d.workspace.append(path, bytes)) {
-                    is DocResult.Ok -> ToolOutcome.success("Added ${size(bytes.size.toLong())} to ${q(path.value)}; it now has ${size(r.value.sizeBytes)}.")
+                    is DocResult.Ok -> {
+                        d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
+                        ToolOutcome.success("Added ${size(bytes.size.toLong())} to ${q(path.value)}; it now has ${size(r.value.sizeBytes)}.")
+                    }
                     else -> ToolOutcome.failure(OperatorText.problem(r, "Adding to ${q(path.value)}"))
                 }
             },
@@ -431,6 +554,7 @@ internal class WorkspaceReplaceText(private val d: OperatorToolDependencies) : O
                         when (val r = d.workspace.replaceText(path, find, replacement, expectedCount = count, ownVersionSha256 = own, stillOwn = stillOwn)) {
                             is DocResult.Ok -> {
                                 remember(author, path, text.replace(find, replacement))
+                                d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
                                 ToolOutcome.success(
                                     "Replaced ${OperatorText.count(r.value, "occurrence")} in ${q(path.value)}. " +
                                         if (own == null || keptAfterAll) "The version from before this edit is in the workspace trash (workspace_restore lists it)."
@@ -480,6 +604,200 @@ internal class WorkspaceReplaceText(private val d: OperatorToolDependencies) : O
             at = indexOf(find, at + find.length)
         }
         return count
+    }
+}
+
+/** workspace.edit: several exact find/replace edits of one text file, all applied together or none. */
+internal class WorkspaceEdit(private val d: OperatorToolDependencies) : OperatorTool(
+    "workspace.edit", "Edit a workspace file in places",
+    "Changes a workspace text file with exact find/replace pairs, in order, all or none. Each \"find\" must occur exactly once " +
+        "(add a nearby line to make it unique); otherwise nothing changes and the answer says which edit failed.",
+    objectSchema("path", "edits") {
+        stringProp("path", "The text file, e.g. \"main.py\".")
+        putJsonObject("edits") {
+            put("type", "array")
+            put("maxItems", MAX_EDITS)
+            put("description", "The changes, in order.")
+            putJsonObject("items") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("find") { put("type", "string"); put("description", "Exact text now in the file.") }
+                    putJsonObject("replace") { put("type", "string"); put("description", "Its new text; may be empty.") }
+                }
+                putJsonArray("required") { add("find"); add("replace") }
+                put("additionalProperties", false)
+            }
+        }
+    },
+) {
+    /** One requested change. */
+    data class Edit(val find: String, val replace: String)
+
+    override suspend fun assess(arguments: JsonObject, context: ToolContext): ActionAssessment {
+        val args = Args(arguments)
+        val path = args.entryPath("path")
+        val edits = edits(args)
+        val details = listOf("File: ${q(path.value)} in the workspace") + edits.mapIndexed { i, e ->
+            "Edit ${i + 1}: find ${WorkspaceWrite.preview(e.find, 200)}; replace with ${WorkspaceWrite.preview(e.replace, 200)}"
+        }
+        val summary = "Make ${OperatorText.count(edits.size, "edit")} in the workspace file ${q(path.value)}"
+        val before = WorkspaceStates.of(d.workspace, path, hashUpTo = d.limits.maxCopyBytes)
+        if (!before.exists || before.isFolder) {
+            val hint = WorkspaceHints.similarNames(d.workspace, path, DocResult.NotFound(path.value))
+            return assessment(summary, failing("There is no file ${q(path.value)}.$hint"), details)
+        }
+        val fileSize = before.sizeBytes ?: 0
+        if (fileSize > d.limits.maxEditBytes) {
+            return assessment(summary, failing("${q(path.value)} is larger than ${size(d.limits.maxEditBytes)}, too large to edit this way."), details)
+        }
+        val text = (d.workspace.read(path, 0, fileSize.coerceAtLeast(1)) as? DocResult.Ok)?.value?.bytes
+            ?.let { OperatorText.decodeText(it, cutAtEnd = false) }
+            ?: return assessment(summary, failing("${q(path.value)} is not a text file that can be edited."), details)
+        val applied = when (val r = apply(text, edits, path.value)) {
+            is Applied.Done -> r
+            is Applied.Problem -> return assessment(summary, failing(r.message), details)
+        }
+        if (applied.text == text) {
+            return assessment(summary, prepared { ToolOutcome.success("No change: the edits leave ${q(path.value)} as it was.") }, details)
+        }
+        if (applied.text.toByteArray(Charsets.UTF_8).size > d.limits.maxEditBytes) {
+            return assessment(summary, failing("After these edits ${q(path.value)} would be larger than ${size(d.limits.maxEditBytes)}; nothing was changed."), details)
+        }
+        val risk = BulkRule.risk(d, context, 1)
+        val ownNow = d.ownVersions.isOwn(OwnVersions.author(context), path, before, d.clock.now())
+        return assessment(
+            summary + if (ownNow) "" else "; the version before the edit is kept in the workspace trash",
+            prepared(check = { before.changeTo(WorkspaceStates.of(d.workspace, path, hashUpTo = d.limits.maxCopyBytes), q(path.value)) }) { ctx ->
+                BulkRule.take(d, ctx, 1, risk)?.let { return@prepared ToolOutcome.failure(it) }
+                val author = OwnVersions.author(ctx)
+                val own = before.sha256?.takeIf { d.ownVersions.isOwn(author, path, before, d.clock.now()) }
+                var keptAfterAll = false
+                val stillOwn = { d.ownVersions.isOwn(author, path, before, d.clock.now()).also { if (!it) keptAfterAll = true } }
+                // The whole file as it was checked is replaced by the whole edited file: when anything changed it in
+                // between, nothing matches and nothing is written.
+                when (val r = d.workspace.replaceText(path, text, applied.text, expectedCount = 1, ownVersionSha256 = own, stillOwn = stillOwn)) {
+                    is DocResult.Ok -> {
+                        rememberVersion(author, path, applied.text)
+                        d.taskFiles.wrote(TaskFiles.scopeOf(ctx), path)
+                        val at = applied.lines.distinct()
+                        ToolOutcome.success(
+                            "Edited ${q(path.value)}: ${OperatorText.count(edits.size, "change")} (at line${if (at.size == 1) "" else "s"} " +
+                                at.joinToString(", ") + "); it now has ${OperatorText.count(NumberedLines.split(applied.text).size, "line")}. " +
+                                if (own == null || keptAfterAll) "The version before is in the workspace trash." else "",
+                            buildJsonObject {
+                                put("path", path.value)
+                                put("edits", edits.size)
+                            },
+                        )
+                    }
+                    else -> ToolOutcome.failure(OperatorText.problem(r, "Editing ${q(path.value)}"))
+                }
+            },
+            details + listOfNotNull(if (ownNow) null else WorkspaceReplaceText.KEPT_IN_TRASH, BulkRule.detail(d, context, 1)),
+            risk = risk,
+        )
+    }
+
+    private suspend fun rememberVersion(author: String, path: RelativePath, updated: String) {
+        val bytes = updated.toByteArray(Charsets.UTF_8)
+        val now = try {
+            WorkspaceStates.of(d.workspace, path)
+        } catch (e: ToolCallRejected) {
+            EntryState.ABSENT
+        }
+        if (now.exists && !now.isFolder && now.sizeBytes == bytes.size.toLong()) {
+            d.ownVersions.wrote(author, path, WorkspaceStates.sha256(bytes), now.sizeBytes, now.modifiedAt, d.clock.now())
+        } else {
+            d.ownVersions.forget(path)
+        }
+    }
+
+    private fun edits(args: Args): List<Edit> {
+        val raw = args.element("edits") ?: throw ToolCallRejected("\"edits\" is required.")
+        if (raw !is JsonArray || raw.isEmpty()) throw ToolCallRejected("\"edits\" must be a list of {\"find\": ..., \"replace\": ...}.")
+        if (raw.size > MAX_EDITS) throw ToolCallRejected("\"edits\" may hold at most $MAX_EDITS edits; make several calls.")
+        return raw.mapIndexed { i, item ->
+            val o = item as? JsonObject ?: throw ToolCallRejected("Edit ${i + 1} must be {\"find\": ..., \"replace\": ...}.")
+            val find = (o["find"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw ToolCallRejected("Edit ${i + 1} has no \"find\" text.")
+            val replace = (o["replace"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw ToolCallRejected("Edit ${i + 1} has no \"replace\" text (use \"\" to delete).")
+            if (find.isEmpty()) throw ToolCallRejected("Edit ${i + 1}: \"find\" is empty.")
+            if (find.length > MAX_FIND) throw ToolCallRejected("Edit ${i + 1}: \"find\" is longer than $MAX_FIND characters.")
+            if (replace.length > d.limits.maxWriteChars) throw ToolCallRejected("Edit ${i + 1}: \"replace\" is longer than ${d.limits.maxWriteChars} characters.")
+            Edit(find, replace)
+        }
+    }
+
+    internal sealed interface Applied {
+        /** The edited [text], and the line each edit landed on in it. */
+        data class Done(val text: String, val lines: List<Int>) : Applied
+
+        data class Problem(val message: String) : Applied
+    }
+
+    companion object {
+        const val MAX_EDITS = 20
+        const val MAX_FIND = 10_000
+
+        /** [edits] applied in order to [original]; a [Applied.Problem] names the first that does not match exactly once. */
+        fun apply(original: String, edits: List<Edit>, name: String): Applied {
+            var text = original
+            val at = ArrayList<Int>()
+            for ((i, e) in edits.withIndex()) {
+                val which = if (edits.size == 1) "The edit" else "Edit ${i + 1} of ${edits.size}"
+                val first = text.indexOf(e.find)
+                if (first < 0) return Applied.Problem("$which: its \"find\" text is not in ${q(name)}; nothing was changed." + nearest(text, e.find))
+                val second = text.indexOf(e.find, first + 1)
+                if (second >= 0) {
+                    val lines = occurrences(text, e.find).take(4).map { NumberedLines.lineAt(text, it) }
+                    val count = occurrences(text, e.find).size
+                    return Applied.Problem(
+                        "$which: its \"find\" text occurs $count times in ${q(name)} (lines ${lines.joinToString(", ")}${if (count > lines.size) ", ..." else ""}); " +
+                            "include a nearby line so it occurs once. Nothing was changed.",
+                    )
+                }
+                text = text.substring(0, first) + e.replace + text.substring(first + e.find.length)
+                at += NumberedLines.lineAt(text, first)
+            }
+            return Applied.Done(text, at)
+        }
+
+        private fun occurrences(text: String, find: String): List<Int> {
+            val found = ArrayList<Int>()
+            var i = text.indexOf(find)
+            while (i >= 0) {
+                found += i
+                i = text.indexOf(find, i + 1)
+            }
+            return found
+        }
+
+        /** " The closest line is 14: ..." for the first non-blank line of [find], when one is close enough to help. */
+        internal fun nearest(text: String, find: String): String {
+            val wanted = find.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return ""
+            val lines = NumberedLines.split(text)
+            if (lines.isEmpty() || lines.size > 20_000) return ""
+            // Spaces at the start or end of a line are the usual reason a copied line does not match.
+            lines.indexOfFirst { it.trim() == wanted }.takeIf { it >= 0 }?.let { i ->
+                return " Line ${i + 1} matches if spaces are ignored: ${q(lines[i].take(200))}. Copy the text exactly, spaces included."
+            }
+            val probe = wanted.take(200)
+            val cap = maxOf(3, probe.length / 2)
+            var best = -1
+            var bestDistance = Int.MAX_VALUE
+            for ((i, line) in lines.withIndex()) {
+                val candidate = line.trim().take(200)
+                if (candidate.isEmpty()) continue
+                val distance = EditDistance.of(probe, candidate, cap)
+                if (distance < bestDistance) {
+                    best = i
+                    bestDistance = distance
+                }
+            }
+            if (best < 0 || bestDistance > cap) return ""
+            return " The closest line is ${best + 1}: ${q(lines[best].take(200))}."
+        }
     }
 }
 

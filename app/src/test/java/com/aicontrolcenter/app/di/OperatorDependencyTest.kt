@@ -277,7 +277,7 @@ class OperatorDependencyTest {
             assertEquals(info.sendsDataOffDevice, spec.sendsDataOffDevice, info.id.value)
             assertTrue(app.graph.capabilities.info(spec.capability) != null, "${spec.capability.id} is not a known permission")
         }
-        assertEquals(46, OperatorTools.all.size)
+        assertEquals(47, OperatorTools.all.size)
         assertTrue(registered[PermissionRequestTool.ID] is PermissionRequestTool)
         assertEquals(OperatorCapabilities.all, OperatorCapabilities.all.map { app.graph.capabilities.info(it.capability) })
         // Every permission is granted to every agent (5 December 2026): only messages, payments and dangerous settings ask.

@@ -40,7 +40,7 @@ class AgentDetailViewModelTest {
 
         viewModel.duplicateHandled()
         assertNull(viewModel.uiState.value.duplicateId)
-        assertEquals(7, app.agents.getAll().size)
+        assertEquals(8, app.agents.getAll().size)
     }
 
     @Test
@@ -165,6 +165,6 @@ class AgentDetailViewModelTest {
         viewModel.designateAsDirector()
         viewModel.delete()
         assertFalse(viewModel.uiState.value.isBusy)
-        assertEquals(6, app.agents.getAll().size)
+        assertEquals(7, app.agents.getAll().size)
     }
 }

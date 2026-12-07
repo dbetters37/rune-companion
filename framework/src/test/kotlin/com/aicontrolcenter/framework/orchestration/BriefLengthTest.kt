@@ -61,7 +61,9 @@ class BriefLengthTest {
          * it all, no task that only prepares and review only where it matters. About 33 more tokens in one brief, against
          * a whole run, brief and review for every task the plan no longer has. The review brief took 830; an earlier
          * review in it now ends with what the fact-check pass found ("Fact check: no factual error found."): 837.
+         * The planning brief grew on purpose to 740 (WP-C, 7 December 2026): the team has a seventh agent, the Coder, whose
+         * line in the team list takes about 37 tokens.
          */
-        val BEFORE = mapOf("planning" to 700, "work" to 553, "review" to 840, "synthesis" to 881)
+        val BEFORE = mapOf("planning" to 740, "work" to 553, "review" to 840, "synthesis" to 881)
     }
 }

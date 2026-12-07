@@ -228,6 +228,7 @@ class DefaultAgentManager(
         if (before in 1 until MEMORY_TOOLS_SEED_VERSION) giveMemoryToolsToTemplateAgents()
         if (before in 1 until OPERATOR_TOOLS_SEED_VERSION) giveOperatorToolsToTemplateAgents()
         if (before in 1 until WEB_TOOLS_SEED_VERSION) giveWebToolsToTemplateAgents()
+        if (before in 1 until CODER_SEED_VERSION) addCoderAndWriterTools()
         val current = settings.get()
         val director = current.directorAgentId?.let { agents.get(it) }
             ?: agents.getAll().firstOrNull { it.kind == AgentKind.DIRECTOR }
@@ -321,8 +322,13 @@ class DefaultAgentManager(
         var updated = 0
         for (agent in agents.getAll()) {
             val template = templates.firstOrNull { it.id == agent.templateId } ?: continue
-            // Version 4 gave phone tools to the Operator only: another template's web tools are version 5's own step.
-            val now = if (template.id == AgentTemplates.OPERATOR) added else added - AgentTemplates.webToolIds
+            // Version 4 gave phone tools to the Operator only: another template's web tools are version 5's own step, and the
+            // coding and file tools, and workspace editing, version 6's.
+            val now = if (template.id == AgentTemplates.OPERATOR) {
+                added - AgentTemplates.editToolIds
+            } else {
+                added - AgentTemplates.webToolIds - AgentTemplates.coderToolIds - AgentTemplates.writerToolIds
+            }
             val missing = template.draft.toolIds.intersect(now) - agent.toolIds
             if (missing.isEmpty()) continue
             agents.upsert(agent.copy(toolIds = agent.toolIds + missing, updatedAt = clock.now()))
@@ -361,6 +367,67 @@ class DefaultAgentManager(
                     "the Reviewer can search the web to check facts before a fact check. They work only while Phone operator is " +
                     "on. You can switch the tools off in each agent's settings. Local-only mode blocks them.",
             )
+        }
+    }
+
+    /**
+     * Version 6 of the starter content (WP-C, 7 December 2026): a tooled Coder joins the team, and the Writer saves its own
+     * files. Once, on upgrade:
+     *  - a team without a Coder (no agent made from the Coder template and none called "Coder") gets one, on the model of
+     *    the Operator, so it can work at once; a team that has one keeps it, and an owner who later deletes it never sees
+     *    it come back;
+     *  - an agent made from the Coder template before then gets the coding tools it lacks, and the new instructions and
+     *    description only where the owner never changed the old ones;
+     *  - an agent made from the Writer template gets workspace_write and workspace_append, and the new instructions only
+     *    where the owner never changed the old ones;
+     *  - an agent made from the Operator template gets workspace_edit, the workspace tool this version added.
+     * Every other choice of the owner is kept.
+     */
+    private suspend fun addCoderAndWriterTools() = withContext(NonCancellable) {
+        val existing = agents.getAll()
+        val hasCoder = existing.any { it.templateId == AgentTemplates.CODER || nameKey(it.name) == nameKey("Coder") }
+        val coderTemplate = templates.firstOrNull { it.id == AgentTemplates.CODER }
+        var added: AgentProfile? = null
+        if (!hasCoder && coderTemplate != null) {
+            val operator = existing.firstOrNull { it.templateId == AgentTemplates.OPERATOR } ?: existing.firstOrNull { it.kind == AgentKind.OPERATOR }
+            added = createLocked(
+                coderTemplate.draft.copy(
+                    name = uniqueName(coderTemplate.draft.name, existing),
+                    modelId = operator?.modelId,
+                    fallbackModelIds = operator?.fallbackModelIds.orEmpty(),
+                ),
+            )
+        }
+        var updated = 0
+        for (agent in agents.getAll()) {
+            if (agent.id == added?.id) continue
+            val template = templates.firstOrNull { it.id == agent.templateId } ?: continue
+            val next = when (template.id) {
+                AgentTemplates.CODER -> agent.copy(
+                    toolIds = agent.toolIds + (template.draft.toolIds.intersect(AgentTemplates.coderToolIds) - agent.toolIds),
+                    systemInstructions = if (agent.systemInstructions == AgentTemplates.CODER_INSTRUCTIONS_V5) template.draft.systemInstructions else agent.systemInstructions,
+                    description = if (agent.description == AgentTemplates.CODER_DESCRIPTION_V5) template.draft.description else agent.description,
+                )
+                AgentTemplates.OPERATOR -> agent.copy(toolIds = agent.toolIds + (template.draft.toolIds.intersect(AgentTemplates.editToolIds) - agent.toolIds))
+                AgentTemplates.WRITER -> agent.copy(
+                    toolIds = agent.toolIds + (template.draft.toolIds.intersect(AgentTemplates.writerToolIds) - agent.toolIds),
+                    systemInstructions = if (agent.systemInstructions == AgentTemplates.WRITER_INSTRUCTIONS_V5) template.draft.systemInstructions else agent.systemInstructions,
+                )
+                else -> continue
+            }
+            if (next == agent) continue
+            agents.upsert(next.copy(updatedAt = clock.now()))
+            updated++
+        }
+        if (added != null || updated > 0) {
+            val parts = listOfNotNull(
+                added?.let {
+                    "${it.name} joined your team: it writes programs, runs them and fixes them until they work, in the workspace with " +
+                        "JavaScript, or in Termux when you set Termux up." + if (it.modelId == null) " It needs a model before it can work." else ""
+                },
+                if (updated > 0) "${if (updated == 1) "1 agent" else "$updated agents"} from the starter templates got new file or coding tools." else null,
+            )
+            activity.record(ActivityType.SYSTEM, if (added != null) "Coder added to your team" else "Coding tools switched on", parts.joinToString(" "))
         }
     }
 
@@ -407,7 +474,7 @@ class DefaultAgentManager(
         const val MAX_DELEGATION_DEPTH = 10
 
         /** Bump when the built-in starter content changes in a way existing installs should receive. */
-        const val SEED_VERSION = 5
+        const val SEED_VERSION = 6
 
         /** The starter-content version that gave template agents the built-in information tools. */
         private const val TOOLS_SEED_VERSION = 2
@@ -420,5 +487,8 @@ class DefaultAgentManager(
 
         /** The starter content version that switched the web tools on for the Researcher, and web search for the Reviewer. */
         private const val WEB_TOOLS_SEED_VERSION = 5
+
+        /** The starter-content version that added the tooled Coder and gave the Writer its file tools (WP-C). */
+        private const val CODER_SEED_VERSION = 6
     }
 }

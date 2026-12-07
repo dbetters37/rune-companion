@@ -54,11 +54,12 @@ fun plainWordsFor(spec: ToolSpec): String = PLAIN_WORDS[spec.id.value] ?: firstS
 /** The owner-facing sentence of each phone operator tool, by id. A test checks every one of them has one. */
 internal val PLAIN_WORDS: Map<String, String> = mapOf(
     "workspace.list" to "Lists the files in a workspace folder.",
-    "workspace.read" to "Reads a text file in the workspace.",
+    "workspace.read" to "Reads a text file in the workspace, or some of its lines, numbered.",
     "workspace.search" to "Finds workspace files by name or by the text in them.",
     "workspace.write" to "Creates a text file in the workspace, or replaces one. A replaced file goes to the workspace trash.",
     "workspace.append" to "Adds text at the end of a workspace file.",
     "workspace.replace_text" to "Changes a piece of text in a workspace file. What was there before the task's first change is kept in the workspace trash.",
+    "workspace.edit" to "Makes several exact changes to a workspace file at once: all of them or none. What was there before the task's first change is kept in the workspace trash.",
     "workspace.make_folder" to "Creates a folder in the workspace.",
     "workspace.move" to "Moves or renames a workspace file or folder. A file it replaces goes to the workspace trash.",
     "workspace.trash" to "Moves workspace files to the workspace trash, from where they can be restored.",
@@ -96,12 +97,14 @@ internal val PLAIN_WORDS: Map<String, String> = mapOf(
     "screen.scroll" to "Scrolls the screen of an app you authorised, without asking.",
     "screen.back" to "Presses Back in an authorised app, only when you also authorised the home screen app, as Back can leave the app. Runs without asking.",
     "screen.home" to "Presses Home, only when you also authorised the home screen app. Runs without asking.",
-    "scripts.run_js" to "Runs a small JavaScript program in a sealed sandbox with no access to the phone or the network.",
+    "scripts.run_js" to "Runs a small JavaScript program, written out or saved in the workspace, in a sealed sandbox with no access to the phone " +
+        "or the network. It can check its own results with simple tests.",
     "scripts.run_shell" to "Runs a command with Android's shell in the workspace, without asking you each time (you can turn asking on " +
         "in Settings). Android's system commands, such as am, pm and input, are refused, because Android does not let this app use them. " +
         "Everything it starts is stopped when it ends, and each command is in the activity log. It can use the internet, so local-only mode blocks it.",
     "termux.run" to "Runs a command in the Termux app, without asking you each time (you can turn asking on in Settings). " +
-        "It can use the internet, so local-only mode blocks it.",
+        "For a program in a workspace folder, it copies the folder into Termux, runs it there and copies changed text files back. " +
+        "Termux cannot see this app's own data. It can use the internet, so local-only mode blocks it.",
     "permissions.request" to "Checks that a permission can be used now and says what stands in the way. It never asks you: agents have every " +
         "permission their tools need.",
 )
